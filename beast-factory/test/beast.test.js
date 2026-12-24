@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Store } from "../src/db.js";
+import { Store, today } from "../src/db.js";
 import { Engine } from "../src/engine.js";
 import { runMission, runNext, validateEvidence, buildContextPack, encryptSecret, decryptSecret } from "../src/workers.js";
 import { createClientProject, runProjectPipeline, createChangeRequest, clientProgressReport, approveGate } from "../src/pipeline.js";
@@ -39,7 +39,7 @@ test("phase1: lease claim, heartbeat, expiry resume, no double quota", async () 
 
 test("phase1: quota hard cap blocks with honest reason", async () => {
   const { store, engine } = fresh();
-  store.insert("quotaLedger", { missionId: "x", lane: "brain", units: 100, day: new Date().toISOString().slice(0, 10), status: "spent", idempotencyKey: "seed" });
+  store.insert("quotaLedger", { missionId: "x", lane: "brain", units: 100, day: today(), status: "spent", idempotencyKey: "seed" });
   const { mission } = engine.createMission({ factory: "architect", title: "A", objective: "design" });
   const claimed = engine.claimNext("w1");
   const r = await runMission(engine, claimed, { workerId: "w1", env: mockEnv });

@@ -1,1 +1,53 @@
-{"$schema":"https://openapi.vercel.sh/vercel.json","buildCommand":"echo \"zero dependencies, nothing to build\"","framework":null,"functions":{"api/index.js":{"includeFiles":"{public/**,data/skills.json}","maxDuration":60}},"rewrites":[{"destination":"/api/index.js?__path=/healthz","source":"/healthz"},{"destination":"/api/index.js?__path=/api/:path*","source":"/api/:path*"},{"destination":"/api/index.js?__path=/","source":"/"},{"destination":"/api/index.js?__path=/index.html","source":"/index.html"},{"destination":"/api/index.js?__path=/styles.css","source":"/styles.css"},{"destination":"/api/index.js?__path=/app.js","source":"/app.js"},{"destination":"/api/index.js?__path=/manifest.webmanifest","source":"/manifest.webmanifest"},{"destination":"/api/index.js?__path=/:path*","source":"/:path*"}]}
+{
+ "$schema": "https://openapi.vercel.sh/vercel.json",
+ "buildCommand": "echo \"zero dependencies, nothing to build\"",
+ "framework": null,
+ "functions": {
+  "api/index.js": {
+   "includeFiles": "{public/**,data/skills.json}",
+   "maxDuration": 60
+  }
+ },
+ "rewrites": [
+  {
+   "destination": "/api/index.js?__path=/healthz",
+   "source": "/healthz"
+  },
+  {
+   "destination": "/api/index.js?__path=/api/:path*",
+   "source": "/api/:path*"
+  },
+  {
+   "destination": "/api/index.js?__path=/",
+   "source": "/"
+  },
+  {
+   "destination": "/api/index.js?__path=/index.html",
+   "source": "/index.html"
+  },
+  {
+   "destination": "/api/index.js?__path=/styles.css",
+   "source": "/styles.css"
+  },
+  {
+   "destination": "/api/index.js?__path=/app.js",
+   "source": "/app.js"
+  },
+  {
+   "destination": "/api/index.js?__path=/manifest.webmanifest",
+   "source": "/manifest.webmanifest"
+  },
+  {
+   "source": "/icon.svg",
+   "destination": "/api/index.js?__path=/icon.svg"
+  },
+  {
+   "source": "/favicon.ico",
+   "destination": "/api/index.js?__path=/favicon.ico"
+  },
+  {
+   "destination": "/api/index.js?__path=/:path*",
+   "source": "/:path*"
+  }
+ ]
+}

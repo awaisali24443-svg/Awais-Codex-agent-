@@ -6,10 +6,20 @@ async function api(path, opts = {}) {
   if (r.status === 401) { showLogin(); throw new Error("unauthorized"); }
   const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
 }
-function showLogin() { $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); }
+function showLogin() { $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); }
+let toastTimer = null;
+function toast(msg, isErr = false) {
+  const t = $("#toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err-toast" : "");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 6000);
+}
+// Every user action goes through act(): errors are shown, never silent.
+async function act(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg); return r; }
+  catch (e) { if (e.message !== "unauthorized") toast(e.message, true); return null; }
+}
 async function load() {
   state = await api("/api/state");
-  $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
+  $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
   render();
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
@@ -20,70 +30,96 @@ function render() {
     const n = state.missions.filter((m) => m.factory === x.slug && ["queued", "running", "verify"].includes(m.status)).length;
     return `<button class="factory-btn ${x.slug === current ? "active" : ""}" data-f="${x.slug}"><span class="ic">${x.icon}</span><span>${esc(x.name)}<small>${esc(x.lane)} lane${n ? ` · ${n} active` : ""}</small></span></button>`;
   }).join("");
-  document.querySelectorAll(".factory-btn").forEach((b) => b.onclick = () => { current = b.dataset.f; $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("show"); render(); });
+  document.querySelectorAll(".factory-btn").forEach((b) => b.onclick = () => { current = b.dataset.f; closeDrawer(); render(); });
   $("#factoryName").textContent = f.name;
   $("#factoryTitle").textContent = f.title;
   $("#factoryMission").textContent = f.mission;
   const kb = $("#keyBadge");
   kb.textContent = state.settings.mock ? "MOCK MODE" : state.settings.keyConfigured ? `Key ${state.settings.globalKeyHint || "configured"}` : "No API key";
   kb.className = "badge " + (state.settings.keyConfigured || state.settings.mock ? "ok" : "warn");
+  $("#ephemeralBanner").classList.toggle("hidden", !state.server?.storeEphemeral);
   const eff = state.effectiveModels?.[current];
-  $("#modelChip").innerHTML = eff ? `⚙ ${esc(eff.name)} <small>· ${eff.rpd.toLocaleString()}/day · via ${esc(eff.source)}${eff.idVerified ? "" : " · API ID unverified, calls " + esc(eff.apiModel)}</small>` : "";
+  const effUse = state.models?.find((m) => m.id === eff?.modelId)?.usedToday || 0;
+  $("#modelChip").innerHTML = eff ? `⚙ ${esc(eff.name)} <small>· ${effUse}/${eff.rpd.toLocaleString()} used today · via ${esc(eff.source)}${eff.idVerified ? "" : " · API ID unverified, calls " + esc(eff.apiModel)}</small>` : "";
   renderModelSelectors();
   $("#quotaBox").innerHTML = state.quota.map((q) => `<div class="meter"><small><span>${q.label} · ${esc(q.models.join(", "))}</span><span>${q.used}/${q.budget} today</span></small><div class="bar"><div class="fill" style="width:${Math.min(100, q.budget ? q.used / q.budget * 100 : 0)}%"></div></div></div>`).join("");
   const cols = [["queued", "Queued"], ["running", "Running"], ["verify", "Verify"], ["done", "Done"]];
   $("#board").innerHTML = cols.map(([s, label]) => {
-    const ms = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status))));
-    return `<div class="col"><h3>${label} (${ms.length})</h3>${ms.map((m) => `<div class="mission"><strong>${esc(m.title)}</strong><small>${esc(m.objective)}</small>${m.blockedReason ? `<div class="err">${esc(m.blockedReason)}</div>` : ""}${m.evidence ? `<div class="ev">${esc(m.evidence.summary)}</div>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${m.effectiveModel.rpd.toLocaleString()}/day · via ${esc(m.effectiveModel.source)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${m.evidence ? `<button data-read="${m.id}">🔊 Read result</button>` : ""}<button data-note="${m.id}">🎙 Voice note</button>${m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify & close</button>` : ""}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">🎙 ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">▶ Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}</div>`;
+    const all = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status))));
+    const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
+    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission"><strong>${esc(m.title)}</strong> <span class="badge ${m.status === "done" ? "ok" : ["blocked", "failed"].includes(m.status) ? "bad" : ""}">${esc(m.status)}</span><small>${esc(m.objective)}</small>${m.blockedReason ? `<div class="err">${esc(m.blockedReason)}</div>` : ""}${m.evidence ? `<div class="ev">${esc(m.evidence.summary)}</div><details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${m.effectiveModel.rpd.toLocaleString()}/day · via ${esc(m.effectiveModel.source)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${m.evidence ? `<button data-read="${m.id}">🔊 Read result</button>` : ""}<button data-note="${m.id}">🎙 Voice note</button>${m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify & close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : ""}${["blocked", "failed"].includes(m.status) && (m.requestCount || 0) < 2 ? `<button data-requeue="${m.id}">↻ Requeue</button>` : ""}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">🎙 ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">▶ Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   document.querySelectorAll("[data-read]").forEach((b) => b.onclick = () => { const m = state.missions.find((x) => x.id === b.dataset.read); speak(`${m.title}. ${m.evidence?.summary || ""} ${(m.evidence?.evidence || []).join(". ")}`); });
   document.querySelectorAll("[data-note]").forEach((b) => b.onclick = () => toggleVoiceNote(b.dataset.note, b));
-  document.querySelectorAll("[data-play]").forEach((b) => b.onclick = async () => { const [mid, nid] = b.dataset.play.split(":"); const r = await api(`/api/missions/${mid}/voice-notes/${nid}`); document.querySelector(`#audio-${CSS.escape(nid)}`).innerHTML = r.note.dataUrl ? `<audio controls autoplay src="${r.note.dataUrl}"></audio>` : " (audio no longer stored)"; });
-  document.querySelectorAll("[data-verify]").forEach((b) => b.onclick = async () => { await api(`/api/missions/${b.dataset.verify}/verify`, { method: "POST", body: JSON.stringify({ pass: true, notes: "verified in control room" }) }); load(); });
+  document.querySelectorAll("[data-play]").forEach((b) => b.onclick = () => act(async () => { const [mid, nid] = b.dataset.play.split(":"); const r = await api(`/api/missions/${mid}/voice-notes/${nid}`); const slot = document.querySelector(`#audio-${CSS.escape(nid)}`); if (!slot) return; slot.innerHTML = ""; if (r.note.dataUrl && /^data:audio\//.test(r.note.dataUrl)) { const a = document.createElement("audio"); a.controls = true; a.autoplay = true; a.src = r.note.dataUrl; slot.appendChild(a); } else slot.textContent = " (audio no longer stored)"; }));
+  document.querySelectorAll("[data-verify]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.verify}/verify`, { method: "POST", body: JSON.stringify({ pass: true, notes: "verified in control room" }) }); await load(); }, "Mission verified and closed."));
+  document.querySelectorAll("[data-reject]").forEach((b) => b.onclick = () => act(async () => {
+    const notes = prompt("What is wrong? This note goes into the one repair request:"); if (notes === null) return;
+    await api(`/api/missions/${b.dataset.reject}/verify`, { method: "POST", body: JSON.stringify({ pass: false, notes }) }); await load();
+  }, "Sent back for the repair round."));
+  document.querySelectorAll("[data-requeue]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.requeue}/requeue`, { method: "POST", body: "{}" }); await load(); }, "Mission requeued — Run next when ready."));
   renderSkills();
   $("#globalKeyState").textContent = state.settings.keyConfigured
     ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. One global key serves all 10 factories.`
     : "Not configured yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on server) or set GEMINI_API_KEY in server env.";
-  $("#log").textContent = state.runLog.slice(-40).map((e) => `${e.at.slice(11, 19)} ${e.type}`).join("\n");
+  $("#log").textContent = state.runLog.slice(-40).map((e) => `${e.at.slice(11, 19)} ${e.type}${e.factory ? " · " + e.factory : ""}${e.modelId ? " · " + e.modelId : ""}${e.reason ? " · " + e.reason : ""}`).join("\n");
+  renderProjects(); renderMines();
 }
 function renderSkills() {
   const q = ($("#skillSearch").value || "").toLowerCase();
-  const skills = state.skills.filter((s) => s.factory === current && (!q || (s.name + s.what).toLowerCase().includes(q)));
+  const skills = state.skills.filter((s) => s.factory === current && (!q || (s.name + " " + s.what + " " + s.why).toLowerCase().includes(q)));
   $("#skillCount").textContent = `${skills.length} skills`;
   $("#skills").innerHTML = skills.map((s) => {
     const st = state.skillStates[`${current}:${s.name}`] || "shelf";
     return `<div class="skill"><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>${s.starter ? ' <span class="badge ok">starter · auto-applied</span>' : ""}${st === "adopted" ? ' <span class="badge ok">adopted · applied</span>' : ""}<p>${esc(s.what)}</p><p>${esc(s.why)}</p>
     <div class="acts">${["shelf", "vetting", "adopted", "rejected"].map((x) => `<button data-skill="${esc(s.name)}" data-state="${x}" class="${st === x ? "on" : ""}">${x}</button>`).join("")}</div></div>`;
   }).join("") || '<p class="muted">No skills match.</p>';
-  document.querySelectorAll("[data-skill]").forEach((b) => b.onclick = async () => {
-    await api("/api/skills/state", { method: "POST", body: JSON.stringify({ factory: current, skillName: b.dataset.skill, state: b.dataset.state }) }); load();
-  });
+  document.querySelectorAll("[data-skill]").forEach((b) => b.onclick = () => act(async () => {
+    await api("/api/skills/state", { method: "POST", body: JSON.stringify({ factory: current, skillName: b.dataset.skill, state: b.dataset.state }) }); await load();
+  }, `${b.dataset.skill} → ${b.dataset.state}`));
 }
-$("#drawerBtn").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("show"); };
-$("#scrim").onclick = () => { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("show"); };
+const closeDrawer = () => { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("show"); $("#drawerBtn").setAttribute("aria-expanded", "false"); };
+$("#drawerBtn").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("show"); $("#drawerBtn").setAttribute("aria-expanded", "true"); };
+$("#scrim").onclick = closeDrawer;
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+$("#logoutBtn").onclick = () => { localStorage.removeItem("beastAccessKey"); state = null; showLogin(); toast("Logged out. Access key forgotten on this device."); };
 $("#skillSearch").oninput = renderSkills;
-$("#loginBtn").onclick = async () => {
+$("#loginForm").onsubmit = async (e) => {
+  e.preventDefault();
   localStorage.setItem("beastAccessKey", $("#accessKey").value.trim());
-  try { await load(); } catch { $("#loginErr").textContent = "Wrong access key."; }
+  $("#loginErr").textContent = "";
+  try { await load(); toast("Welcome to Main Office."); }
+  catch { $("#loginErr").textContent = "Wrong access key — check and try again."; }
 };
-$("#missionForm").onsubmit = async (e) => {
+$("#missionForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
-  await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: fd.get("title"), objective: fd.get("objective"), modelId: fd.get("modelId") || null }) });
-  e.target.reset(); load();
+  act(async () => {
+    const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: fd.get("title"), objective: fd.get("objective"), modelId: fd.get("modelId") || null }) });
+    e.target.reset(); await load();
+    toast(r.deduplicated ? "Same task already on the board — not added twice." : "Mission added to the board.");
+  });
 };
-$("#runNext").onclick = async () => { const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: current }) }); await load();
+$("#runNext").onclick = () => act(async () => {
+  const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: current }) }); await load();
+  if (r.ok) toast("Mission done — in Verify column. Check evidence, then Verify & close.");
+  else if (r.reason === "queue_empty") toast("Queue empty in this factory — add a mission first, or requeue a blocked one.");
+  else toast(`Mission did not complete: ${r.detail || r.reason}. See the blocked card for the exact reason.`, true);
   if (voiceSettings().autoRead && r.evidence?.summary) speak(r.evidence.summary);
-  else if (voiceSettings().autoRead && r.reason) speak(`Mission did not run: ${r.reason}`); };
-$("#globalKeyForm").onsubmit = async (e) => {
+  else if (voiceSettings().autoRead && r.reason) speak(`Mission did not run: ${r.reason}`);
+});
+$("#globalKeyForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
-  try { await api("/api/settings/global-key", { method: "POST", body: JSON.stringify({ apiKey: fd.get("apiKey") }) }); e.target.reset(); load(); }
-  catch (err) { alert(err.message); }
+  act(async () => { const r = await api("/api/settings/global-key", { method: "POST", body: JSON.stringify({ apiKey: fd.get("apiKey") }) }); e.target.reset(); await load(); toast(r.note || "Global key saved."); });
 };
+$("#clearKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
 load().catch(showLogin);
 // Live updates: SSE is short-lived replay on serverless (Vercel), so poll
 // /api/state as the fallback. Skips hidden tabs, login screen, and typing.
 setInterval(() => {
   if (!state || document.hidden) return;
+  if (document.querySelector("audio:not([paused])") && [...document.querySelectorAll("audio")].some((a) => !a.paused)) return; // don't wipe playing voice note
+  if (typeof noteRec !== "undefined" && noteRec) return;
+  if (document.querySelector(".listening")) return;
   const tag = document.activeElement?.tagName;
   if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
   load().catch(() => {});
@@ -95,7 +131,7 @@ function modelOptions(selected, autoLabel) {
   return `<option value="">${autoLabel}</option>` + lanes.map((lane) =>
     `<optgroup label="${esc(state.models.find((m) => m.lane === lane).laneLabel)} lane">` +
     state.models.filter((m) => m.lane === lane).map((m) =>
-      `<option value="${m.id}" ${m.id === selected ? "selected" : ""} ${m.callable ? "" : "disabled"}>${esc(m.name)} — ${m.rpd.toLocaleString()}/day${m.callable ? "" : " (not a mission model)"}${m.idVerified ? "" : " · ID unverified"}</option>`).join("") +
+      `<option value="${m.id}" ${m.id === selected ? "selected" : ""} ${m.callable ? "" : "disabled"}>${esc(m.name)} — ${m.usedToday || 0}/${m.rpd.toLocaleString()} today${m.callable ? "" : " (not a mission model)"}${m.idVerified ? "" : " · ID unverified"}</option>`).join("") +
     `</optgroup>`).join("");
 }
 function renderModelSelectors() {
@@ -108,8 +144,8 @@ function renderModelSelectors() {
   $("#modelNote").textContent = `Effective now: ${eff.name} (${eff.rpd.toLocaleString()}/day, via ${eff.source}). ${eff.note}`;
   renderVoiceSettings();
 }
-$("#globalModel").onchange = async (e) => { await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "global", modelId: e.target.value || null }) }); load(); };
-$("#factoryModel").onchange = async (e) => { await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "factory", factory: current, modelId: e.target.value || null }) }); load(); };
+$("#globalModel").onchange = (e) => act(async () => { await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "global", modelId: e.target.value || null }) }); await load(); }, "Global model updated.");
+$("#factoryModel").onchange = (e) => act(async () => { await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "factory", factory: current, modelId: e.target.value || null }) }); await load(); }, "Factory model updated.");
 
 // ---- Voice A-to-Z ----------------------------------------------------------
 // Recognition + synthesis are browser-native (zero quota). Where the
@@ -146,9 +182,10 @@ let dictateRec = null;
 $("#dictateBtn").onclick = () => {
   if (dictateRec) { dictateRec.stop(); dictateRec = null; $("#dictateBtn").classList.remove("listening"); return; }
   $("#dictateBtn").classList.add("listening");
+  const baseObjective = $("#missionObjective").value.trim();
   dictateRec = listenOnce({
     lang: $("#voiceLang").value,
-    onText: (text) => { if (!$("#missionTitle").value) $("#missionTitle").value = text.slice(0, 80); $("#missionObjective").value = text; },
+    onText: (text) => { if (!$("#missionTitle").value) $("#missionTitle").value = text.slice(0, 80); $("#missionObjective").value = baseObjective ? baseObjective + " " + text : text; },
     onState: (msg) => { $("#dictateState").textContent = msg + " Edit before adding — nothing is submitted automatically."; $("#dictateBtn").classList.remove("listening"); dictateRec = null; },
   });
   if (!dictateRec) $("#dictateBtn").classList.remove("listening");
@@ -157,10 +194,10 @@ let commandRec = null;
 $("#commandBtn").onclick = () => {
   if (commandRec) { commandRec.stop(); commandRec = null; $("#commandBtn").classList.remove("listening"); return; }
   $("#commandBtn").classList.add("listening");
-  let heard = "";
+  let heard = "", fired = false;
   commandRec = listenOnce({
     lang: $("#voiceLang").value,
-    onText: (text, isFinal) => { heard = text; $("#voiceState").textContent = `🎙 “${text}”`; if (isFinal) runVoiceCommand(text); },
+    onText: (text, isFinal) => { heard = text; $("#voiceState").textContent = `🎙 “${text}”`; if (isFinal && !fired) { fired = true; runVoiceCommand(text); } },
     onState: (msg) => { if (!heard) $("#voiceState").textContent = msg; $("#commandBtn").classList.remove("listening"); commandRec = null; },
   });
   if (!commandRec) $("#commandBtn").classList.remove("listening");
@@ -178,14 +215,14 @@ async function runVoiceCommand(text) {
     if (command.factory) current = command.factory;
     const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: current }) });
     await load(); speak(r.evidence?.summary || `Run finished: ${r.reason || "done"}`);
-  } else if (command.action === "read-status") readStatus();
-  else if (command.action === "stop-reading") speechSynthesis?.cancel();
+  } else if (command.action === "read-status") { if (command.factory) { current = command.factory; render(); } readStatus(); }
+  else if (command.action === "stop-reading") window.speechSynthesis?.cancel();
 }
-function speak(text) {
+function speak(text, overrides = null) {
   if (!canSpeak) { $("#voiceState").textContent = "Voice output not available in this browser."; return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(String(text).slice(0, 1200));
-  const v = voiceSettings();
+  const v = { ...voiceSettings(), ...(overrides || {}) };
   u.lang = v.lang; u.rate = v.rate; u.pitch = v.pitch;
   const voice = speechSynthesis.getVoices().find((x) => x.voiceURI === v.voiceURI);
   if (voice) u.voice = voice;
@@ -199,7 +236,7 @@ function readStatus() {
   speak(`${f.name}. Model ${eff.name}, ${eff.rpd} requests per day. Missions: ${counts}.`);
 }
 $("#readStatusBtn").onclick = readStatus;
-$("#stopReadBtn").onclick = () => speechSynthesis?.cancel();
+$("#stopReadBtn").onclick = () => window.speechSynthesis?.cancel();
 // Voice settings UI
 function renderVoiceSettings() {
   $("#voiceSupport").textContent = voiceSupportText();
@@ -222,24 +259,25 @@ if (canSpeak) speechSynthesis.onvoiceschanged = () => state && renderVoiceSettin
 $("#voiceScope").onchange = renderVoiceSettings;
 $("#ttsRate").oninput = (e) => $("#rateVal").textContent = `${Number(e.target.value).toFixed(1)}×`;
 $("#ttsPitch").oninput = (e) => $("#pitchVal").textContent = Number(e.target.value).toFixed(1);
-$("#saveVoice").onclick = async () => {
+$("#saveVoice").onclick = () => act(async () => {
   const scope = $("#voiceScope").value;
   await api("/api/settings/voice", { method: "POST", body: JSON.stringify({ scope, factory: current, voice: {
     lang: $("#voiceLang").value, voiceURI: $("#ttsVoice").value,
     rate: Number($("#ttsRate").value), pitch: Number($("#ttsPitch").value), autoRead: $("#autoRead").checked } }) });
   $("#voiceSettingsState").textContent = `Saved for ${scope === "factory" ? current.replace(/-/g, " ") : "all factories"}.`;
-  load();
-};
-$("#testVoice").onclick = () => speak($("#voiceLang").value === "ur-PK" ? "Beast Factory tayyar hai. Main Office se report." : "Beast Factory is ready. Reporting from Main Office.");
+  await load();
+});
+$("#testVoice").onclick = () => speak($("#voiceLang").value === "ur-PK" ? "Beast Factory tayyar hai. Main Office se report." : "Beast Factory is ready. Reporting from Main Office.",
+  { lang: $("#voiceLang").value, voiceURI: $("#ttsVoice").value, rate: Number($("#ttsRate").value), pitch: Number($("#ttsPitch").value) });
 // Voice notes: MediaRecorder audio + browser-recognition transcript.
 // Transcription is browser-only by design — no model quota is ever spent.
 let noteRec = null;
 async function toggleVoiceNote(missionId, btn) {
   if (noteRec) { noteRec.stop(); return; }
-  if (!canRecord) { alert("Voice note recording is not available in this browser."); return; }
+  if (!canRecord) { toast("Voice note recording is not available in this browser.", true); return; }
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
-  catch { alert("Microphone permission denied — allow mic access to record a voice note."); return; }
+  catch { toast("Microphone permission denied — allow mic access to record a voice note.", true); return; }
   const chunks = []; const started = Date.now(); let transcript = "";
   const mr = new MediaRecorder(stream);
   mr.ondataavailable = (e) => chunks.push(e.data);
@@ -255,3 +293,60 @@ async function toggleVoiceNote(missionId, btn) {
   noteRec = mr; mr.start(); btn.textContent = "⏹ Stop & save note"; btn.classList.add("listening");
   if (canListen) listenOnce({ lang: $("#voiceLang").value, onText: (t) => transcript = t, onState: () => {} });
 }
+
+// ---- Client projects (Phase 5/6 UI) ---------------------------------------
+function renderMines() {
+  const el = $("#mines"); if (!el || !state.mines) return;
+  el.innerHTML = state.mines.map((m) => `<div class="skill"><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.name)}</a><p>${esc(m.what)}</p><p>${esc(m.why)}</p></div>`).join("");
+}
+function renderProjects() {
+  const el = $("#projects"); if (!el) return;
+  if (!state.projects?.length) { el.innerHTML = '<p class="muted">No client projects yet — create the first one above.</p>'; return; }
+  el.innerHTML = state.projects.map((p) => {
+    const client = state.clients.find((c) => c.id === p.clientId);
+    const ms = state.missions.filter((m) => m.projectId === p.id);
+    const done = ms.filter((m) => m.status === "done").length;
+    const approved = (gate) => state.approvals?.some((a) => a.projectId === p.id && a.gate === gate);
+    return `<div class="mission"><strong>${esc(p.name)}</strong> <span class="badge">${esc(p.stage)}</span>
+      <small>${esc(client?.name || "")}${client?.business ? " · " + esc(client.business) : ""} · features: ${esc((p.intake?.features || []).join(", ") || "—")} · missions ${done}/${ms.length} done · spec ${approved("spec") ? "approved ✓" : "not approved"} · deploy ${approved("deploy") ? "approved ✓" : "not approved"}</small>
+      <div class="acts">
+        <button data-pipe="${p.id}" class="primary small">▶ Run pipeline</button>
+        ${approved("spec") ? "" : `<button data-gate="${p.id}:spec">✓ Approve spec</button>`}
+        ${approved("deploy") ? "" : `<button data-gate="${p.id}:deploy">✓ Approve deploy</button>`}
+        <button data-report="${p.id}">Progress report</button>
+        <button data-handover="${p.id}">Handover bundle</button>
+      </div>
+      <div class="voice-row"><input id="cr-${p.id}" placeholder="Change request — bug or new feature detail" aria-label="Change request detail">
+      <select id="crk-${p.id}" aria-label="Change request kind"><option value="bug">bug</option><option value="feature">feature</option><option value="improvement">improvement</option></select>
+      <button data-cr="${p.id}">+ Change request</button></div>
+    </div>`;
+  }).join("");
+  const out = (obj) => { const o = $("#projectOut"); o.classList.remove("hidden"); o.textContent = JSON.stringify(obj, null, 1); o.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
+  el.querySelectorAll("[data-pipe]").forEach((b) => b.onclick = () => act(async () => {
+    toast("Pipeline running — one request per mission…");
+    const r = await api(`/api/projects/${b.dataset.pipe}/run-pipeline`, { method: "POST", body: "{}" });
+    await load(); out(r); toast(r.steps?.[r.steps.length - 1] || "Pipeline step done.");
+  }));
+  el.querySelectorAll("[data-gate]").forEach((b) => b.onclick = () => act(async () => {
+    const [pid, gate] = b.dataset.gate.split(":");
+    await api(`/api/projects/${pid}/approve`, { method: "POST", body: JSON.stringify({ gate }) }); await load();
+  }, "Gate approved. Run pipeline to continue."));
+  el.querySelectorAll("[data-report]").forEach((b) => b.onclick = () => act(async () => out(await api(`/api/projects/${b.dataset.report}/report`))));
+  el.querySelectorAll("[data-handover]").forEach((b) => b.onclick = () => act(async () => out(await api(`/api/projects/${b.dataset.handover}/handover`))));
+  el.querySelectorAll("[data-cr]").forEach((b) => b.onclick = () => act(async () => {
+    const detail = document.querySelector(`#cr-${CSS.escape(b.dataset.cr)}`).value.trim();
+    if (!detail) { toast("Change request detail likho pehle.", true); return; }
+    const kind = document.querySelector(`#crk-${CSS.escape(b.dataset.cr)}`).value;
+    await api(`/api/projects/${b.dataset.cr}/change-requests`, { method: "POST", body: JSON.stringify({ kind, detail }) });
+    await load(); toast("Change request added — work + regression QA missions queued.");
+  }));
+}
+$("#projectForm").onsubmit = (e) => {
+  e.preventDefault();
+  act(async () => {
+    await api("/api/projects", { method: "POST", body: JSON.stringify({
+      clientName: $("#clientName").value, business: $("#clientBusiness").value,
+      projectName: $("#projectName").value, intake: { features: $("#projectFeatures").value } }) });
+    e.target.reset(); await load(); toast("Client project created — Run pipeline to start the spec mission.");
+  });
+};

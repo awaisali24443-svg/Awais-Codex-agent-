@@ -2,12 +2,13 @@
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0d0f12"><title>Beast Factory — Main Office</title>
-<link rel="manifest" href="/manifest.webmanifest"><link rel="stylesheet" href="/styles.css"></head>
+<link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"></head>
 <body>
 <header class="topbar">
-  <button id="drawerBtn" aria-label="Open factories menu">☰</button>
+  <button id="drawerBtn" aria-label="Open factories menu" aria-expanded="false">☰</button>
   <div class="brand"><span class="mark">◆</span><div><strong>BEAST FACTORY</strong><small id="crumb">Main Office</small></div></div>
   <span id="keyBadge" class="badge">checking…</span>
+  <button id="logoutBtn" class="small-btn hidden" aria-label="Log out and forget access key on this device">Logout</button>
 </header>
 <div id="scrim"></div>
 <nav id="sidebar" aria-label="Factories">
@@ -18,10 +19,16 @@
 <main id="main">
   <section id="login" class="card hidden">
     <h1>Main Office access</h1><p>Enter the factory access key. It stays on this device only.</p>
-    <input id="accessKey" type="password" placeholder="Access key" autocomplete="current-password">
-    <button id="loginBtn" class="primary">Enter factory</button><p id="loginErr" class="err"></p>
+    <form id="loginForm">
+      <label class="field-label" for="accessKey">Access key</label>
+      <input id="accessKey" type="password" placeholder="Access key" autocomplete="current-password">
+      <button id="loginBtn" class="primary" type="submit">Enter factory</button>
+    </form>
+    <p id="loginErr" class="err" role="alert"></p>
   </section>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <div id="app" class="hidden">
+    <p id="ephemeralBanner" class="banner hidden">⚠ Serverless storage: missions, settings and quota on this deployment reset when the server cold-starts (until Postgres is wired). The API key in server env survives.</p>
     <section class="hero card">
       <div><h1 id="factoryName">Main Office</h1><p id="factoryTitle"></p><p id="factoryMission" class="muted"></p><p id="modelChip" class="model-chip"></p></div>
       <div id="quotaBox"></div>
@@ -29,8 +36,10 @@
     <section class="card">
       <div class="row"><h2>Work board</h2><button id="runNext" class="primary small">▶ Run next mission</button></div>
       <form id="missionForm">
-        <input name="title" id="missionTitle" placeholder="Mission title" required>
-        <input name="objective" id="missionObjective" placeholder="Objective — observable outcome" required>
+        <label class="field-label" for="missionTitle">Mission title</label>
+        <input name="title" id="missionTitle" placeholder="Mission title" maxlength="200" required>
+        <label class="field-label" for="missionObjective">Objective — observable outcome</label>
+        <input name="objective" id="missionObjective" placeholder="Objective — observable outcome" maxlength="4000" required>
         <label class="field-label" for="missionModel">Model for this task</label>
         <select name="modelId" id="missionModel"></select>
         <div class="voice-row">
@@ -53,17 +62,39 @@
       <p id="voiceState" class="muted" role="status"></p>
       <p id="voiceSupport" class="muted"></p>
     </section>
+    <section class="card" id="projectsCard">
+      <h2>Client projects</h2>
+      <p class="muted">Intake → spec → your approval → build/QA/security/video → your deploy approval → handover. Pipeline runs only that project's missions and never hands over unfinished work.</p>
+      <form id="projectForm">
+        <label class="field-label" for="clientName">Client name</label>
+        <input id="clientName" placeholder="e.g. Shabqadar Clinic" maxlength="120" required>
+        <label class="field-label" for="clientBusiness">Business</label>
+        <input id="clientBusiness" placeholder="e.g. clinic" maxlength="160">
+        <label class="field-label" for="projectName">Project name</label>
+        <input id="projectName" placeholder="e.g. Clinic Manager" maxlength="160" required>
+        <label class="field-label" for="projectFeatures">Features (comma separated, one build mission each)</label>
+        <input id="projectFeatures" placeholder="Patients, Appointments, Billing">
+        <button class="primary">+ Create client project</button>
+      </form>
+      <div id="projects"></div>
+      <pre id="projectOut" class="log hidden"></pre>
+    </section>
     <section class="card">
       <div class="row"><h2>Skills shelf</h2><span id="skillCount" class="badge"></span></div>
+      <p class="muted">Starter pack (top 3) is auto-applied to every mission. Mark skills <strong>adopted</strong> to override — then only adopted skills apply (first 6). Rejected skills are never applied. Catalogue guidance only; no external skill code is run.</p>
+      <label class="field-label" for="skillSearch">Search skills</label>
       <input id="skillSearch" type="search" placeholder="Search this factory's skills…">
       <div id="skills"></div>
+      <details><summary>Skill mines (17 GitHub sources)</summary><div id="mines"></div></details>
     </section>
     <section class="card" id="settingsCard">
       <h2>Settings</h2>
       <h3>Global API — one key, all factories</h3>
       <p class="muted" id="globalKeyState"></p>
-      <form id="globalKeyForm"><input name="apiKey" type="password" placeholder="Paste Gemini API key (stored encrypted on server)" autocomplete="off">
-      <button class="primary">Save global key</button></form>
+      <form id="globalKeyForm"><label class="field-label" for="globalKeyInput">Gemini API key</label>
+      <input id="globalKeyInput" name="apiKey" type="password" placeholder="Paste Gemini API key (stored encrypted on server)" autocomplete="off">
+      <div class="voice-row"><button class="primary small">Save global key</button>
+      <button type="button" id="clearKeyBtn">Clear saved key</button></div></form>
       <h3>Model switching</h3>
       <label class="field-label" for="globalModel">Global model (all factories)</label>
       <select id="globalModel"></select>

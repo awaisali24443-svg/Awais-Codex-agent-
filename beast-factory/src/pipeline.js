@@ -5,10 +5,27 @@ import { runNext } from "./workers.js";
 
 export const STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
 
+const cleanText = (v, name, max) => {
+  if (v == null) return "";
+  if (typeof v !== "string") throw new Error(`${name} must be text`);
+  if (v.trim().length > max) throw new Error(`${name} too long (max ${max} characters)`);
+  return v.trim();
+};
+export function sanitizeIntake(intake) {
+  const raw = intake && typeof intake === "object" && !Array.isArray(intake) ? intake : {};
+  let features = raw.features;
+  if (typeof features === "string") features = features.split(/[,\n]/); // "Billing, Reports" from a form
+  if (!Array.isArray(features)) features = [];
+  features = features.filter((x) => typeof x === "string").map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 20);
+  const later = Array.isArray(raw.later) ? raw.later.filter((x) => typeof x === "string").map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 20) : [];
+  return { ...raw, features, later };
+}
 export function createClientProject(store, { clientName, business, contact = "", projectName, intake }) {
-  if (!clientName?.trim() || !projectName?.trim()) throw new Error("clientName and projectName required");
-  const client = store.insert("clients", { name: clientName.trim(), business: business || "", contact });
-  const project = store.insert("projects", { clientId: client.id, name: projectName.trim(), stage: "intake", intake: intake || {}, spec: null, handover: null });
+  clientName = cleanText(clientName, "clientName", 120);
+  projectName = cleanText(projectName, "projectName", 160);
+  if (!clientName || !projectName) throw new Error("clientName and projectName required");
+  const client = store.insert("clients", { name: clientName, business: cleanText(business, "business", 160), contact: cleanText(contact, "contact", 160) });
+  const project = store.insert("projects", { clientId: client.id, name: projectName, stage: "intake", intake: sanitizeIntake(intake), spec: null, handover: null });
   store.log("project.created", { projectId: project.id, clientId: client.id });
   return { client, project };
 }
@@ -16,6 +33,8 @@ export function createClientProject(store, { clientName, business, contact = "",
 export function approveGate(store, projectId, gate, byWhom = "Awais") {
   const p = store.get("projects", projectId);
   if (!p) throw new Error("project not found");
+  if (!["spec", "deploy"].includes(gate)) throw new Error(`unknown gate: ${gate} (gates are spec and deploy)`);
+  byWhom = cleanText(byWhom, "byWhom", 80) || "Awais";
   const a = store.insert("approvals", { projectId, gate, decision: "approved", byWhom });
   store.log("gate.approved", { projectId, gate, byWhom });
   return a;
@@ -52,26 +71,45 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   const report = { projectId, steps: [] };
   const missions = planMissions(engine, project);
   report.steps.push(`planned ${missions.length} missions`);
-  project = setStage(store, project, "spec");
+  // Explicit pipeline run = retry: requeue this project's blocked/failed
+  // missions (cause may be fixed: key added, quota reset). Request cap
+  // inside requeueMission still protects one-request-per-task.
+  for (const m of store.all("missions", (x) => x.projectId === projectId && ["blocked", "failed"].includes(x.status))) {
+    try { engine.requeueMission(m.id); report.steps.push(`requeued ${m.factory}: ${m.title}`); } catch {}
+  }
+  const projectMissions = () => store.all("missions", (m) => m.projectId === projectId);
+  const runFactory = async (factory) => {
+    let guard = 0;
+    while (guard++ < 50) {
+      const r = await runNext(engine, { ...opts, factory, projectId }); // ONLY this project's missions
+      if (!r.ok && r.reason === "queue_empty") return null;
+      if (!r.ok) { report.steps.push(`${factory}: ${r.reason}${r.detail ? " — " + r.detail : ""}`); return r; }
+      engine.verifyMission(r.mission.id, { pass: true, notes: "evidence validated by Main Office" });
+    }
+    return null;
+  };
+  const unfinished = (factories) => projectMissions().filter((m) => factories.includes(m.factory) && m.status !== "done");
 
-  // Run architect first, then spec approval gate.
-  await runNext(engine, { ...opts, factory: "architect" });
-  const arch = store.all("missions", (m) => m.projectId === projectId && m.factory === "architect")[0];
-  if (arch?.status === "verify") engine.verifyMission(arch.id, { pass: true, notes: "spec evidence validated" });
+  project = setStage(store, project, "spec");
+  await runFactory("architect");
+  const arch = projectMissions().find((m) => m.factory === "architect");
+  if (arch?.status !== "done") {
+    report.steps.push(`waiting: spec mission is ${arch?.status || "missing"}${arch?.blockedReason ? " — " + arch.blockedReason : ""}`);
+    report.missions = projectMissions().map((m) => ({ factory: m.factory, title: m.title, status: m.status }));
+    return report; // never ask spec approval for a spec that does not exist
+  }
   project = setStage(store, project, "spec-approval");
   if (!hasApproval(store, projectId, "spec")) {
     if (opts.autoApprove) approveGate(store, projectId, "spec", opts.approver || "Awais (demo)");
     else { report.steps.push("waiting: spec approval"); return report; }
   }
   project = setStage(store, project, "build");
-  for (const factory of ["code", "qa", "security", "video"]) {
-    let guard = 0;
-    while (guard++ < 50) {
-      const r = await runNext(engine, { ...opts, factory });
-      if (!r.ok && r.reason === "queue_empty") break;
-      if (!r.ok) { report.steps.push(`${factory}: ${r.reason}`); break; }
-      engine.verifyMission(r.mission.id, { pass: true, notes: "evidence validated by Main Office" });
-    }
+  for (const factory of ["code", "qa", "security", "video"]) await runFactory(factory);
+  const pending = unfinished(["code", "qa", "security", "video"]);
+  if (pending.length) {
+    report.steps.push(`waiting: ${pending.length} build mission(s) not done (${pending.map((m) => `${m.factory}:${m.status}`).join(", ")})`);
+    report.missions = projectMissions().map((m) => ({ factory: m.factory, title: m.title, status: m.status }));
+    return report; // no deploy gate, no handover for unfinished work
   }
   project = setStage(store, project, "qa");
   project = setStage(store, project, "deploy-approval");
@@ -79,19 +117,24 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
     if (opts.autoApprove) approveGate(store, projectId, "deploy", opts.approver || "Awais (demo)");
     else { report.steps.push("waiting: deploy approval"); return report; }
   }
-  await runNext(engine, { ...opts, factory: "deploy" });
-  const dep = store.all("missions", (m) => m.projectId === projectId && m.factory === "deploy")[0];
-  if (dep?.status === "verify") engine.verifyMission(dep.id, { pass: true, notes: "deploy checklist evidence validated" });
+  await runFactory("deploy");
+  const dep = projectMissions().find((m) => m.factory === "deploy");
+  if (dep?.status !== "done") {
+    report.steps.push(`waiting: deploy check is ${dep?.status || "missing"}${dep?.blockedReason ? " — " + dep.blockedReason : ""}`);
+    report.missions = projectMissions().map((m) => ({ factory: m.factory, title: m.title, status: m.status }));
+    return report;
+  }
   const handover = generateHandover(store, projectId);
   project = setStage(store, project, "handover");
   report.steps.push("handover bundle generated");
   report.handover = handover;
-  report.missions = store.all("missions", (m) => m.projectId === projectId).map((m) => ({ factory: m.factory, title: m.title, status: m.status }));
+  report.missions = projectMissions().map((m) => ({ factory: m.factory, title: m.title, status: m.status }));
   return report;
 }
 
 export function generateHandover(store, projectId) {
   const p = store.get("projects", projectId);
+  if (!p) throw new Error("project not found");
   const client = store.get("clients", p.clientId);
   const missions = store.all("missions", (m) => m.projectId === projectId);
   const bundle = {
@@ -113,18 +156,20 @@ export function createChangeRequest(engine, { projectId, kind = "feature", detai
   const store = engine.store;
   const p = store.get("projects", projectId);
   if (!p) throw new Error("project not found");
-  if (!detail?.trim()) throw new Error("detail required");
-  const cr = store.insert("changeRequests", { projectId, kind, detail: detail.trim(), status: "open" });
+  if (!["bug", "feature", "improvement"].includes(kind)) throw new Error(`unknown change-request kind: ${kind}`);
+  detail = cleanText(detail, "detail", 2000);
+  if (!detail) throw new Error("detail required");
+  const cr = store.insert("changeRequests", { projectId, kind, detail, status: "open" });
   const { mission } = engine.createMission({
     projectId, factory: kind === "bug" ? "code" : "architect", kind: "change-request",
-    title: `Change (${kind}): ${detail.trim().slice(0, 60)}`,
-    objective: `Handle change request for ${p.name}: ${detail.trim()}. Regression QA required after.`,
+    title: `Change (${kind}): ${detail.slice(0, 60)}`,
+    objective: `Handle change request for ${p.name}: ${detail}. Regression QA required after.`,
     idempotencyKey: `cr:${cr.id}`,
   });
   const { mission: regression } = engine.createMission({
     projectId, factory: "qa", kind: "regression",
     title: `Regression QA: ${p.name}`,
-    objective: `Regression checklist for ${p.name} after change: ${detail.trim()}`,
+    objective: `Regression checklist for ${p.name} after change: ${detail}`,
     idempotencyKey: `cr-qa:${cr.id}`,
   });
   store.log("changeRequest.created", { projectId, changeRequestId: cr.id });
@@ -133,6 +178,7 @@ export function createChangeRequest(engine, { projectId, kind = "feature", detai
 
 export function clientProgressReport(store, projectId) {
   const p = store.get("projects", projectId);
+  if (!p) throw new Error("project not found");
   const missions = store.all("missions", (m) => m.projectId === projectId);
   const by = (s) => missions.filter((m) => m.status === s).length;
   return {
@@ -140,5 +186,6 @@ export function clientProgressReport(store, projectId) {
     shipped: missions.filter((m) => m.status === "done").map((m) => m.title),
     inProgress: by("running") + by("verify"), queued: by("queued"),
     blocked: missions.filter((m) => m.status === "blocked").map((m) => ({ title: m.title, reason: m.blockedReason })),
+    failed: missions.filter((m) => m.status === "failed").map((m) => ({ title: m.title, reason: m.blockedReason })),
   };
 }

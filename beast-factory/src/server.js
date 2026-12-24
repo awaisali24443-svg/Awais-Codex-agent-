@@ -7,7 +7,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { Store } from "./db.js";
+import { Store, today } from "./db.js";
 import { Engine } from "./engine.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice } from "./models.js";
@@ -34,21 +34,35 @@ export function createApp({ store, env = process.env } = {}) {
     const required = env.BEAST_ACCESS_KEY;
     if (!required) return env.BEAST_ALLOW_NO_AUTH === "1"; // explicit local dev only
     const given = req.headers["x-access-key"] || (req.headers.authorization || "").replace(/^Bearer /, "");
-    if (!given || given.length !== required.length) return false;
-    return timingSafeEqual(Buffer.from(given), Buffer.from(required));
+    if (!given) return false;
+    const a = Buffer.from(String(given)), b = Buffer.from(String(required));
+    if (a.length !== b.length) return false; // byte length: timingSafeEqual throws on mismatch
+    return timingSafeEqual(a, b);
   };
-  const json = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
-  const body = (req) => new Promise((resolve) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => { try { resolve(b ? JSON.parse(b) : {}); } catch { resolve({}); } }); });
+  const SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY" };
+  const json = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...SEC }); res.end(JSON.stringify(obj)); };
+  const body = (req) => new Promise((resolve, reject) => {
+    let b = "", size = 0;
+    req.on("data", (c) => { size += c.length; if (size > 4_500_000) { const e = new Error("request body too large"); e.statusCode = 413; reject(e); req.destroy(); return; } b += c; });
+    req.on("end", () => {
+      if (!b) return resolve({});
+      let parsed; try { parsed = JSON.parse(b); } catch { const e = new Error("request body must be valid JSON"); e.statusCode = 400; return reject(e); }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { const e = new Error("request body must be a JSON object"); e.statusCode = 400; return reject(e); }
+      resolve(parsed);
+    });
+    req.on("error", reject);
+  });
 
   const handler = async (req, res) => {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
     try {
       if (path === "/healthz") return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storeEphemeral: isServerless(env) && !env.BEAST_DATA });
-      if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
-      if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css" }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
-      if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript" }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
-      if (path === "/manifest.webmanifest") return json(res, 200, { name: "Beast Factory", short_name: "Beast", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/" });
+      if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
+      if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
+      if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
+      if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...SEC }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
+      if (path === "/manifest.webmanifest") return json(res, 200, { name: "Beast Factory", short_name: "Beast", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
       if (!path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       if (!authed(req)) return json(res, 401, { error: "access key required (x-access-key header)" });
 
@@ -56,9 +70,13 @@ export function createApp({ store, env = process.env } = {}) {
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...m, voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
           effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) });
+        const modelUse = {};
+        for (const q of store.all("quotaLedger", (x) => x.day === today() && x.status !== "released" && x.modelId)) modelUse[q.modelId] = (modelUse[q.modelId] || 0) + 1;
         return json(res, 200, {
           factories: FACTORIES, lanes: LANES, quota: engine.quotaMeters(),
-          models: catalogueForClient(env),
+          approvals: store.all("approvals"),
+          server: { serverless: isServerless(env), storeEphemeral: isServerless(env) && !env.BEAST_DATA },
+          models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
           effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])),
           missions: store.all("missions").map(stripNotes), clients: store.all("clients"), projects: store.all("projects"),
           changeRequests: store.all("changeRequests"), skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })), mines: skillsData.mines, skillStates,
@@ -71,7 +89,7 @@ export function createApp({ store, env = process.env } = {}) {
       }
       if (path === "/api/events") { // SSE live log, replay from run_log offset
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-        const offset = Number(url.searchParams.get("offset") || 0);
+        const offset = Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0));
         const entries = store.all("runLog").slice(offset);
         for (const e of entries) res.write(`event: log\ndata: ${JSON.stringify(e)}\n\n`);
         if (isServerless(env)) {
@@ -90,14 +108,19 @@ export function createApp({ store, env = process.env } = {}) {
       }
       if (path === "/api/run-next" && req.method === "POST") {
         const b = await body(req);
-        const r = await runNext(engine, { factory: b.factory || null, env });
+        const r = await runNext(engine, { factory: b.factory || null, projectId: typeof b.projectId === "string" ? b.projectId : null, env });
         broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: r.mission?.id || null });
         return json(res, 200, { ok: r.ok, reason: r.reason || null, mission: r.mission || null, evidence: r.evidence || null });
       }
       const verifyMatch = path.match(/^\/api\/missions\/([\w-]+)\/verify$/);
       if (verifyMatch && req.method === "POST") {
         const b = await body(req);
-        return json(res, 200, { mission: engine.verifyMission(verifyMatch[1], { pass: Boolean(b.pass), notes: b.notes || "" }) });
+        return json(res, 200, { mission: engine.verifyMission(verifyMatch[1], { pass: Boolean(b.pass), notes: typeof b.notes === "string" ? b.notes.slice(0, 500) : "" }) });
+      }
+      const requeueMatch = path.match(/^\/api\/missions\/([\w-]+)\/requeue$/);
+      if (requeueMatch && req.method === "POST") {
+        await body(req);
+        return json(res, 200, { mission: engine.requeueMission(requeueMatch[1]) });
       }
       if (path === "/api/projects" && req.method === "POST") {
         const b = await body(req);
@@ -149,7 +172,7 @@ export function createApp({ store, env = process.env } = {}) {
       }
       if (path === "/api/voice/command" && req.method === "POST") {
         const b = await body(req);
-        return json(res, 200, { command: parseVoiceCommand(b.text || "") }); // deterministic, no model call
+        return json(res, 200, { command: parseVoiceCommand(typeof b.text === "string" ? b.text.slice(0, 500) : "") }); // deterministic, no model call
       }
       const noteMatch = path.match(/^\/api\/missions\/([\w-]+)\/voice-notes(?:\/([\w-]+))?$/);
       if (noteMatch && req.method === "POST" && !noteMatch[2]) {
@@ -157,8 +180,13 @@ export function createApp({ store, env = process.env } = {}) {
         const m = store.get("missions", noteMatch[1]);
         if (!m) return json(res, 404, { error: "mission not found" });
         if (b.dataUrl && String(b.dataUrl).length > 3_000_000) return json(res, 400, { error: "voice note too large (max ~2MB audio)" });
+        // Only real audio data URLs are stored — anything else (e.g. a quote
+        // breakout) is rejected, never rendered back into the page.
+        if (b.dataUrl && !/^data:audio\/[\w.+-]+(;codecs=[\w.+-]+)?;base64,[A-Za-z0-9+/=\s]+$/.test(String(b.dataUrl)))
+          return json(res, 400, { error: "voice note audio must be a data:audio/...;base64 URL" });
+        const mime = typeof b.mime === "string" && /^audio\/[\w.+-]+$/.test(b.mime) ? b.mime : "audio/webm";
         const note = { id: Math.random().toString(36).slice(2, 10), at: new Date().toISOString(),
-          mime: String(b.mime || "audio/webm").slice(0, 60), durationSec: Number(b.durationSec) || null,
+          mime, durationSec: Math.min(3600, Math.max(0, Number(b.durationSec) || 0)) || null,
           transcript: String(b.transcript || "").slice(0, 4000), // browser recognition only; no quota spent
           dataUrl: b.dataUrl || null };
         store.update("missions", m.id, { voiceNotes: [...(m.voiceNotes || []), note] });
@@ -175,23 +203,36 @@ export function createApp({ store, env = process.env } = {}) {
       }
       if (path === "/api/settings/global-key" && req.method === "POST") {
         const b = await body(req);
-        if (!b.apiKey || b.apiKey.length < 10) return json(res, 400, { error: "apiKey looks too short" });
+        const apiKey = typeof b.apiKey === "string" ? b.apiKey.trim() : "";
+        if (apiKey.length < 10 || /\s/.test(apiKey)) return json(res, 400, { error: "apiKey looks too short or contains spaces — paste the key exactly" });
         if (!env.BEAST_VAULT_SECRET) return json(res, 400, { error: "BEAST_VAULT_SECRET not set on server: set GEMINI_API_KEY in server env instead. Key was NOT stored." });
-        store.data.settings.globalKeyCipher = encryptSecret(b.apiKey, env.BEAST_VAULT_SECRET);
-        store.data.settings.globalKeyHint = "••••" + b.apiKey.slice(-4);
+        store.data.settings.globalKeyCipher = encryptSecret(apiKey, env.BEAST_VAULT_SECRET);
+        store.data.settings.globalKeyHint = "••••" + apiKey.slice(-4);
         store.save(); store.log("settings.globalKeySet", { hint: store.data.settings.globalKeyHint });
-        return json(res, 200, { ok: true, hint: store.data.settings.globalKeyHint, note: "One global key for all factories. Per-factory keys remain inactive." });
+        return json(res, 200, { ok: true, hint: store.data.settings.globalKeyHint,
+          note: env.GEMINI_API_KEY
+            ? "Saved encrypted, BUT GEMINI_API_KEY in server env overrides it — the env key is the one being used."
+            : "One global key for all factories. Per-factory keys remain inactive." });
+      }
+      if (path === "/api/settings/global-key/clear" && req.method === "POST") {
+        await body(req);
+        store.data.settings.globalKeyCipher = null; store.data.settings.globalKeyHint = null;
+        store.save(); store.log("settings.globalKeyCleared", {});
+        return json(res, 200, { ok: true, note: env.GEMINI_API_KEY ? "Vault key cleared. GEMINI_API_KEY in server env is still active." : "Vault key cleared. No global key configured now." });
       }
       if (path === "/api/skills/state" && req.method === "POST") {
         const b = await body(req);
         if (!["shelf", "vetting", "adopted", "rejected"].includes(b.state)) return json(res, 400, { error: "bad state" });
+        if (!factoryBySlug(b.factory)) return json(res, 400, { error: `unknown factory: ${b.factory}` });
+        if (!skillsData.skills.some((s) => s.factory === b.factory && s.name === b.skillName))
+          return json(res, 400, { error: `unknown skill for ${b.factory}: ${b.skillName}` });
         const existing = store.all("skillStates", (s) => s.factory === b.factory && s.skillName === b.skillName)[0];
         const rec = existing ? store.update("skillStates", existing.id, { state: b.state }) : store.insert("skillStates", { factory: b.factory, skillName: b.skillName, state: b.state });
         return json(res, 200, { skillState: rec });
       }
       return json(res, 404, { error: "not found" });
     } catch (e) {
-      return json(res, 400, { error: e.message });
+      return json(res, e.statusCode || (/not found/.test(e.message) ? 404 : 400), { error: e.message });
     }
   };
   const server = createServer(handler);

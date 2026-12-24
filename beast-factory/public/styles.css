@@ -53,3 +53,27 @@ input[type=range]{accent-color:var(--amber);padding:6px 0}
 .mission .acts button{min-height:44px;padding:8px 12px;font-size:13px}
 .voice-note{border-top:1px dashed var(--line);margin-top:8px;padding-top:8px;font-size:13px;color:var(--muted)}
 .voice-note audio{width:100%;margin-top:6px}
+/* Real-user audit fixes (2026-12-24): mobile overflow, tap targets, focus */
+html,body{overflow-x:hidden}
+.brand{min-width:0}.brand strong,.brand small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#keyBadge{max-width:38vw;overflow:hidden;text-overflow:ellipsis}
+.small-btn{min-height:44px;padding:8px 12px;font-size:13px;white-space:nowrap}
+input,select,textarea{font-size:16px} /* prevents iOS focus zoom */
+button,input,select,summary{min-height:44px}
+.skill .acts button{min-height:44px}
+:focus-visible{outline:3px solid var(--amber);outline-offset:2px}
+.meter small{gap:8px;flex-wrap:wrap}
+.mission,.skill,.voice-note{overflow-wrap:anywhere}
+.mission details{margin-top:8px;color:var(--muted);font-size:14px}
+.mission summary{cursor:pointer;color:var(--amber2);font-weight:700;display:flex;align-items:center}
+.badge.bad{color:var(--bad);border-color:var(--bad)}
+.banner{border:1px solid var(--amber);color:var(--amber2);background:rgba(245,166,35,.08);border-radius:12px;padding:12px 14px;margin:0 0 14px;font-size:14px}
+.toast{position:fixed;left:14px;right:14px;bottom:14px;z-index:60;background:var(--panel2);border:1px solid var(--amber);color:var(--text);border-radius:14px;padding:14px 16px;box-shadow:0 14px 40px rgba(0,0,0,.5);font-weight:600}
+.toast.err-toast{border-color:var(--bad);color:#ffd7d7}
+details>summary{cursor:pointer;color:var(--amber2);font-weight:700;padding:10px 0}
+pre.log{white-space:pre-wrap;overflow-wrap:anywhere}
+#projects .voice-row input{flex:2;min-width:180px;width:auto}
+#projects .voice-row select{flex:1;min-width:110px}
+@media(min-width:640px) and (max-width:1199px){.board{grid-template-columns:repeat(2,1fr)}}
+@media(min-width:1200px){.board{grid-template-columns:repeat(4,1fr)}}
+@media(max-width:480px){.brand strong{font-size:13px;letter-spacing:.08em}h1{font-size:22px}.card{padding:14px}}

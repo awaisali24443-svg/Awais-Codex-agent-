@@ -34,7 +34,10 @@ export function selectSkills(store, factory) {
   const stateOf = (name) =>
     store.all("skillStates", (s) => s.factory === factory && s.skillName === name)[0]?.state || "shelf";
   const adopted = catalogue.filter((s) => stateOf(s.name) === "adopted");
-  const chosen = adopted.length ? adopted : catalogue.filter((s) => isStarter(s) && stateOf(s.name) !== "rejected");
+  // Cap injected skills: adopting the whole shelf would bloat the one
+  // request and make exact skills_applied matching near-impossible.
+  // First 6 adopted (catalogue order) are applied; UI says so.
+  const chosen = adopted.length ? adopted.slice(0, 6) : catalogue.filter((s) => isStarter(s) && stateOf(s.name) !== "rejected");
   return chosen.map((s) => ({
     name: s.name, url: s.url, purpose: s.what, why: s.why,
     source: adopted.length ? "adopted" : "starter-pack",

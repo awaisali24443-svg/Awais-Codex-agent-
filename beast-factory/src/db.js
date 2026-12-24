@@ -1,6 +1,7 @@
 // Phase 0 — data layer. JSON file store locally (atomic writes), same
 // collections as schema.sql for Postgres. run_log is append-only.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
+// (renameSync also quarantines a corrupt store file — see constructor)
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
@@ -12,8 +13,18 @@ export class Store {
     this.path = path || null; // null = in-memory (tests)
     this.data = empty();
     if (this.path && existsSync(this.path)) {
-      const raw = JSON.parse(readFileSync(this.path, "utf8"));
-      this.data = { ...empty(), ...raw, settings: { ...empty().settings, ...(raw.settings || {}) } };
+      try {
+        const raw = JSON.parse(readFileSync(this.path, "utf8"));
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("store is not an object");
+        this.data = { ...empty(), ...raw, settings: { ...empty().settings, ...(raw.settings || {}) } };
+        for (const c of COLLECTIONS) if (!Array.isArray(this.data[c])) this.data[c] = [];
+      } catch {
+        // Corrupt store (crash mid-write on ephemeral /tmp, truncated file):
+        // quarantine it and start empty instead of 500-ing every request
+        // until the next cold start. The corrupt copy is kept for inspection.
+        try { renameSync(this.path, this.path + ".corrupt-" + Date.now()); } catch {}
+        this.data = empty();
+      }
     }
   }
   save() {
@@ -32,4 +43,6 @@ export class Store {
     this.data.runLog.push(entry); this.save(); return entry;
   }
 }
-export const today = () => new Date().toISOString().slice(0, 10);
+// Quota day in Awais's timezone (Asia/Karachi), so "today" in the UI resets
+// at his midnight, not 05:00 PKT (UTC midnight).
+export const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());

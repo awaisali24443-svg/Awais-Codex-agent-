@@ -9,7 +9,7 @@ const TRANSITIONS = { queued: ["running", "blocked"], running: ["verify", "queue
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
 export class Engine {
-  constructor(store) { this.store = store; }
+  constructor(store) { this.store = store; this.inFlight = new Set(); } // missions this process is running right now
 
   // ---- quota -------------------------------------------------------------
   quotaUsed(lane, day = today()) {
@@ -29,16 +29,22 @@ export class Engine {
   // exception and creates a 2nd entry explicitly labelled with its reason.
   // Crash-resume reuses the still-unspent reservation, so a crash before the
   // model call never double-spends.
-  reserveQuota(mission, { reason = "mission", lane = mission.lane, modelId = null, model = null } = {}) {
+  reserveQuota(mission, { reason = "mission", lane = mission.lane, modelId = null, model = null, modelRpd = null } = {}) {
     const entries = this.store.all("quotaLedger", (q) => q.missionId === mission.id && q.status !== "released");
     const unspent = entries.find((q) => q.status === "reserved");
     if (unspent) return { ok: true, entry: unspent, reused: true, requestNumber: unspent.requestNumber };
     const requestNumber = entries.length + 1;
     if (requestNumber > 2) return { ok: false, reason: "request cap: a mission gets 1 request + 1 repair request, no more" };
-    const pf = this.preflight(lane, mission.estimate); // selected model's lane budget
+    const pf = this.preflight(lane, 1); // selected model's lane budget; one request = one unit
     if (!pf.ok) return pf;
+    // Per-model daily cap: the lane budget is the rotation total (e.g. Brain
+    // 100 = 5 models x 20). One model must not burn past its own RPD.
+    if (modelId && modelRpd) {
+      const usedToday = this.store.all("quotaLedger", (q) => q.modelId === modelId && q.day === today() && q.status !== "released").length;
+      if (usedToday >= modelRpd) return { ok: false, reason: `model quota cap: ${modelId} already used ${usedToday}/${modelRpd} requests today — switch model or wait for tomorrow` };
+    }
     const entry = this.store.insert("quotaLedger", {
-      missionId: mission.id, lane, modelId, model, units: mission.estimate, day: today(),
+      missionId: mission.id, lane, modelId, model, units: 1, day: today(),
       status: "reserved", requestNumber, reason: requestNumber === 1 ? "mission" : reason,
       idempotencyKey: `quota:${mission.id}:req${requestNumber}`,
     });
@@ -63,14 +69,28 @@ export class Engine {
   }
 
   // ---- missions ----------------------------------------------------------
-  createMission({ clientId = null, projectId = null, factory, title, objective, context = "", estimate = 1, idempotencyKey = null, kind = "task", modelId = null }) {
+  createMission({ clientId = null, projectId = null, factory, title, objective, context = "", idempotencyKey = null, kind = "task", modelId = null }) {
     const f = factoryBySlug(factory);
     if (!f) throw new Error(`unknown factory: ${factory}`);
-    if (!title?.trim() || !objective?.trim()) throw new Error("title and objective are required");
+    if (typeof title !== "string" || !title.trim()) throw new Error("title is required");
+    if (typeof objective !== "string" || !objective.trim()) throw new Error("objective is required");
+    if (title.trim().length > 200) throw new Error("title too long (max 200 characters)");
+    if (objective.trim().length > 4000) throw new Error("objective too long (max 4000 characters)");
+    if (typeof context !== "string") throw new Error("context must be text");
+    if (context.length > 20000) throw new Error("context too long (max 20000 characters)");
+    if (!["task", "change-request", "regression"].includes(kind)) throw new Error(`unknown mission kind: ${kind}`);
+    if (idempotencyKey != null && (typeof idempotencyKey !== "string" || idempotencyKey.length > 200)) throw new Error("bad idempotencyKey");
+    // estimate is NOT client-controlled: one request = one quota unit.
+    // (A client-sent estimate of 0/-50 previously bypassed quota entirely.)
+    const estimate = 1;
     modelId = validateModelChoice(modelId); // allowlist: unknown/non-callable rejected
-    const key = idempotencyKey || `${factory}:${title.trim().toLowerCase()}:${projectId || clientId || "personal"}`;
+    const key = idempotencyKey || `${factory}:${title.trim().toLowerCase()}:${objective.trim().toLowerCase()}:${projectId || clientId || "personal"}`;
     const dup = this.store.all("missions", (m) => m.idempotencyKey === key)[0];
-    if (dup) return { mission: dup, deduplicated: true };
+    // Project missions dedupe forever (pipeline re-runs must not recreate
+    // them). Personal missions dedupe only while active — re-adding the
+    // same task after it finished/blocked creates a fresh mission.
+    if (dup && (projectId || idempotencyKey || ["queued", "running", "verify"].includes(dup.status)))
+      return { mission: dup, deduplicated: true };
     // Tenancy: a mission's project must belong to its client.
     if (projectId) {
       const p = this.store.get("projects", projectId);
@@ -95,10 +115,12 @@ export class Engine {
     return m;
   }
 
-  claimNext(workerId, { factory = null, leaseMs = 120000 } = {}) {
+  claimNext(workerId, { factory = null, projectId = null, leaseMs = 120000 } = {}) {
     const now = Date.now();
     const candidates = this.store.all("missions", (m) =>
       (!factory || m.factory === factory) &&
+      (!projectId || m.projectId === projectId) &&
+      !this.inFlight.has(m.id) &&
       (m.status === "queued" || (m.status === "running" && m.lease && m.lease.expiresAt < now)));
     // Code Factory is sole writer: never two running code missions per project.
     for (const m of candidates) {
@@ -129,6 +151,7 @@ export class Engine {
   }
   completeToVerify(missionId, workerId, evidence) {
     const m = this.store.get("missions", missionId);
+    if (!m) throw new Error("mission not found");
     if (m.lease?.owner !== workerId) throw new Error("lease not held by this worker");
     const done = this.transition(m, "verify", { evidence, lease: null, skillsApplied: evidence.skills_applied || null });
     this.store.log("mission.skills_applied", { missionId, skills: (evidence.skills_applied || []).map((x) => x.skill), requestCount: m.requestCount || 0 });
@@ -136,13 +159,29 @@ export class Engine {
   }
   verifyMission(missionId, verdict) { // verdict: {pass:boolean, notes}
     const m = this.store.get("missions", missionId);
+    if (!m) throw new Error("mission not found");
     if (m.status !== "verify") throw new Error("mission is not in verify");
     if (verdict.pass) return this.transition(m, "done", { result: { verifiedAt: new Date().toISOString(), notes: verdict.notes || "" } });
-    if (m.attempts >= 2) return this.transition(m, "failed", { blockedReason: `verification failed twice: ${verdict.notes || ""}` });
+    // Repair round is spent by REQUESTS, not attempts: a crash-resume
+    // increments attempts without a new request and must not eat the repair.
+    if ((m.requestCount || 0) >= 2) return this.transition(m, "failed", { blockedReason: `verification failed after repair round: ${verdict.notes || ""}` });
     return this.transition(m, "queued", { blockedReason: `repair round: ${verdict.notes || ""}` }); // one repair round only
   }
   blockMission(missionId, reason) {
     const m = this.store.get("missions", missionId);
+    if (!m) throw new Error("mission not found");
     return this.transition(m, "blocked", { blockedReason: reason, lease: null });
+  }
+  // Real-user retry: a blocked/failed mission (no key then, quota then,
+  // model error then) can be queued again once the cause is fixed.
+  // Request cap still applies — 2 requests spent = create a new mission.
+  requeueMission(missionId) {
+    const m = this.store.get("missions", missionId);
+    if (!m) throw new Error("mission not found");
+    if (!["blocked", "failed"].includes(m.status)) throw new Error(`only blocked/failed missions can be requeued (this one is ${m.status})`);
+    if ((m.requestCount || 0) >= 2) throw new Error("request cap reached (1 request + 1 repair already spent) — add a new mission instead");
+    const r = this.transition(m, "queued", { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null });
+    this.store.log("mission.requeued", { missionId, was: m.blockedReason });
+    return r;
   }
 }

@@ -12,8 +12,8 @@ export function sanitizeVoiceSettings(input = {}, base = defaultVoiceSettings())
   return {
     lang: VOICE_LANGS.includes(v.lang) ? v.lang : "ur-PK",
     voiceURI: typeof v.voiceURI === "string" ? v.voiceURI.slice(0, 300) : "",
-    rate: Math.min(2, Math.max(0.5, Number(v.rate) || 1)),
-    pitch: Math.min(2, Math.max(0, Number(v.pitch) ?? 1)),
+    rate: Math.min(2, Math.max(0.5, Number.isFinite(Number(v.rate)) && Number(v.rate) ? Number(v.rate) : 1)),
+    pitch: Math.min(2, Math.max(0, Number.isFinite(Number(v.pitch)) && v.pitch !== "" && v.pitch != null ? Number(v.pitch) : 1)),
     autoRead: Boolean(v.autoRead),
   };
 }
@@ -54,6 +54,9 @@ export function parseVoiceCommand(raw) {
     return { recognized: true, action: "stop-reading", message: "Stopped reading." };
 
   const factory = matchFactory(t);
+  // "code factory status batao" is a status request, not a switch.
+  if (/\b(status|report|progress|kya hua)\b/.test(t) && !/\b(kholo|open|switch)\b/.test(t))
+    return { recognized: true, action: "read-status", factory: factory || null, message: "Reading status." };
   const switchVerb = /\b(open|switch|go to|show|kholo|khol|chalao factory|par jao|mein jao|factory kholo)\b/.test(t)
     || /\b(kholo|khol do|open karo)\b/.test(t);
   if (factory && (switchVerb || /\bfactory\b/.test(t) && !/\b(task|mission|kaam)\b/.test(t)))

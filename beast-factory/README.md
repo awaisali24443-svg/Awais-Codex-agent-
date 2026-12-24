@@ -6,11 +6,12 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 28 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 40 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
-            # voice command parser (EN + Roman Urdu)/settings/voice notes
+            # voice command parser (EN + Roman Urdu)/settings/voice notes,
+            # real-user audit regressions (test/audit.test.js)
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop
@@ -126,3 +127,30 @@ Chrome/Edge; unsupported browsers get a disabled button with the reason,
 typing always works), mic permission denial is messaged plainly, and on
 Vercel voice-note audio lives in the ephemeral store until
 Postgres/object storage is wired.
+
+## Real-user audit + fix loop (2026-12-24)
+Walked like a real user (mock + no-key, HTTP + UI files) until clean;
+12 new regression tests in `test/audit.test.js` (40 total), plus a
+35-check HTTP walkthrough (all 10 factories, gates, persistence restart,
+concurrent double-run) passing locally. Blockers fixed: client-sent
+`estimate` quota bypass (one request = one unit, server-side); blocked
+missions stuck forever (Requeue button/API, request cap still enforced);
+model network/timeout errors leaving missions "running" (now blocked with
+exact error, quota spent, 55s timeout, lease heartbeat); pipeline running
+other projects'/personal missions and generating handover for unfinished
+work (project-scoped runs, unfinished = waiting, no handover); per-model
+RPD cap inside lane budget (Helium stops at 20/day); rejecting all starter
+skills blocking every mission; Phase 5/6 client projects had no UI (now:
+create project, run pipeline, approve spec/deploy gates, change requests,
+progress report, handover bundle in the control room). Majors fixed:
+silent UI errors (toast on every action), no verify-reject/repair button,
+no logout, Enter-to-login, full evidence/artifacts/risks on mission cards,
+blocked/failed status badges, voice-note dataUrl validation (stored-XSS
+shape rejected), junk skill-state records, invalid-JSON/body-size handling,
+corrupt store recovery, quota day in Asia/Karachi, ephemeral-storage
+banner in UI, model used-today counters, favicon/manifest icons +
+vercel.json rewrites for them, mobile overflow/tap-target/focus CSS.
+Boundaries unchanged: one global key, per-factory key UI inactive, no
+fake features. Still honestly untestable locally: real microphone/speech
+in Awais's browser, real Gemini model IDs + live quota behaviour (needs
+the live key test), Vercel cold-start state reset (Postgres not wired).
