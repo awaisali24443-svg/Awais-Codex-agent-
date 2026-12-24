@@ -157,7 +157,14 @@ export class Engine {
     this.store.log("mission.skills_applied", { missionId, skills: (evidence.skills_applied || []).map((x) => x.skill), requestCount: m.requestCount || 0 });
     return done;
   }
-  verifyMission(missionId, verdict) { // verdict: {pass:boolean, notes}
+  verifyMission(missionId, verdict) { // verdict: {pass:boolean, notes?:string}
+    // Strict verdict shape: a missing/non-boolean pass must NEVER silently
+    // become a reject -> repair queue (live defect 2026-12-24). Validate
+    // before touching the mission so a bad call leaves it unchanged.
+    if (!verdict || typeof verdict.pass !== "boolean")
+      throw new Error("pass must be a boolean: true to verify & close, false to send back for repair");
+    if (verdict.notes != null && typeof verdict.notes !== "string")
+      throw new Error("notes must be a string when provided");
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (m.status !== "verify") throw new Error("mission is not in verify");

@@ -115,7 +115,13 @@ export function createApp({ store, env = process.env } = {}) {
       const verifyMatch = path.match(/^\/api\/missions\/([\w-]+)\/verify$/);
       if (verifyMatch && req.method === "POST") {
         const b = await body(req);
-        return json(res, 200, { mission: engine.verifyMission(verifyMatch[1], { pass: Boolean(b.pass), notes: typeof b.notes === "string" ? b.notes.slice(0, 500) : "" }) });
+        // pass must be a real boolean — missing/non-boolean is a 400, never a
+        // silent reject into the repair queue; mission stays unchanged.
+        if (typeof b.pass !== "boolean")
+          return json(res, 400, { error: "pass must be a boolean: true to verify & close, false to send back for repair" });
+        if (b.notes != null && typeof b.notes !== "string")
+          return json(res, 400, { error: "notes must be a string when provided" });
+        return json(res, 200, { mission: engine.verifyMission(verifyMatch[1], { pass: b.pass, notes: (b.notes || "").slice(0, 500) }) });
       }
       const requeueMatch = path.match(/^\/api\/missions\/([\w-]+)\/requeue$/);
       if (requeueMatch && req.method === "POST") {

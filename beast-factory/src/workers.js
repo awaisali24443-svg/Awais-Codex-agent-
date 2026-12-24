@@ -175,7 +175,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       // with the exact error instead of leaving the mission "running".
       engine.spendQuota(mission);
       const detail = e.name === "TimeoutError" || e.name === "AbortError" ? "model request timed out after 55s" : e.message;
-      const tierHint = /Gemini API (403|404|429)/.test(detail)
+      const tierHint = /Gemini API (403|404|429|503)|timed out/.test(detail)
         ? " — recovery: tap \u201cSwitch to 3.5 Flash Lite & requeue\u201d on this card (switching spends no quota; the requeued run is the repair request)"
         : "";
       engine.blockMission(mission.id, `model request failed: ${detail}${tierHint}`);

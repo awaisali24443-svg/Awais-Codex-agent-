@@ -23,11 +23,29 @@ test("models: verified AI Studio IDs (2026-12-24 picker), honest tier labels", (
   for (const [id, api] of Object.entries(verified)) {
     assert.equal(byId[id].apiModel, api, id); assert.equal(byId[id].idVerified, true, id);
   }
-  // Paid-picker models: free quota honestly unconfirmed
-  for (const id of ["helium", "flash-3-8", "flash-3-6"]) {
+  // Paid-picker Flash models: free quota still honestly unconfirmed
+  for (const id of ["flash-3-8", "flash-3-6"]) {
     assert.equal(byId[id].pickerTier, "paid", id); assert.equal(byId[id].freeQuotaUnconfirmed, true, id);
     assert.match(byId[id].note, /free quota unconfirmed, will verify live/);
   }
+  // Live evidence 2026-12-24: Helium + 3.5 Flash Lite verified on free key
+  for (const id of ["helium", "flash-lite-3-5"]) {
+    assert.equal(byId[id].liveVerifiedFree, true, id);
+    assert.equal(byId[id].freeQuotaUnconfirmed, false, id);
+    assert.match(byId[id].note, /verified live on free key 2026-12-24/, id);
+  }
+  assert.equal(byId.helium.pickerTier, "paid", "picker label kept as history, live result wins");
+  // Hydrogen/Gemma 503 live: notes say so, both stay selectable, not defaults
+  for (const id of ["hydrogen", "hydrogen-builder"]) {
+    assert.match(byId[id].note, /503 high demand/, id); assert.match(byId[id].note, /timed out at 55s/, id);
+    assert.match(byId[id].note, /selectable/i, id); assert.equal(byId[id].callable, true, id);
+    assert.equal(validateModelChoice(id), id);
+  }
+  assert.match(byId["gemma-4-31b"].note, /503 high demand twice/);
+  assert.match(byId["gemma-4-31b"].note, /[Ss]till selectable/);
+  assert.equal(byId["gemma-4-31b"].callable, true);
+  assert.equal(validateModelChoice("gemma-4-31b"), "gemma-4-31b");
+  assert.match(byId["gemma-4-26b"].note, /503/);
   for (const id of ["flash-lite-3-5", "flash-lite-3-1", "gemma-4-31b", "gemma-4-26b"])
     assert.equal(byId[id].pickerTier, "free", id);
   // Antigravity = agent harness, not generateContent: not selectable
@@ -42,11 +60,22 @@ test("models: verified AI Studio IDs (2026-12-24 picker), honest tier labels", (
   for (const l of Object.values(LANES)) assert.ok(!/gemini-2\.5|gemma-3/.test(l.defaultModel || ""));
   assert.equal(byId.helium.rpd, 20); assert.equal(byId["flash-lite-3-5"].rpd, 500);
   assert.equal(byId["gemma-4-31b"].rpd, 14400); assert.equal(byId["flash-3-7"].rpd, null);
-  // lane defaults: brain Helium, builder Hydrogen, workhorse Lite, bulk Gemma
+  // lane defaults (fix round 3 reliability): brain+builder Helium,
+  // workhorse+bulk 3.5 Flash Lite; Hydrogen/Gemma selectable, not defaults
   assert.equal(laneDefaultModel("brain", {}).apiModel, "gemini-helium");
-  assert.equal(laneDefaultModel("builder", {}).apiModel, "gemini-4-hydrogen");
+  assert.equal(laneDefaultModel("builder", {}).modelId, "helium");
+  assert.equal(laneDefaultModel("builder", {}).apiModel, "gemini-helium");
   assert.equal(laneDefaultModel("workhorse", {}).apiModel, "gemini-3.5-flash-lite");
-  assert.equal(laneDefaultModel("bulk", {}).apiModel, "gemma-4-31b-it");
+  assert.equal(laneDefaultModel("bulk", {}).modelId, "flash-lite-3-5");
+  assert.equal(laneDefaultModel("bulk", {}).apiModel, "gemini-3.5-flash-lite");
+  // operator lane pin still wins for builder/bulk defaults
+  assert.equal(laneDefaultModel("builder", { GEMINI_MODEL_BUILDER: "pin-builder" }).apiModel, "pin-builder");
+  assert.equal(laneDefaultModel("bulk", { GEMINI_MODEL_BULK: "pin-bulk" }).apiModel, "pin-bulk");
+  // effective factory defaults: Code->Helium, Study/Video->Flash Lite
+  const { store: s0 } = fresh();
+  assert.equal(resolveModel(s0, { factory: "code" }, {}).apiModel, "gemini-helium");
+  assert.equal(resolveModel(s0, { factory: "study" }, {}).apiModel, "gemini-3.5-flash-lite");
+  assert.equal(resolveModel(s0, { factory: "video" }, {}).apiModel, "gemini-3.5-flash-lite");
   assert.equal(RECOVERY_MODEL_ID, "flash-lite-3-5");
 });
 
@@ -152,7 +181,11 @@ test("http: model/voice settings, catalogue, UI markers, voice note", async () =
 
     let state = await (await fetch(base + "/api/state", { headers: H })).json();
     assert.equal(state.models.length, 17);
-    assert.ok(state.effectiveModels.code.name);
+    assert.equal(state.effectiveModels.code.modelId, "helium");
+    assert.equal(state.effectiveModels.code.apiModel, "gemini-helium");
+    assert.equal(state.effectiveModels.study.modelId, "flash-lite-3-5");
+    assert.equal(state.effectiveModels.study.apiModel, "gemini-3.5-flash-lite");
+    assert.equal(state.models.find((m) => m.id === "helium").liveVerifiedFree, true);
     assert.equal(state.settings.voice.lang, "ur-PK");
 
     // invalid model rejected by API
@@ -188,4 +221,54 @@ test("http: model/voice settings, catalogue, UI markers, voice note", async () =
     assert.equal(m2.voiceNotes[0].dataUrl, undefined, "audio stripped from state payload");
     assert.equal(state.settings.factoryVoice.video.lang, "en-US");
   } finally { server.close(); }
+});
+
+test("verify endpoint: missing/non-boolean pass is 400, mission unchanged (live defect 2026-12-24)", async () => {
+  const env = { BEAST_ACCESS_KEY: "test-key", BEAST_MOCK: "1" };
+  const { server, store, engine } = createApp({ store: new Store(null), env });
+  await new Promise((res) => server.listen(0, res));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const H = { "content-type": "application/json", "x-access-key": "test-key" };
+  try {
+    let r = await fetch(base + "/api/missions", { method: "POST", headers: H, body: JSON.stringify({ factory: "research", title: "Verify shape", objective: "Check verdict validation" }) });
+    const { mission } = await r.json();
+    r = await fetch(base + "/api/run-next", { method: "POST", headers: H, body: JSON.stringify({ factory: "research" }) });
+    assert.equal((await r.json()).ok, true);
+    assert.equal(store.get("missions", mission.id).status, "verify");
+    const before = JSON.stringify(store.get("missions", mission.id));
+    for (const bad of [{}, { notes: "looks fine" }, { pass: "true" }, { pass: 1 }, { pass: null }, { pass: true, notes: 42 }]) {
+      r = await fetch(`${base}/api/missions/${mission.id}/verify`, { method: "POST", headers: H, body: JSON.stringify(bad) });
+      assert.equal(r.status, 400, JSON.stringify(bad));
+      assert.match((await r.json()).error, /pass must be a boolean|notes must be a string/);
+      assert.equal(JSON.stringify(store.get("missions", mission.id)), before, "mission unchanged after bad verdict");
+    }
+    // engine layer rejects too, before touching the mission
+    assert.throws(() => engine.verifyMission(mission.id, {}), /pass must be a boolean/);
+    assert.throws(() => engine.verifyMission(mission.id, { pass: "yes" }), /pass must be a boolean/);
+    assert.equal(store.get("missions", mission.id).status, "verify");
+    // real booleans still work: false -> repair queue, then true -> done path intact
+    r = await fetch(`${base}/api/missions/${mission.id}/verify`, { method: "POST", headers: H, body: JSON.stringify({ pass: false, notes: "needs repair" }) });
+    assert.equal(r.status, 200);
+    assert.equal((await r.json()).mission.status, "queued");
+  } finally { server.close(); }
+});
+
+test("quota: per-model RPD shared by API model across catalogue ids/lanes", () => {
+  const { engine } = fresh();
+  const a = engine.createMission({ factory: "architect", title: "A", objective: "x" }).mission;
+  const b = engine.createMission({ factory: "code", title: "B", objective: "x" }).mission;
+  // Helium via brain (Architect) and builder default (Code) = same API model
+  assert.equal(engine.reserveQuota(a, { lane: "brain", modelId: "helium", model: "gemini-helium", modelRpd: 1 }).ok, true);
+  const blocked = engine.reserveQuota(b, { lane: "brain", modelId: "helium", model: "gemini-helium", modelRpd: 1 });
+  assert.equal(blocked.ok, false); assert.match(blocked.reason, /model quota cap/);
+  // Hydrogen brain id vs hydrogen-builder id share one RPD by API model
+  const c = engine.createMission({ factory: "security", title: "C", objective: "x" }).mission;
+  const d = engine.createMission({ factory: "code", title: "D", objective: "x" }).mission;
+  assert.equal(engine.reserveQuota(c, { lane: "brain", modelId: "hydrogen", model: "gemini-4-hydrogen", modelRpd: 1 }).ok, true);
+  assert.equal(engine.reserveQuota(d, { lane: "builder", modelId: "hydrogen-builder", model: "gemini-4-hydrogen", modelRpd: 1 }).ok, false);
+  // Flash Lite workhorse vs bulk default = same entry/API model, shared cap
+  const e = engine.createMission({ factory: "research", title: "E", objective: "x" }).mission;
+  const f = engine.createMission({ factory: "study", title: "F", objective: "x" }).mission;
+  assert.equal(engine.reserveQuota(e, { lane: "workhorse", modelId: "flash-lite-3-5", model: "gemini-3.5-flash-lite", modelRpd: 1 }).ok, true);
+  assert.equal(engine.reserveQuota(f, { lane: "workhorse", modelId: "flash-lite-3-5", model: "gemini-3.5-flash-lite", modelRpd: 1 }).ok, false);
 });

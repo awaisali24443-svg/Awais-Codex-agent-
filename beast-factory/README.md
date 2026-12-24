@@ -6,7 +6,7 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 40 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 43 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
@@ -25,9 +25,9 @@ a ••••last4 hint is ever shown).
 `PORT` · `BEAST_ACCESS_KEY` (required; without it API refuses unless
 `BEAST_ALLOW_NO_AUTH=1` local dev) · `GEMINI_API_KEY` · `BEAST_VAULT_SECRET` ·
 `BEAST_MOCK` · `BEAST_DATA` (JSON store path) ·
-`GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY` (optional model
-overrides — verify current model IDs in AI Studio; defaults are safe
-fallbacks, lane budgets come from MODEL-LANES.md checked 2026-12-24).
+`GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY` (optional lane
+model pins — catalogue IDs verified in AI Studio 2026-12-24, lane budgets
+from MODEL-LANES.md checked 2026-12-24).
 
 ## Layout
 - `src/config.js` lanes + 10 factory contracts · `src/db.js` store (Postgres
@@ -100,7 +100,7 @@ exact API ID it calls. Catalogue (`src/models.js`, 17 entries; IDs verified
 in the Google AI Studio picker 2026-12-24): Antigravity
 `antigravity-preview-09-2026` (agent-harness ID, NOT plain generateContent —
 shown disabled until the harness is wired; Builder lane default calls
-Gemini 4 Hydrogen `gemini-4-hydrogen`), Helium `gemini-helium`, Hydrogen,
+Helium), Helium `gemini-helium`, Hydrogen `gemini-4-hydrogen`,
 3.8 Flash `gemini-3.8-flash`, 3.7 Flash `gemini-3.7-flash`, 3.6 Flash
 `gemini-3.6-flash`, 3.5 Flash `gemini-3.5-flash`, 3 Flash Preview
 `gemini-3-flash-preview` (no plain 3 Flash in picker), 3.5 Flash Lite
@@ -108,13 +108,21 @@ Gemini 4 Hydrogen `gemini-4-hydrogen`), Helium `gemini-helium`, Hydrogen,
 (Free), Gemma 4 31B `gemma-4-31b-it` (Free), Gemma 4 26B
 `gemma-4-26b-a4b-it` (Free), Decision 2 `gemini-decision-2`; Decision 1 and
 Embedding 1/2 have no ID in the picker — unverified/disabled, never guessed.
-Lane defaults: brain=Helium, builder=Hydrogen, workhorse=3.5 Flash Lite,
-bulk=Gemma 4 31B. **Tier honesty:** the picker said Paid tier for Helium /
-3.8 / 3.6 Flash while the rate-limit dashboard showed free RPD — UI labels
-them "free quota unconfirmed, will verify live", no fake promise. A
-403/404/429 model error blocks the mission with the exact error and the
-card offers one-tap **"Switch to 3.5 Flash Lite & requeue"** (switching
-spends no quota; the requeued run is the repair request). Client model ids
+Lane defaults (fix round 3, reliability after live evidence 2026-12-24):
+brain=Helium, builder=Helium, workhorse=3.5 Flash Lite, bulk=3.5 Flash
+Lite. Hydrogen (503 high demand, retry timed out at 55s live) and Gemma 4
+31B (503 twice live) stay selectable but are no longer defaults; their
+catalogue notes say so. **Tier honesty:** Helium and 3.5 Flash Lite are
+**verified live on free key 2026-12-24** (Architect on Helium and
+Research/QA/Design on Flash Lite completed, 1 request each) despite the
+picker's Paid-tier label on Helium; 3.8 / 3.6 Flash remain "free quota
+unconfirmed, will verify live", no fake promise. A 403/404/429/503 or
+timeout model error blocks the mission with the exact error and the card
+offers requeue (retry) plus one-tap **"Switch to 3.5 Flash Lite &
+requeue"** (switching spends no quota; the requeued run is the repair
+request). Verify verdicts are strict: `POST /api/missions/:id/verify`
+requires a boolean `pass` (notes optional string) — missing/non-boolean
+is a 400 and leaves the mission unchanged, never a silent repair queue. Client model ids
 are allowlist-validated; non-mission models are rejected. The selected
 model is used for the mission's ONE request, recorded on request + quota
 ledger, and quota charges the selected model's lane (same API model under
@@ -147,7 +155,7 @@ Postgres/object storage is wired.
 
 ## Real-user audit + fix loop (2026-12-24)
 Walked like a real user (mock + no-key, HTTP + UI files) until clean;
-12 new regression tests in `test/audit.test.js` (40 total), plus a
+12 new regression tests in `test/audit.test.js` (43 total), plus a
 35-check HTTP walkthrough (all 10 factories, gates, persistence restart,
 concurrent double-run) passing locally. Blockers fixed: client-sent
 `estimate` quota bypass (one request = one unit, server-side); blocked
@@ -168,5 +176,8 @@ corrupt store recovery, quota day in Asia/Karachi, ephemeral-storage
 banner in UI, model used-today counters, favicon/manifest icons +
 vercel.json rewrites for them, mobile overflow/tap-target/focus CSS.
 Boundaries unchanged: one global key, per-factory key UI inactive, no
-fake features. Still honestly untestable locally: real microphone/speech
-in Awais's browser, live free-quota behaviour of Paid-picker models (Helium/3.8/3.6 Flash — IDs now verified, quota unconfirmed until the live key test), Vercel cold-start state reset (Postgres not wired).
+fake features. Live-verified 2026-12-24: Helium + 3.5 Flash Lite work on
+the free key; Hydrogen 503/timeout and Gemma 4 31B 503x2 observed (defaults
+moved, both still selectable). Still honestly untestable locally: real
+microphone/speech in Awais's browser, free-quota behaviour of 3.8/3.6
+Flash, Vercel cold-start state reset (Postgres not wired).
