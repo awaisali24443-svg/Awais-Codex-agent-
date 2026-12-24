@@ -1,0 +1,1 @@
+{"description":"Beast Factory — 10 factories, one Main Office. Deterministic pipeline, probabilistic workers, one request = one mission.","engines":{"node":">=20"},"name":"beast-factory","private":true,"scripts":{"demo":"BEAST_MOCK=1 node scripts/demo.mjs","start":"node src/server.js","test":"node --test test/*.test.js"},"type":"module","version":"1.0.0"}

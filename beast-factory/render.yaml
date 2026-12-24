@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: beast-factory
+    runtime: node
+    plan: free
+    buildCommand: echo "zero dependencies, nothing to build"
+    startCommand: npm start
+    healthCheckPath: /healthz
+    envVars:
+      - key: BEAST_ACCESS_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: BEAST_VAULT_SECRET
+        sync: false

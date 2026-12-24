@@ -1,0 +1,151 @@
+// Phase 2 — workers wired. One request = one mission: context pack in,
+// structured evidence out, validated in code. ONE global Gemini API key
+// (server env GEMINI_API_KEY, or encrypted vault set via settings).
+// No key + no mock = honest "key not configured" block, never fake output.
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
+import { factoryBySlug, modelForLane } from "./config.js";
+import { selectSkills, skillsGuidanceBlock } from "./skills.js";
+
+// ---- vault (global key only; per-factory keys are an INACTIVE phase) -----
+function vaultKey(secret) { return scryptSync(secret, "beast-factory-vault", 32); }
+export function encryptSecret(plain, secret) {
+  const iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", vaultKey(secret), iv);
+  const enc = Buffer.concat([c.update(plain, "utf8"), c.final()]);
+  return [iv.toString("base64"), c.getAuthTag().toString("base64"), enc.toString("base64")].join(".");
+}
+export function decryptSecret(cipher, secret) {
+  const [iv, tag, enc] = cipher.split(".").map((s) => Buffer.from(s, "base64"));
+  const d = createDecipheriv("aes-256-gcm", vaultKey(secret), iv);
+  d.setAuthTag(tag);
+  return Buffer.concat([d.update(enc), d.final()]).toString("utf8");
+}
+export function resolveApiKey(store, env = process.env) {
+  if (env.GEMINI_API_KEY) return { key: env.GEMINI_API_KEY, source: "env" };
+  const cipher = store.data.settings.globalKeyCipher;
+  if (cipher && env.BEAST_VAULT_SECRET) {
+    try { return { key: decryptSecret(cipher, env.BEAST_VAULT_SECRET), source: "vault" }; } catch { return { key: null, source: "vault-error" }; }
+  }
+  return { key: null, source: "none" };
+}
+
+// ---- context pack + evidence contract ------------------------------------
+export function buildContextPack(store, mission) {
+  const f = factoryBySlug(mission.factory);
+  const project = mission.projectId ? store.get("projects", mission.projectId) : null;
+  const client = mission.clientId ? store.get("clients", mission.clientId) : null;
+  // Fresh-context factories (QA/Security) do NOT receive the writer's
+  // reasoning — only the objective and the artifact summary to check.
+  const fresh = ["qa", "security"].includes(mission.factory);
+  const skills = selectSkills(store, mission.factory); // deterministic, no model call
+  return {
+    skills, skillsGuidance: skillsGuidanceBlock(skills),
+    factory: f.slug, contract: f.mission, rules: f.rules, lane: mission.lane,
+    title: mission.title, objective: mission.objective,
+    context: fresh ? "" : mission.context,
+    checkTarget: fresh ? mission.context : "",
+    client: client ? { name: client.name, business: client.business } : null,
+    project: project ? { name: project.name, stage: project.stage } : null,
+    checkpoint: mission.checkpoint,
+    outputContract: `Reply with ONLY a JSON object: {"status":"done|partial|blocked","summary":"...","artifacts":["..."],"evidence":["observable proof"],"risks":["..."],"next":"one next step or none","skills_applied":[${skills.map((x) => `{"skill":${JSON.stringify(x.name)},"how":"how this skill changed the output"}`).join(",")}] } — skills_applied MUST list exactly the injected skills above, each with how it affected the result.`, 
+  };
+}
+export function validateEvidence(ev, expectedSkills = null) {
+  const errors = [];
+  if (!ev || typeof ev !== "object") return { ok: false, errors: ["evidence is not an object"] };
+  if (!["done", "partial", "blocked"].includes(ev.status)) errors.push("status must be done|partial|blocked");
+  if (!ev.summary?.trim()) errors.push("summary is required");
+  if (!Array.isArray(ev.evidence) || ev.evidence.length === 0) errors.push("evidence[] must contain at least one observable proof");
+  if (!Array.isArray(ev.artifacts)) errors.push("artifacts[] is required");
+  if (!Array.isArray(ev.risks)) errors.push("risks[] is required");
+  // Skills applied must be reported and must match the injected set exactly.
+  if (!Array.isArray(ev.skills_applied) || ev.skills_applied.length === 0) {
+    errors.push("skills_applied[] is required: report which injected skills were used and how");
+  } else {
+    for (const x of ev.skills_applied) {
+      if (!x?.skill?.trim()) errors.push("skills_applied entry missing skill name");
+      else if (!x?.how?.trim()) errors.push(`skills_applied "${x.skill}" missing how it affected the output`);
+    }
+    if (expectedSkills) {
+      const want = expectedSkills.map((x) => x.name).sort();
+      const got = ev.skills_applied.map((x) => x.skill).sort();
+      if (JSON.stringify(want) !== JSON.stringify(got))
+        errors.push(`skills_applied must match injected skills exactly (injected: ${want.join(", ")}; reported: ${got.join(", ") || "none"})`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+export function parseEvidence(text) {
+  const m = String(text).match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try { return JSON.parse(m[0]); } catch { return null; }
+}
+
+// ---- model call ------------------------------------------------------------
+export async function callGemini({ apiKey, model, pack, fetchImpl = fetch }) {
+  const prompt = `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}`;
+  const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4 } }),
+  });
+  if (!res.ok) throw new Error(`Gemini API ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const json = await res.json();
+  return json.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
+}
+
+export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always labelled
+  return {
+    status: "done", mock: true,
+    skills_applied: skills.map((s) => ({ skill: s.name, how: `[MOCK] applied ${s.name} (${s.purpose}) to structure this simulated output.` })),
+    summary: `[MOCK] ${mission.factory} completed "${mission.title}" in mock mode — no model was called.`,
+    artifacts: [`mock-artifact:${mission.factory}/${mission.id.slice(0, 8)}`],
+    evidence: [`mock run for mission ${mission.id}`, `objective addressed: ${mission.objective.slice(0, 120)}`],
+    risks: ["Mock output: not real work. Configure GEMINI_API_KEY for live missions."],
+    next: "none",
+  };
+}
+
+// ---- run one mission end to end -------------------------------------------
+export async function runMission(engine, mission, { workerId = "main-office", env = process.env, fetchImpl = fetch, simulateCrashAfterCheckpoint = false } = {}) {
+  const store = engine.store;
+  const mock = env.BEAST_MOCK === "1";
+  const { key } = resolveApiKey(store, env);
+  if (!mock && !key) {
+    engine.blockMission(mission.id, "key not configured: set GEMINI_API_KEY on the server (one global key for all factories)");
+    return { ok: false, reason: "key_not_configured" };
+  }
+  const isRepair = (mission.requestCount || 0) >= 1;
+  const reserve = engine.reserveQuota(mission, { reason: isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission" });
+  if (!reserve.ok) { engine.blockMission(mission.id, reserve.reason); return { ok: false, reason: "quota_cap", detail: reserve.reason }; }
+  const pack = buildContextPack(store, mission);
+  store.update("missions", mission.id, { injectedSkills: pack.skills.map((x) => x.name) });
+  engine.checkpoint(mission.id, "context-packed", { lane: mission.lane, mock, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber });
+  if (simulateCrashAfterCheckpoint) throw new Error("simulated crash after checkpoint");
+  let evidence;
+  if (mock) {
+    engine.recordRequest(mission.id, { mock: true, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
+    evidence = mockEvidence(mission, pack.skills);
+  } else {
+    const model = modelForLane(mission.lane, env);
+    // Exactly ONE model request for the complete task. Recorded before the
+    // call so even a failed call is counted honestly; no follow-up calls.
+    engine.recordRequest(mission.id, { mock: false, model, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
+    const text = await callGemini({ apiKey: key, model, pack, fetchImpl });
+    evidence = parseEvidence(text);
+    if (!evidence) { engine.blockMission(mission.id, "model reply was not valid evidence JSON"); return { ok: false, reason: "invalid_evidence" }; }
+    evidence.model = model;
+  }
+  engine.spendQuota(mission);
+  const v = validateEvidence(evidence, pack.skills);
+  if (!v.ok) { engine.blockMission(mission.id, `evidence validation failed: ${v.errors.join("; ")}`); return { ok: false, reason: "invalid_evidence", errors: v.errors }; }
+  engine.checkpoint(mission.id, "evidence-validated", { status: evidence.status, mock });
+  const m = engine.completeToVerify(mission.id, workerId, evidence);
+  return { ok: true, mission: m, evidence };
+}
+
+export async function runNext(engine, opts = {}) {
+  const mission = engine.claimNext(opts.workerId || "main-office", { factory: opts.factory || null });
+  if (!mission) return { ok: false, reason: "queue_empty" };
+  return runMission(engine, mission, opts);
+}
