@@ -16,11 +16,17 @@ import { createClientProject, runProjectPipeline, approveGate, createChangeReque
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 import { SKILLS_DATA, isStarter } from "./skills.js";
 const skillsData = SKILLS_DATA;
+// Serverless (Vercel): filesystem is read-only except /tmp, and /tmp is
+// EPHEMERAL — state resets on cold start until Postgres (schema.sql) is
+// wired. BEAST_DATA always overrides. Local/Render keep data/store.json.
+export const isServerless = (env = process.env) => env.VERCEL === "1" || env.BEAST_SERVERLESS === "1";
+export const defaultDataPath = (env = process.env) =>
+  env.BEAST_DATA || (isServerless(env) ? "/tmp/beast-factory-store.json" : join(root, "data/store.json"));
 export function createApp({ store, env = process.env } = {}) {
-  store = store || new Store(env.BEAST_DATA || join(root, "data/store.json"));
+  store = store || new Store(defaultDataPath(env));
   const engine = new Engine(store);
   const sseClients = new Set();
-  const broadcast = (type, data) => { for (const res of sseClients) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
+  const broadcast = (type, data) => { for (const res of sseClients) if (!res.writableEnded) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
 
   const authed = (req) => {
     const required = env.BEAST_ACCESS_KEY;
@@ -32,11 +38,11 @@ export function createApp({ store, env = process.env } = {}) {
   const json = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(obj)); };
   const body = (req) => new Promise((resolve) => { let b = ""; req.on("data", (c) => (b += c)); req.on("end", () => { try { resolve(b ? JSON.parse(b) : {}); } catch { resolve({}); } }); });
 
-  const server = createServer(async (req, res) => {
+  const handler = async (req, res) => {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
     try {
-      if (path === "/healthz") return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key) });
+      if (path === "/healthz") return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storeEphemeral: isServerless(env) && !env.BEAST_DATA });
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8" }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css" }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
       if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript" }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
@@ -57,7 +63,14 @@ export function createApp({ store, env = process.env } = {}) {
       if (path === "/api/events") { // SSE live log, replay from run_log offset
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
         const offset = Number(url.searchParams.get("offset") || 0);
-        for (const e of store.all("runLog").slice(offset)) res.write(`event: log\ndata: ${JSON.stringify(e)}\n\n`);
+        const entries = store.all("runLog").slice(offset);
+        for (const e of entries) res.write(`event: log\ndata: ${JSON.stringify(e)}\n\n`);
+        if (isServerless(env)) {
+          // Serverless functions must not hang open: replay, tell the client
+          // the next offset, close. UI polls /api/state as the live fallback.
+          res.write(`event: done\ndata: ${JSON.stringify({ mode: "replay", nextOffset: offset + entries.length })}\n\n`);
+          return res.end();
+        }
         sseClients.add(res); req.on("close", () => sseClients.delete(res)); return;
       }
       if (path === "/api/missions" && req.method === "POST") {
@@ -120,8 +133,9 @@ export function createApp({ store, env = process.env } = {}) {
     } catch (e) {
       return json(res, 400, { error: e.message });
     }
-  });
-  return { server, store, engine };
+  };
+  const server = createServer(handler);
+  return { server, handler, store, engine };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

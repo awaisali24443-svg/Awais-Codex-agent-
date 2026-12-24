@@ -72,3 +72,11 @@ $("#globalKeyForm").onsubmit = async (e) => {
   catch (err) { alert(err.message); }
 };
 load().catch(showLogin);
+// Live updates: SSE is short-lived replay on serverless (Vercel), so poll
+// /api/state as the fallback. Skips hidden tabs, login screen, and typing.
+setInterval(() => {
+  if (!state || document.hidden) return;
+  const tag = document.activeElement?.tagName;
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+  load().catch(() => {});
+}, 20000);
