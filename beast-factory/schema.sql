@@ -16,3 +16,8 @@ CREATE TABLE change_requests (id uuid PRIMARY KEY, project_id uuid, kind text, d
 CREATE TABLE skill_states (id uuid PRIMARY KEY, skill_name text, factory text, state text, updated_at timestamptz);
 CREATE INDEX ON missions (status, factory);
 CREATE INDEX ON quota_ledger (lane, day);
+
+-- Model switching + voice (2026-12-24): missions gain model_id,
+-- resolved_model_id, model_source, voice_notes (jsonb);
+-- quota_ledger gains model_id + model; settings gain global_model_id,
+-- factory_models (jsonb), voice (jsonb), factory_voice (jsonb).

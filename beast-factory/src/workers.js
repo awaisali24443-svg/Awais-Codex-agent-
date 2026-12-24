@@ -3,7 +3,8 @@
 // (server env GEMINI_API_KEY, or encrypted vault set via settings).
 // No key + no mock = honest "key not configured" block, never fake output.
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
-import { factoryBySlug, modelForLane } from "./config.js";
+import { factoryBySlug } from "./config.js";
+import { resolveModel } from "./models.js";
 import { selectSkills, skillsGuidanceBlock } from "./skills.js";
 
 // ---- vault (global key only; per-factory keys are an INACTIVE phase) -----
@@ -41,6 +42,7 @@ export function buildContextPack(store, mission) {
   return {
     skills, skillsGuidance: skillsGuidanceBlock(skills),
     factory: f.slug, contract: f.mission, rules: f.rules, lane: mission.lane,
+    model: resolveModel(store, { factory: mission.factory, mission }),
     title: mission.title, objective: mission.objective,
     context: fresh ? "" : mission.context,
     checkTarget: fresh ? mission.context : "",
@@ -116,25 +118,31 @@ export async function runMission(engine, mission, { workerId = "main-office", en
     return { ok: false, reason: "key_not_configured" };
   }
   const isRepair = (mission.requestCount || 0) >= 1;
-  const reserve = engine.reserveQuota(mission, { reason: isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission" });
+  // Model switching: mission > factory > global > lane. Snapshot the
+  // resolved model on first run so the repair round uses the same model.
+  const selected = resolveModel(store, { factory: mission.factory, mission }, env);
+  if (!mission.resolvedModelId) {
+    mission = store.update("missions", mission.id, { resolvedModelId: selected.modelId, modelSource: selected.source });
+  }
+  const reserve = engine.reserveQuota(mission, { reason: isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission", lane: selected.lane, modelId: selected.modelId, model: selected.apiModel });
   if (!reserve.ok) { engine.blockMission(mission.id, reserve.reason); return { ok: false, reason: "quota_cap", detail: reserve.reason }; }
   const pack = buildContextPack(store, mission);
   store.update("missions", mission.id, { injectedSkills: pack.skills.map((x) => x.name) });
-  engine.checkpoint(mission.id, "context-packed", { lane: mission.lane, mock, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber });
+  engine.checkpoint(mission.id, "context-packed", { lane: selected.lane, mock, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber, modelId: selected.modelId, model: selected.apiModel, modelSource: selected.source });
   if (simulateCrashAfterCheckpoint) throw new Error("simulated crash after checkpoint");
   let evidence;
   if (mock) {
-    engine.recordRequest(mission.id, { mock: true, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
-    evidence = mockEvidence(mission, pack.skills);
+    engine.recordRequest(mission.id, { mock: true, model: selected.apiModel, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
+    evidence = mockEvidence(mission, pack.skills); evidence.model = selected.apiModel; evidence.modelId = selected.modelId;
   } else {
-    const model = modelForLane(mission.lane, env);
+    const model = selected.apiModel; // the ONE request uses the selected model
     // Exactly ONE model request for the complete task. Recorded before the
     // call so even a failed call is counted honestly; no follow-up calls.
-    engine.recordRequest(mission.id, { mock: false, model, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
+    engine.recordRequest(mission.id, { mock: false, model, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
     const text = await callGemini({ apiKey: key, model, pack, fetchImpl });
     evidence = parseEvidence(text);
     if (!evidence) { engine.blockMission(mission.id, "model reply was not valid evidence JSON"); return { ok: false, reason: "invalid_evidence" }; }
-    evidence.model = model;
+    evidence.model = model; evidence.modelId = selected.modelId;
   }
   engine.spendQuota(mission);
   const v = validateEvidence(evidence, pack.skills);

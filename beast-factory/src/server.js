@@ -9,7 +9,9 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { Store } from "./db.js";
 import { Engine } from "./engine.js";
-import { FACTORIES, LANES } from "./config.js";
+import { FACTORIES, LANES, factoryBySlug } from "./config.js";
+import { catalogueForClient, resolveModel, validateModelChoice } from "./models.js";
+import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "./voice.js";
 import { runNext, encryptSecret, resolveApiKey } from "./workers.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "./pipeline.js";
 
@@ -52,11 +54,18 @@ export function createApp({ store, env = process.env } = {}) {
 
       if (path === "/api/state" && req.method === "GET") {
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
+        const stripNotes = (m) => ({ ...m, voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
+          effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) });
         return json(res, 200, {
           factories: FACTORIES, lanes: LANES, quota: engine.quotaMeters(),
-          missions: store.all("missions"), clients: store.all("clients"), projects: store.all("projects"),
+          models: catalogueForClient(env),
+          effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])),
+          missions: store.all("missions").map(stripNotes), clients: store.all("clients"), projects: store.all("projects"),
           changeRequests: store.all("changeRequests"), skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })), mines: skillsData.mines, skillStates,
-          settings: { globalKeyHint: store.data.settings.globalKeyHint, keyConfigured: Boolean(resolveApiKey(store, env).key), keySource: resolveApiKey(store, env).source, perFactoryKeysActive: false, mock: env.BEAST_MOCK === "1" },
+          settings: { globalModelId: store.data.settings.globalModelId || null, factoryModels: store.data.settings.factoryModels || {},
+            voice: resolveVoiceSettings(store, null),
+            factoryVoice: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveVoiceSettings(store, f.slug)])),
+            globalKeyHint: store.data.settings.globalKeyHint, keyConfigured: Boolean(resolveApiKey(store, env).key), keySource: resolveApiKey(store, env).source, perFactoryKeysActive: false, mock: env.BEAST_MOCK === "1" },
           runLog: store.all("runLog").slice(-100),
         });
       }
@@ -113,6 +122,57 @@ export function createApp({ store, env = process.env } = {}) {
       if (reportMatch) return json(res, 200, clientProgressReport(store, reportMatch[1]));
       const handoverMatch = path.match(/^\/api\/projects\/([\w-]+)\/handover$/);
       if (handoverMatch) return json(res, 200, generateHandover(store, handoverMatch[1]));
+      if (path === "/api/settings/model" && req.method === "POST") {
+        const b = await body(req);
+        const modelId = validateModelChoice(b.modelId ?? null); // allowlist
+        if (b.scope === "factory") {
+          if (!factoryBySlug(b.factory)) return json(res, 400, { error: `unknown factory: ${b.factory}` });
+          store.data.settings.factoryModels = { ...(store.data.settings.factoryModels || {}), [b.factory]: modelId };
+        } else if (b.scope === "global") {
+          store.data.settings.globalModelId = modelId;
+        } else return json(res, 400, { error: "scope must be global or factory" });
+        store.save(); store.log("settings.model", { scope: b.scope, factory: b.factory || null, modelId });
+        return json(res, 200, { ok: true, scope: b.scope, factory: b.factory || null, modelId,
+          effective: b.scope === "factory" ? resolveModel(store, { factory: b.factory }, env) : null });
+      }
+      if (path === "/api/settings/voice" && req.method === "POST") {
+        const b = await body(req);
+        if (b.scope === "factory") {
+          if (!factoryBySlug(b.factory)) return json(res, 400, { error: `unknown factory: ${b.factory}` });
+          store.data.settings.factoryVoice = { ...(store.data.settings.factoryVoice || {}),
+            [b.factory]: sanitizeVoiceSettings(b.voice || {}, resolveVoiceSettings(store, b.factory)) };
+        } else if (b.scope === "global") {
+          store.data.settings.voice = sanitizeVoiceSettings(b.voice || {}, resolveVoiceSettings(store, null));
+        } else return json(res, 400, { error: "scope must be global or factory" });
+        store.save(); store.log("settings.voice", { scope: b.scope, factory: b.factory || null });
+        return json(res, 200, { ok: true, voice: resolveVoiceSettings(store, b.scope === "factory" ? b.factory : null) });
+      }
+      if (path === "/api/voice/command" && req.method === "POST") {
+        const b = await body(req);
+        return json(res, 200, { command: parseVoiceCommand(b.text || "") }); // deterministic, no model call
+      }
+      const noteMatch = path.match(/^\/api\/missions\/([\w-]+)\/voice-notes(?:\/([\w-]+))?$/);
+      if (noteMatch && req.method === "POST" && !noteMatch[2]) {
+        const b = await body(req);
+        const m = store.get("missions", noteMatch[1]);
+        if (!m) return json(res, 404, { error: "mission not found" });
+        if (b.dataUrl && String(b.dataUrl).length > 3_000_000) return json(res, 400, { error: "voice note too large (max ~2MB audio)" });
+        const note = { id: Math.random().toString(36).slice(2, 10), at: new Date().toISOString(),
+          mime: String(b.mime || "audio/webm").slice(0, 60), durationSec: Number(b.durationSec) || null,
+          transcript: String(b.transcript || "").slice(0, 4000), // browser recognition only; no quota spent
+          dataUrl: b.dataUrl || null };
+        store.update("missions", m.id, { voiceNotes: [...(m.voiceNotes || []), note] });
+        store.log("mission.voiceNote", { missionId: m.id, noteId: note.id, hasAudio: Boolean(note.dataUrl), hasTranscript: Boolean(note.transcript) });
+        const { dataUrl, ...pub } = note;
+        return json(res, 201, { note: { ...pub, hasAudio: Boolean(dataUrl) },
+          storage: isServerless(env) ? "ephemeral-serverless: audio may reset on cold start until Postgres/object storage is wired" : "local store" });
+      }
+      if (noteMatch && req.method === "GET" && noteMatch[2]) {
+        const m = store.get("missions", noteMatch[1]);
+        const note = m?.voiceNotes?.find((n) => n.id === noteMatch[2]);
+        if (!note) return json(res, 404, { error: "voice note not found" });
+        return json(res, 200, { note });
+      }
       if (path === "/api/settings/global-key" && req.method === "POST") {
         const b = await body(req);
         if (!b.apiKey || b.apiKey.length < 10) return json(res, 400, { error: "apiKey looks too short" });

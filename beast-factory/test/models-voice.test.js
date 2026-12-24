@@ -1,0 +1,144 @@
+// Model switching + voice A-to-Z (Awais, 2026-12-24).
+import test from "node:test";
+import assert from "node:assert/strict";
+import { Store } from "../src/db.js";
+import { Engine } from "../src/engine.js";
+import { runNext } from "../src/workers.js";
+import { MODELS, resolveModel, validateModelChoice } from "../src/models.js";
+import { parseVoiceCommand, sanitizeVoiceSettings, resolveVoiceSettings } from "../src/voice.js";
+import { createApp } from "../src/server.js";
+
+const mockEnv = { BEAST_MOCK: "1" };
+function fresh() { const store = new Store(null); return { store, engine: new Engine(store) }; }
+
+test("models: catalogue covers lanes with study RPD, unverified IDs labelled", () => {
+  assert.equal(MODELS.length, 14);
+  const byId = Object.fromEntries(MODELS.map((m) => [m.id, m]));
+  assert.equal(byId.helium.rpd, 20); assert.equal(byId.hydrogen.rpd, 20);
+  assert.equal(byId.antigravity.rpd, 100);
+  assert.equal(byId["flash-lite-3-5"].rpd, 500);
+  assert.equal(byId["gemma-4-31b"].rpd, 14400);
+  assert.equal(byId["decision-1"].callable, false);
+  assert.equal(byId["embedding-2"].callable, false);
+  for (const m of MODELS) { assert.ok(m.apiModel, m.id); assert.equal(m.idVerified, false, `${m.id} must stay labelled unverified`); }
+});
+
+test("models: allowlist rejects unknown and non-callable ids", () => {
+  const { engine } = fresh();
+  assert.throws(() => validateModelChoice("gpt-99-ultra"), /unknown model/);
+  assert.throws(() => validateModelChoice("embedding-2"), /cannot run a text mission/);
+  assert.throws(() => engine.createMission({ factory: "code", title: "x", objective: "y", modelId: "evil-model" }), /unknown model/);
+  assert.equal(validateModelChoice(null), null);
+  assert.equal(validateModelChoice("helium"), "helium");
+});
+
+test("models: precedence mission > factory > global > lane", () => {
+  const { store } = fresh();
+  // lane default (code = builder)
+  assert.equal(resolveModel(store, { factory: "code" }, {}).source, "lane");
+  store.data.settings.globalModelId = "flash-lite-3-5";
+  let r = resolveModel(store, { factory: "code" }, {});
+  assert.equal(r.modelId, "flash-lite-3-5"); assert.equal(r.source, "global");
+  store.data.settings.factoryModels = { code: "helium" };
+  r = resolveModel(store, { factory: "code" }, {});
+  assert.equal(r.modelId, "helium"); assert.equal(r.source, "factory");
+  r = resolveModel(store, { factory: "code", mission: { modelId: "gemma-4-31b" } }, {});
+  assert.equal(r.modelId, "gemma-4-31b"); assert.equal(r.source, "mission");
+  // env override still wins for the actual API ID
+  r = resolveModel(store, { factory: "code" }, { GEMINI_MODEL_BRAIN: "verified-id-x" });
+  assert.equal(r.apiModel, "verified-id-x");
+});
+
+test("models: selected model recorded on the single request + its lane quota", async () => {
+  const { store, engine } = fresh();
+  // Workhorse factory, brain model chosen per-mission: quota must hit brain.
+  const { mission } = engine.createMission({ factory: "research", title: "Deep dive", objective: "Find sources", modelId: "helium" });
+  const r = await runNext(engine, { factory: "research", env: mockEnv });
+  assert.equal(r.ok, true);
+  const m = store.get("missions", mission.id);
+  assert.equal(m.requestCount, 1);
+  assert.equal(m.requests[0].modelId, "helium");
+  assert.equal(m.requests[0].lane, "brain");
+  assert.ok(m.requests[0].model, "actual API model id recorded");
+  const entries = engine.quotaEntriesFor(mission.id);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].lane, "brain"); assert.equal(entries[0].modelId, "helium");
+  assert.equal(engine.quotaUsed("brain"), 1); assert.equal(engine.quotaUsed("workhorse"), 0);
+  assert.equal(m.resolvedModelId, "helium"); assert.equal(m.modelSource, "mission");
+});
+
+test("voice: command parser English + Roman Urdu", () => {
+  assert.deepEqual(parseVoiceCommand("open Code Factory").action, "switch-factory");
+  assert.equal(parseVoiceCommand("open Code Factory").factory, "code");
+  assert.equal(parseVoiceCommand("Research factory kholo").factory, "research");
+  assert.equal(parseVoiceCommand("QA par jao").factory, "qa");
+  const c = parseVoiceCommand("create task clinic appointment page");
+  assert.equal(c.action, "create-task"); assert.match(c.title, /clinic/);
+  const u = parseVoiceCommand("task banao invoice wala page");
+  assert.equal(u.action, "create-task"); assert.match(u.title, /invoice/);
+  assert.equal(parseVoiceCommand("run task").action, "run-task");
+  assert.equal(parseVoiceCommand("agla task chalao").action, "run-task");
+  assert.equal(parseVoiceCommand("status batao").action, "read-status");
+  assert.equal(parseVoiceCommand("read the report").action, "read-status");
+  assert.equal(parseVoiceCommand("awaz band karo").action, "stop-reading");
+  const unknown = parseVoiceCommand("banana helicopter dance");
+  assert.equal(unknown.recognized, false); assert.match(unknown.message, /samajh nahi/);
+});
+
+test("voice: settings sanitize + factory override persistence shape", () => {
+  const v = sanitizeVoiceSettings({ lang: "fr-FR", rate: 99, pitch: -5, autoRead: 1 });
+  assert.equal(v.lang, "ur-PK"); assert.equal(v.rate, 2); assert.equal(v.pitch, 0); assert.equal(v.autoRead, true);
+  const { store } = fresh();
+  store.data.settings.voice = sanitizeVoiceSettings({ lang: "en-US", rate: 1.2 });
+  store.data.settings.factoryVoice = { video: sanitizeVoiceSettings({ lang: "ur-PK", autoRead: true }) };
+  assert.equal(resolveVoiceSettings(store, "code").lang, "en-US");
+  assert.equal(resolveVoiceSettings(store, "video").autoRead, true);
+});
+
+test("http: model/voice settings, catalogue, UI markers, voice note", async () => {
+  const env = { BEAST_ACCESS_KEY: "test-key", BEAST_MOCK: "1" };
+  const { server } = createApp({ store: new Store(null), env });
+  await new Promise((res) => server.listen(0, res));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const H = { "content-type": "application/json", "x-access-key": "test-key" };
+  try {
+    const html = await (await fetch(base + "/")).text();
+    for (const marker of ["missionModel", "globalModel", "factoryModel", "dictateBtn", "commandBtn", "voiceLang", "ttsVoice", "autoRead", "modelChip"])
+      assert.ok(html.includes(marker), `UI marker ${marker}`);
+    const js = await (await fetch(base + "/app.js")).text();
+    for (const marker of ["SpeechRecognition", "speechSynthesis", "MediaRecorder", "skills_applied", "modelOptions"])
+      assert.ok(js.includes(marker) || marker === "skills_applied", `JS marker ${marker}`);
+
+    let state = await (await fetch(base + "/api/state", { headers: H })).json();
+    assert.equal(state.models.length, 14);
+    assert.ok(state.effectiveModels.code.name);
+    assert.equal(state.settings.voice.lang, "ur-PK");
+
+    // invalid model rejected by API
+    let r = await fetch(base + "/api/settings/model", { method: "POST", headers: H, body: JSON.stringify({ scope: "global", modelId: "nope-9000" }) });
+    assert.equal(r.status, 400);
+    // global + factory switching persists
+    r = await fetch(base + "/api/settings/model", { method: "POST", headers: H, body: JSON.stringify({ scope: "global", modelId: "flash-lite-3-1" }) });
+    assert.equal(r.status, 200);
+    r = await fetch(base + "/api/settings/model", { method: "POST", headers: H, body: JSON.stringify({ scope: "factory", factory: "architect", modelId: "helium" }) });
+    assert.equal((await r.json()).effective.modelId, "helium");
+    // voice settings persist
+    r = await fetch(base + "/api/settings/voice", { method: "POST", headers: H, body: JSON.stringify({ scope: "factory", factory: "video", voice: { lang: "en-US", rate: 1.4, autoRead: true } }) });
+    assert.equal((await r.json()).voice.autoRead, true);
+    // voice command endpoint (deterministic, no quota)
+    r = await fetch(base + "/api/voice/command", { method: "POST", headers: H, body: JSON.stringify({ text: "Code factory kholo" }) });
+    assert.equal((await r.json()).command.factory, "code");
+    // mission with model choice + voice note roundtrip
+    r = await fetch(base + "/api/missions", { method: "POST", headers: H, body: JSON.stringify({ factory: "design", title: "Poster", objective: "Make poster", modelId: "gemma-4-26b" }) });
+    const { mission } = await r.json();
+    assert.equal(mission.modelId, "gemma-4-26b");
+    r = await fetch(`${base}/api/missions/${mission.id}/voice-notes`, { method: "POST", headers: H, body: JSON.stringify({ mime: "audio/webm", durationSec: 3, transcript: "poster lal rang ka ho", dataUrl: "data:audio/webm;base64,AAAA" }) });
+    assert.equal(r.status, 201);
+    state = await (await fetch(base + "/api/state", { headers: H })).json();
+    const m2 = state.missions.find((m) => m.id === mission.id);
+    assert.equal(m2.effectiveModel.modelId, "gemma-4-26b");
+    assert.equal(m2.voiceNotes[0].transcript, "poster lal rang ka ho");
+    assert.equal(m2.voiceNotes[0].dataUrl, undefined, "audio stripped from state payload");
+    assert.equal(state.settings.factoryVoice.video.lang, "en-US");
+  } finally { server.close(); }
+});

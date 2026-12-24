@@ -6,9 +6,11 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 21 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 28 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
-            # Vercel handler/auth/SSE-replay//tmp-store
+            # Vercel handler/auth/SSE-replay//tmp-store,
+            # model catalogue/allowlist/precedence/one-request recording,
+            # voice command parser (EN + Roman Urdu)/settings/voice notes
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop
@@ -86,3 +88,41 @@ Honest serverless limits:
   function limit (60s configured; plan limits apply) fails that run — the
   lease/checkpoint design lets it resume without double quota spend.
 - Per-factory API key settings remain built but INACTIVE; one global key.
+
+## Model switching in UI (Awais, 2026-12-24)
+Switch models at three levels, precedence **mission > factory > global >
+lane default**: per-task selector on the mission form, per-factory selector
+and global selector in Settings. The factory page and every mission card
+show the effective model + its RPD + where the choice came from. Catalogue
+(`src/models.js`, 14 models from MODEL-LANES/AI Studio study 2026-12-24):
+Antigravity, Helium, Hydrogen, 3.8/3.6/3 Flash, 3.5/3.1 Flash Lite,
+Gemma 4 31B/26B, Decision 1/2, Embedding 2/1 — each with lane, RPM/RPD and
+a strength note. Client-supplied model ids are allowlist-validated in code;
+unknown ids and non-mission models (Decision/Embedding) are rejected.
+The selected model is used for the mission's ONE request, recorded on the
+request + quota ledger, and quota pre-flight charges the selected model's
+lane. Settings and mission choice persist in the store.
+**Honest ID status:** real Gemini API IDs for the new models are NOT yet
+verified — entries are labelled `idVerified:false` in code/UI and call the
+lane fallback ID from `src/config.js` (e.g. Brain → `gemini-2.5-pro`) until
+the operator confirms IDs in AI Studio and sets `GEMINI_MODEL_*` env
+overrides, which then win for the whole lane. Antigravity engine itself is
+still not wired; Builder missions call the fallback ID.
+
+## Voice A-to-Z (Awais, 2026-12-24)
+Browser-native, zero quota: dictation into the task box (Urdu ur-PK /
+English en-US toggle, live transcript, edit before submit), spoken commands
+parsed deterministically in code (`src/voice.js`, English + Roman Urdu:
+"open Code Factory", "Research factory kholo", "create task …",
+"task banao …", "run task", "agla task chalao", "status batao",
+"awaz band karo") with recognized command + action shown, unknown commands
+answered honestly. Text-to-speech reads results/status aloud with global +
+per-factory voice settings (system voice choice, rate, pitch, language,
+auto-read on completion, default off) and play/stop controls. Voice notes
+record per mission (MediaRecorder) with playback; transcript comes from
+browser recognition only — **transcription never burns model quota**.
+Honest limits: speech recognition availability varies by browser (best in
+Chrome/Edge; unsupported browsers get a disabled button with the reason,
+typing always works), mic permission denial is messaged plainly, and on
+Vercel voice-note audio lives in the ephemeral store until
+Postgres/object storage is wired.

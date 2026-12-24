@@ -23,17 +23,35 @@
   </section>
   <div id="app" class="hidden">
     <section class="hero card">
-      <div><h1 id="factoryName">Main Office</h1><p id="factoryTitle"></p><p id="factoryMission" class="muted"></p></div>
+      <div><h1 id="factoryName">Main Office</h1><p id="factoryTitle"></p><p id="factoryMission" class="muted"></p><p id="modelChip" class="model-chip"></p></div>
       <div id="quotaBox"></div>
     </section>
     <section class="card">
       <div class="row"><h2>Work board</h2><button id="runNext" class="primary small">▶ Run next mission</button></div>
       <form id="missionForm">
-        <input name="title" placeholder="Mission title" required>
-        <input name="objective" placeholder="Objective — observable outcome" required>
+        <input name="title" id="missionTitle" placeholder="Mission title" required>
+        <input name="objective" id="missionObjective" placeholder="Objective — observable outcome" required>
+        <label class="field-label" for="missionModel">Model for this task</label>
+        <select name="modelId" id="missionModel"></select>
+        <div class="voice-row">
+          <button type="button" id="dictateBtn" class="mic-btn" aria-label="Dictate task by voice">🎙 Dictate task</button>
+          <select id="voiceLang" aria-label="Voice language"><option value="ur-PK">اردو (ur-PK)</option><option value="en-US">English (en-US)</option></select>
+        </div>
+        <p id="dictateState" class="muted" role="status"></p>
         <button class="primary">+ Add mission to this factory</button>
       </form>
       <div id="board" class="board"></div>
+    </section>
+    <section class="card" id="voiceCard">
+      <h2>Voice control</h2>
+      <p class="muted">Bolo: “open Code Factory” · “create task …” · “run task” · “status batao”. Commands are parsed in code — no model quota used.</p>
+      <div class="voice-row">
+        <button type="button" id="commandBtn" class="mic-btn big" aria-label="Voice command">🎙 Voice command</button>
+        <button type="button" id="readStatusBtn">🔊 Read status</button>
+        <button type="button" id="stopReadBtn">⏹ Stop</button>
+      </div>
+      <p id="voiceState" class="muted" role="status"></p>
+      <p id="voiceSupport" class="muted"></p>
     </section>
     <section class="card">
       <div class="row"><h2>Skills shelf</h2><span id="skillCount" class="badge"></span></div>
@@ -46,6 +64,25 @@
       <p class="muted" id="globalKeyState"></p>
       <form id="globalKeyForm"><input name="apiKey" type="password" placeholder="Paste Gemini API key (stored encrypted on server)" autocomplete="off">
       <button class="primary">Save global key</button></form>
+      <h3>Model switching</h3>
+      <label class="field-label" for="globalModel">Global model (all factories)</label>
+      <select id="globalModel"></select>
+      <label class="field-label" for="factoryModel">This factory's model</label>
+      <select id="factoryModel"></select>
+      <p class="muted" id="modelNote"></p>
+      <h3>Voice</h3>
+      <label class="field-label" for="voiceScope">Apply voice settings to</label>
+      <select id="voiceScope"><option value="global">Global (all factories)</option><option value="factory">This factory only</option></select>
+      <label class="field-label" for="ttsVoice">Voice</label>
+      <select id="ttsVoice"></select>
+      <label class="field-label">Speed <span id="rateVal"></span></label>
+      <input type="range" id="ttsRate" min="0.5" max="2" step="0.1">
+      <label class="field-label">Pitch <span id="pitchVal"></span></label>
+      <input type="range" id="ttsPitch" min="0" max="2" step="0.1">
+      <label class="check-row"><input type="checkbox" id="autoRead"> Auto-read mission result when a run finishes (default off)</label>
+      <div class="voice-row"><button type="button" id="saveVoice" class="primary small">Save voice settings</button>
+      <button type="button" id="testVoice">🔊 Test voice</button></div>
+      <p class="muted" id="voiceSettingsState"></p>
       <h3>Per-factory API key</h3>
       <p class="muted">Phase built, <strong>inactive</strong> by Awais's order. All factories use the one global key.</p>
       <input type="password" placeholder="Per-factory key — inactive" disabled>

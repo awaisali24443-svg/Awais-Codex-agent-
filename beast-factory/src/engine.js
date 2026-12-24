@@ -1,6 +1,7 @@
 // Phase 1 — mission engine: deterministic state machine, leased idempotent
 // queue, checkpoint/resume, quota-lane scheduler with hard caps.
 import { LANES, factoryBySlug } from "./config.js";
+import { validateModelChoice } from "./models.js";
 import { today } from "./db.js";
 
 export const STATUSES = ["queued", "running", "verify", "done", "blocked", "failed"];
@@ -28,16 +29,16 @@ export class Engine {
   // exception and creates a 2nd entry explicitly labelled with its reason.
   // Crash-resume reuses the still-unspent reservation, so a crash before the
   // model call never double-spends.
-  reserveQuota(mission, { reason = "mission" } = {}) {
+  reserveQuota(mission, { reason = "mission", lane = mission.lane, modelId = null, model = null } = {}) {
     const entries = this.store.all("quotaLedger", (q) => q.missionId === mission.id && q.status !== "released");
     const unspent = entries.find((q) => q.status === "reserved");
     if (unspent) return { ok: true, entry: unspent, reused: true, requestNumber: unspent.requestNumber };
     const requestNumber = entries.length + 1;
     if (requestNumber > 2) return { ok: false, reason: "request cap: a mission gets 1 request + 1 repair request, no more" };
-    const pf = this.preflight(mission.lane, mission.estimate);
+    const pf = this.preflight(lane, mission.estimate); // selected model's lane budget
     if (!pf.ok) return pf;
     const entry = this.store.insert("quotaLedger", {
-      missionId: mission.id, lane: mission.lane, units: mission.estimate, day: today(),
+      missionId: mission.id, lane, modelId, model, units: mission.estimate, day: today(),
       status: "reserved", requestNumber, reason: requestNumber === 1 ? "mission" : reason,
       idempotencyKey: `quota:${mission.id}:req${requestNumber}`,
     });
@@ -49,12 +50,12 @@ export class Engine {
     return e;
   }
   // Called exactly once per model request actually made (mock = simulated).
-  recordRequest(missionId, { mock = false, model = null, reason = "mission", skills = [] } = {}) {
+  recordRequest(missionId, { mock = false, model = null, modelId = null, lane = null, reason = "mission", skills = [] } = {}) {
     const m = this.store.get("missions", missionId);
     const requestCount = (m.requestCount || 0) + 1;
-    const requests = [...(m.requests || []), { n: requestCount, at: new Date().toISOString(), mock, model, reason, skills }];
+    const requests = [...(m.requests || []), { n: requestCount, at: new Date().toISOString(), mock, model, modelId, lane, reason, skills }];
     const updated = this.store.update("missions", missionId, { requestCount, requests });
-    this.store.log("mission.request", { missionId, requestCount, mock, model, reason, skills });
+    this.store.log("mission.request", { missionId, requestCount, mock, model, modelId, lane, reason, skills });
     return updated;
   }
   quotaEntriesFor(missionId) {
@@ -62,10 +63,11 @@ export class Engine {
   }
 
   // ---- missions ----------------------------------------------------------
-  createMission({ clientId = null, projectId = null, factory, title, objective, context = "", estimate = 1, idempotencyKey = null, kind = "task" }) {
+  createMission({ clientId = null, projectId = null, factory, title, objective, context = "", estimate = 1, idempotencyKey = null, kind = "task", modelId = null }) {
     const f = factoryBySlug(factory);
     if (!f) throw new Error(`unknown factory: ${factory}`);
     if (!title?.trim() || !objective?.trim()) throw new Error("title and objective are required");
+    modelId = validateModelChoice(modelId); // allowlist: unknown/non-callable rejected
     const key = idempotencyKey || `${factory}:${title.trim().toLowerCase()}:${projectId || clientId || "personal"}`;
     const dup = this.store.all("missions", (m) => m.idempotencyKey === key)[0];
     if (dup) return { mission: dup, deduplicated: true };
@@ -80,9 +82,9 @@ export class Engine {
       clientId, projectId, factory, kind, title: title.trim(), objective: objective.trim(), context,
       status: "queued", lane: f.lane, estimate, idempotencyKey: key,
       lease: null, attempts: 0, checkpoint: null, evidence: null, result: null, blockedReason: null,
-      requestCount: 0, requests: [], skillsApplied: null, injectedSkills: [],
+      requestCount: 0, requests: [], skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [],
     });
-    this.store.log("mission.created", { missionId: mission.id, factory, lane: f.lane, estimate });
+    this.store.log("mission.created", { missionId: mission.id, factory, lane: f.lane, estimate, modelId });
     return { mission, deduplicated: false };
   }
 
