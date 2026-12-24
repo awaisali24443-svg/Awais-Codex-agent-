@@ -90,25 +90,42 @@ Honest serverless limits:
   lease/checkpoint design lets it resume without double quota spend.
 - Per-factory API key settings remain built but INACTIVE; one global key.
 
-## Model switching in UI (Awais, 2026-12-24)
+## Model switching in UI (Awais, 2026-12-24; IDs verified fix round 2)
 Switch models at three levels, precedence **mission > factory > global >
 lane default**: per-task selector on the mission form, per-factory selector
-and global selector in Settings. The factory page and every mission card
-show the effective model + its RPD + where the choice came from. Catalogue
-(`src/models.js`, 14 models from MODEL-LANES/AI Studio study 2026-12-24):
-Antigravity, Helium, Hydrogen, 3.8/3.6/3 Flash, 3.5/3.1 Flash Lite,
-Gemma 4 31B/26B, Decision 1/2, Embedding 2/1 — each with lane, RPM/RPD and
-a strength note. Client-supplied model ids are allowlist-validated in code;
-unknown ids and non-mission models (Decision/Embedding) are rejected.
-The selected model is used for the mission's ONE request, recorded on the
-request + quota ledger, and quota pre-flight charges the selected model's
-lane. Settings and mission choice persist in the store.
-**Honest ID status:** real Gemini API IDs for the new models are NOT yet
-verified — entries are labelled `idVerified:false` in code/UI and call the
-lane fallback ID from `src/config.js` (e.g. Brain → `gemini-2.5-pro`) until
-the operator confirms IDs in AI Studio and sets `GEMINI_MODEL_*` env
-overrides, which then win for the whole lane. Antigravity engine itself is
-still not wired; Builder missions call the fallback ID.
+and global selector in Settings. Changing a model immediately updates the
+"Effective now" text + model chip and toasts the new model. The factory
+page and every mission card show the effective model, RPD, source and the
+exact API ID it calls. Catalogue (`src/models.js`, 17 entries; IDs verified
+in the Google AI Studio picker 2026-12-24): Antigravity
+`antigravity-preview-09-2026` (agent-harness ID, NOT plain generateContent —
+shown disabled until the harness is wired; Builder lane default calls
+Gemini 4 Hydrogen `gemini-4-hydrogen`), Helium `gemini-helium`, Hydrogen,
+3.8 Flash `gemini-3.8-flash`, 3.7 Flash `gemini-3.7-flash`, 3.6 Flash
+`gemini-3.6-flash`, 3.5 Flash `gemini-3.5-flash`, 3 Flash Preview
+`gemini-3-flash-preview` (no plain 3 Flash in picker), 3.5 Flash Lite
+`gemini-3.5-flash-lite` (Free), 3.1 Flash Lite `gemini-3.1-flash-lite`
+(Free), Gemma 4 31B `gemma-4-31b-it` (Free), Gemma 4 26B
+`gemma-4-26b-a4b-it` (Free), Decision 2 `gemini-decision-2`; Decision 1 and
+Embedding 1/2 have no ID in the picker — unverified/disabled, never guessed.
+Lane defaults: brain=Helium, builder=Hydrogen, workhorse=3.5 Flash Lite,
+bulk=Gemma 4 31B. **Tier honesty:** the picker said Paid tier for Helium /
+3.8 / 3.6 Flash while the rate-limit dashboard showed free RPD — UI labels
+them "free quota unconfirmed, will verify live", no fake promise. A
+403/404/429 model error blocks the mission with the exact error and the
+card offers one-tap **"Switch to 3.5 Flash Lite & requeue"** (switching
+spends no quota; the requeued run is the repair request). Client model ids
+are allowlist-validated; non-mission models are rejected. The selected
+model is used for the mission's ONE request, recorded on request + quota
+ledger, and quota charges the selected model's lane (same API model under
+two catalogue ids shares one per-model RPD). `GEMINI_MODEL_*` env overrides
+still win lane-wide when set.
+UI fix round 2 also: hash routing `#/factory/<slug>` (back/forward/
+deep-link/refresh keep factory, `document.title` per factory), branded
+loading skeleton, expandable mission-card text and live-log entries (no
+silent truncation, show-all toggle), clearer skill-state buttons (filled
+active state, 52px tap targets, `aria-pressed`), readable quota bars
+(used/budget, remaining, %).
 
 ## Voice A-to-Z (Awais, 2026-12-24)
 Browser-native, zero quota: dictation into the task box (Urdu ur-PK /
@@ -152,5 +169,4 @@ banner in UI, model used-today counters, favicon/manifest icons +
 vercel.json rewrites for them, mobile overflow/tap-target/focus CSS.
 Boundaries unchanged: one global key, per-factory key UI inactive, no
 fake features. Still honestly untestable locally: real microphone/speech
-in Awais's browser, real Gemini model IDs + live quota behaviour (needs
-the live key test), Vercel cold-start state reset (Postgres not wired).
+in Awais's browser, live free-quota behaviour of Paid-picker models (Helium/3.8/3.6 Flash — IDs now verified, quota unconfirmed until the live key test), Vercel cold-start state reset (Postgres not wired).

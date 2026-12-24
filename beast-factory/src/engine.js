@@ -40,7 +40,7 @@ export class Engine {
     // Per-model daily cap: the lane budget is the rotation total (e.g. Brain
     // 100 = 5 models x 20). One model must not burn past its own RPD.
     if (modelId && modelRpd) {
-      const usedToday = this.store.all("quotaLedger", (q) => q.modelId === modelId && q.day === today() && q.status !== "released").length;
+      const usedToday = this.store.all("quotaLedger", (q) => (q.modelId === modelId || (model && q.model === model)) && q.day === today() && q.status !== "released").length; // same API model under two catalogue ids (Hydrogen brain/builder) shares one RPD
       if (usedToday >= modelRpd) return { ok: false, reason: `model quota cap: ${modelId} already used ${usedToday}/${modelRpd} requests today — switch model or wait for tomorrow` };
     }
     const entry = this.store.insert("quotaLedger", {
@@ -175,13 +175,19 @@ export class Engine {
   // Real-user retry: a blocked/failed mission (no key then, quota then,
   // model error then) can be queued again once the cause is fixed.
   // Request cap still applies — 2 requests spent = create a new mission.
-  requeueMission(missionId) {
+  // Optional modelId = one-tap recovery switch (e.g. tier/quota/ID error on
+  // a Paid-picker model -> switch to 3.5 Flash Lite and requeue). Switching
+  // itself spends NO quota; the requeued run is the mission's repair request.
+  requeueMission(missionId, { modelId = null } = {}) {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (!["blocked", "failed"].includes(m.status)) throw new Error(`only blocked/failed missions can be requeued (this one is ${m.status})`);
     if ((m.requestCount || 0) >= 2) throw new Error("request cap reached (1 request + 1 repair already spent) — add a new mission instead");
-    const r = this.transition(m, "queued", { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null });
-    this.store.log("mission.requeued", { missionId, was: m.blockedReason });
+    const switchTo = modelId == null ? null : validateModelChoice(modelId); // allowlist
+    const patch = { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null };
+    if (switchTo) { patch.modelId = switchTo; patch.resolvedModelId = switchTo; patch.modelSource = "recovery-switch"; }
+    const r = this.transition(m, "queued", patch);
+    this.store.log("mission.requeued", { missionId, was: m.blockedReason, modelId: switchTo });
     return r;
   }
 }

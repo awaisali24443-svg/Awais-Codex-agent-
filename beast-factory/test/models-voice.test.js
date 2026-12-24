@@ -4,23 +4,63 @@ import assert from "node:assert/strict";
 import { Store } from "../src/db.js";
 import { Engine } from "../src/engine.js";
 import { runNext } from "../src/workers.js";
-import { MODELS, resolveModel, validateModelChoice } from "../src/models.js";
+import { MODELS, resolveModel, validateModelChoice, laneDefaultModel, RECOVERY_MODEL_ID } from "../src/models.js";
+import { LANES } from "../src/config.js";
 import { parseVoiceCommand, sanitizeVoiceSettings, resolveVoiceSettings } from "../src/voice.js";
 import { createApp } from "../src/server.js";
 
 const mockEnv = { BEAST_MOCK: "1" };
 function fresh() { const store = new Store(null); return { store, engine: new Engine(store) }; }
 
-test("models: catalogue covers lanes with study RPD, unverified IDs labelled", () => {
-  assert.equal(MODELS.length, 14);
+test("models: verified AI Studio IDs (2026-12-24 picker), honest tier labels", () => {
+  assert.equal(MODELS.length, 17);
   const byId = Object.fromEntries(MODELS.map((m) => [m.id, m]));
-  assert.equal(byId.helium.rpd, 20); assert.equal(byId.hydrogen.rpd, 20);
-  assert.equal(byId.antigravity.rpd, 100);
-  assert.equal(byId["flash-lite-3-5"].rpd, 500);
-  assert.equal(byId["gemma-4-31b"].rpd, 14400);
-  assert.equal(byId["decision-1"].callable, false);
-  assert.equal(byId["embedding-2"].callable, false);
-  for (const m of MODELS) { assert.ok(m.apiModel, m.id); assert.equal(m.idVerified, false, `${m.id} must stay labelled unverified`); }
+  const verified = { helium: "gemini-helium", hydrogen: "gemini-4-hydrogen", "hydrogen-builder": "gemini-4-hydrogen",
+    antigravity: "antigravity-preview-09-2026", "flash-3-8": "gemini-3.8-flash", "flash-3-7": "gemini-3.7-flash",
+    "flash-3-6": "gemini-3.6-flash", "flash-3-5": "gemini-3.5-flash", "flash-3": "gemini-3-flash-preview",
+    "flash-lite-3-5": "gemini-3.5-flash-lite", "flash-lite-3-1": "gemini-3.1-flash-lite",
+    "gemma-4-31b": "gemma-4-31b-it", "gemma-4-26b": "gemma-4-26b-a4b-it", "decision-2": "gemini-decision-2" };
+  for (const [id, api] of Object.entries(verified)) {
+    assert.equal(byId[id].apiModel, api, id); assert.equal(byId[id].idVerified, true, id);
+  }
+  // Paid-picker models: free quota honestly unconfirmed
+  for (const id of ["helium", "flash-3-8", "flash-3-6"]) {
+    assert.equal(byId[id].pickerTier, "paid", id); assert.equal(byId[id].freeQuotaUnconfirmed, true, id);
+    assert.match(byId[id].note, /free quota unconfirmed, will verify live/);
+  }
+  for (const id of ["flash-lite-3-5", "flash-lite-3-1", "gemma-4-31b", "gemma-4-26b"])
+    assert.equal(byId[id].pickerTier, "free", id);
+  // Antigravity = agent harness, not generateContent: not selectable
+  assert.equal(byId.antigravity.callable, false); assert.match(byId.antigravity.note, /agent-harness/i);
+  assert.throws(() => validateModelChoice("antigravity"), /cannot run a text mission/);
+  // Embedding/Decision 1: no ID found — unverified, disabled, never guessed
+  for (const id of ["embedding-2", "embedding-1", "decision-1"]) {
+    assert.equal(byId[id].apiModel, null, id); assert.equal(byId[id].idVerified, false, id); assert.equal(byId[id].callable, false, id);
+  }
+  // dead fallbacks gone everywhere
+  for (const m of MODELS) assert.ok(!/gemini-2\.5|gemma-3/.test(m.apiModel || ""), m.id);
+  for (const l of Object.values(LANES)) assert.ok(!/gemini-2\.5|gemma-3/.test(l.defaultModel || ""));
+  assert.equal(byId.helium.rpd, 20); assert.equal(byId["flash-lite-3-5"].rpd, 500);
+  assert.equal(byId["gemma-4-31b"].rpd, 14400); assert.equal(byId["flash-3-7"].rpd, null);
+  // lane defaults: brain Helium, builder Hydrogen, workhorse Lite, bulk Gemma
+  assert.equal(laneDefaultModel("brain", {}).apiModel, "gemini-helium");
+  assert.equal(laneDefaultModel("builder", {}).apiModel, "gemini-4-hydrogen");
+  assert.equal(laneDefaultModel("workhorse", {}).apiModel, "gemini-3.5-flash-lite");
+  assert.equal(laneDefaultModel("bulk", {}).apiModel, "gemma-4-31b-it");
+  assert.equal(RECOVERY_MODEL_ID, "flash-lite-3-5");
+});
+
+test("models: recovery requeue switches model, spends no quota itself", () => {
+  const { store, engine } = fresh();
+  const { mission } = engine.createMission({ factory: "architect", title: "Spec", objective: "Design", modelId: "helium" });
+  store.update("missions", mission.id, { requestCount: 1, resolvedModelId: "helium", modelSource: "mission" });
+  engine.blockMission(mission.id, "model request failed: Gemini API 403: paid tier required — recovery: tap Switch to 3.5 Flash Lite");
+  const r = engine.requeueMission(mission.id, { modelId: "flash-lite-3-5" });
+  assert.equal(r.status, "queued"); assert.equal(r.modelId, "flash-lite-3-5");
+  assert.equal(r.resolvedModelId, "flash-lite-3-5"); assert.equal(r.modelSource, "recovery-switch");
+  assert.equal(resolveModel(store, { factory: "architect", mission: r }, {}).apiModel, "gemini-3.5-flash-lite");
+  assert.equal(engine.quotaEntriesFor(mission.id).length, 0, "switching itself spends no quota");
+  assert.throws(() => { engine.blockMission(mission.id, "x"); engine.requeueMission(mission.id, { modelId: "nope" }); }, /unknown model/);
 });
 
 test("models: allowlist rejects unknown and non-callable ids", () => {
@@ -103,14 +143,15 @@ test("http: model/voice settings, catalogue, UI markers, voice note", async () =
   const H = { "content-type": "application/json", "x-access-key": "test-key" };
   try {
     const html = await (await fetch(base + "/")).text();
-    for (const marker of ["missionModel", "globalModel", "factoryModel", "dictateBtn", "commandBtn", "voiceLang", "ttsVoice", "autoRead", "modelChip"])
+    for (const marker of ["missionModel", "globalModel", "factoryModel", "dictateBtn", "commandBtn", "voiceLang", "ttsVoice", "autoRead", "modelChip", "skeleton", "logToggle"])
       assert.ok(html.includes(marker), `UI marker ${marker}`);
     const js = await (await fetch(base + "/app.js")).text();
-    for (const marker of ["SpeechRecognition", "speechSynthesis", "MediaRecorder", "skills_applied", "modelOptions"])
+    for (const marker of ["SpeechRecognition", "speechSynthesis", "MediaRecorder", "skills_applied", "modelOptions",
+      "factoryFromHash", "hashchange", "document.title", "applyModelFeedback", "data-recover", "data-expand", "renderLog", "aria-pressed", "free quota unconfirmed"])
       assert.ok(js.includes(marker) || marker === "skills_applied", `JS marker ${marker}`);
 
     let state = await (await fetch(base + "/api/state", { headers: H })).json();
-    assert.equal(state.models.length, 14);
+    assert.equal(state.models.length, 17);
     assert.ok(state.effectiveModels.code.name);
     assert.equal(state.settings.voice.lang, "ur-PK");
 
@@ -122,6 +163,12 @@ test("http: model/voice settings, catalogue, UI markers, voice note", async () =
     assert.equal(r.status, 200);
     r = await fetch(base + "/api/settings/model", { method: "POST", headers: H, body: JSON.stringify({ scope: "factory", factory: "architect", modelId: "helium" }) });
     assert.equal((await r.json()).effective.modelId, "helium");
+    assert.equal(r.status, 200);
+    // global switch returns effectiveModels for immediate UI feedback
+    r = await fetch(base + "/api/settings/model", { method: "POST", headers: H, body: JSON.stringify({ scope: "global", modelId: "gemma-4-31b" }) });
+    const g = await r.json();
+    assert.equal(g.effectiveModels.study.modelId, "gemma-4-31b"); // Study switch feedback (live-test major)
+    assert.equal(g.effectiveModels.architect.modelId, "helium"); // factory setting still wins
     // voice settings persist
     r = await fetch(base + "/api/settings/voice", { method: "POST", headers: H, body: JSON.stringify({ scope: "factory", factory: "video", voice: { lang: "en-US", rate: 1.4, autoRead: true } }) });
     assert.equal((await r.json()).voice.autoRead, true);

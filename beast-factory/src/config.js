@@ -2,12 +2,12 @@
 // and the 10 factories. ONE Google project, ONE global API key.
 // Per-factory key settings exist in the UI but are INACTIVE by design.
 export const LANES = {
-  builder:   { label: "Builder",   budgetPerDay: 100,   models: ["Antigravity"], envModel: "GEMINI_MODEL_BUILDER", defaultModel: "gemini-2.5-pro" },
-  brain:     { label: "Brain",     budgetPerDay: 100,   models: ["Helium", "Hydrogen", "3.8 Flash", "3.6 Flash", "3 Flash"], envModel: "GEMINI_MODEL_BRAIN", defaultModel: "gemini-2.5-pro" },
-  workhorse: { label: "Workhorse", budgetPerDay: 1000,  models: ["3.5 Flash Lite", "3.1 Flash Lite"], envModel: "GEMINI_MODEL_WORKHORSE", defaultModel: "gemini-2.5-flash-lite" },
-  bulk:      { label: "Bulk",      budgetPerDay: 28800, models: ["Gemma 4 31B", "Gemma 4 26B"], envModel: "GEMINI_MODEL_BULK", defaultModel: "gemma-3-27b-it" },
-  router:    { label: "Router",    budgetPerDay: 20000, models: ["Decision 1", "Decision 2"], envModel: "GEMINI_MODEL_ROUTER", defaultModel: "gemini-2.5-flash-lite" },
-  memory:    { label: "Memory",    budgetPerDay: 2000,  models: ["Embedding 2", "Embedding 1"], envModel: "GEMINI_MODEL_MEMORY", defaultModel: "gemini-embedding-001" },
+  builder:   { label: "Builder",   budgetPerDay: 100,   models: ["Antigravity (harness, not wired)", "Hydrogen (default)"], envModel: "GEMINI_MODEL_BUILDER", defaultModel: "gemini-4-hydrogen" },
+  brain:     { label: "Brain",     budgetPerDay: 100,   models: ["Helium", "Hydrogen", "3.8 Flash", "3.7 Flash", "3.6 Flash", "3.5 Flash", "3 Flash Preview"], envModel: "GEMINI_MODEL_BRAIN", defaultModel: "gemini-helium" },
+  workhorse: { label: "Workhorse", budgetPerDay: 1000,  models: ["3.5 Flash Lite", "3.1 Flash Lite"], envModel: "GEMINI_MODEL_WORKHORSE", defaultModel: "gemini-3.5-flash-lite" },
+  bulk:      { label: "Bulk",      budgetPerDay: 28800, models: ["Gemma 4 31B", "Gemma 4 26B"], envModel: "GEMINI_MODEL_BULK", defaultModel: "gemma-4-31b-it" },
+  router:    { label: "Router",    budgetPerDay: 20000, models: ["Decision 2", "Decision 1 (ID unverified)"], envModel: "GEMINI_MODEL_ROUTER", defaultModel: "gemini-decision-2" },
+  memory:    { label: "Memory",    budgetPerDay: 2000,  models: ["Embedding 2 (ID unverified)", "Embedding 1 (ID unverified)"], envModel: "GEMINI_MODEL_MEMORY", defaultModel: null },
 };
 
 export const FACTORIES = [

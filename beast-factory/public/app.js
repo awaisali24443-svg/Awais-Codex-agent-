@@ -1,12 +1,27 @@
 const $ = (s) => document.querySelector(s);
 let state = null, current = "main-office";
+// Hash routing: #/factory/<slug> — back/forward/deep-link/refresh keep the
+// factory. Unknown slug falls back to Main Office.
+function factoryFromHash() {
+  const m = location.hash.match(/^#\/factory\/([a-z-]+)$/);
+  return m ? m[1] : null;
+}
+function goFactory(slug) {
+  if (factoryFromHash() === slug) { current = slug; if (state) render(); }
+  else location.hash = `#/factory/${slug}`; // hashchange renders
+}
+window.addEventListener("hashchange", () => {
+  const slug = factoryFromHash();
+  if (slug && slug !== current) { current = slug; closeDrawer(); if (state) render(); }
+});
+current = factoryFromHash() || "main-office";
 const key = () => localStorage.getItem("beastAccessKey") || "";
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "content-type": "application/json", "x-access-key": key(), ...(opts.headers || {}) } });
   if (r.status === 401) { showLogin(); throw new Error("unauthorized"); }
   const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
 }
-function showLogin() { $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); }
+function showLogin() { $("#skeleton")?.classList.add("hidden"); $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); document.title = "Beast Factory — Main Office access"; }
 let toastTimer = null;
 function toast(msg, isErr = false) {
   const t = $("#toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err-toast" : "");
@@ -19,18 +34,39 @@ async function act(fn, okMsg) {
 }
 async function load() {
   state = await api("/api/state");
+  const fromHash = factoryFromHash();
+  if (fromHash && state.factories.some((x) => x.slug === fromHash)) current = fromHash;
+  else if (!state.factories.some((x) => x.slug === current)) current = "main-office";
+  $("#skeleton")?.classList.add("hidden");
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
   render();
 }
+const fmtRpd = (rpd) => rpd == null ? "RPD not in study" : `${rpd.toLocaleString()}/day`;
+const tierTag = (m) => m.pickerTier === "paid" ? " · picker: Paid tier — free quota unconfirmed" : m.pickerTier === "free" ? " · picker: Free" : m.freeQuotaUnconfirmed ? " · free quota unconfirmed" : "";
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+// Long card text is clamped with an explicit Show more/less — never
+// silently truncated.
+function expandable(text, cls = "") {
+  const t = String(text ?? "");
+  if (t.length <= 180) return `<div class="${cls}">${esc(t)}</div>`;
+  return `<div class="${cls} clamp">${esc(t)}</div><button type="button" class="expand-btn" data-expand aria-expanded="false">Show full text</button>`;
+}
+function wireExpanders(root = document) {
+  root.querySelectorAll("[data-expand]").forEach((b) => b.onclick = () => {
+    const box = b.previousElementSibling; const open = box.classList.toggle("expanded");
+    b.textContent = open ? "Show less" : "Show full text"; b.setAttribute("aria-expanded", String(open));
+  });
+}
 function render() {
-  const f = state.factories.find((x) => x.slug === current);
+  const f = state.factories.find((x) => x.slug === current) || state.factories[0];
+  current = f.slug;
+  document.title = `${f.name} · Beast Factory`;
   $("#crumb").textContent = f.name;
   $("#factoryList").innerHTML = state.factories.map((x) => {
     const n = state.missions.filter((m) => m.factory === x.slug && ["queued", "running", "verify"].includes(m.status)).length;
     return `<button class="factory-btn ${x.slug === current ? "active" : ""}" data-f="${x.slug}"><span class="ic">${x.icon}</span><span>${esc(x.name)}<small>${esc(x.lane)} lane${n ? ` · ${n} active` : ""}</small></span></button>`;
   }).join("");
-  document.querySelectorAll(".factory-btn").forEach((b) => b.onclick = () => { current = b.dataset.f; closeDrawer(); render(); });
+  document.querySelectorAll(".factory-btn").forEach((b) => b.onclick = () => { closeDrawer(); goFactory(b.dataset.f); });
   $("#factoryName").textContent = f.name;
   $("#factoryTitle").textContent = f.title;
   $("#factoryMission").textContent = f.mission;
@@ -40,14 +76,14 @@ function render() {
   $("#ephemeralBanner").classList.toggle("hidden", !state.server?.storeEphemeral);
   const eff = state.effectiveModels?.[current];
   const effUse = state.models?.find((m) => m.id === eff?.modelId)?.usedToday || 0;
-  $("#modelChip").innerHTML = eff ? `⚙ ${esc(eff.name)} <small>· ${effUse}/${eff.rpd.toLocaleString()} used today · via ${esc(eff.source)}${eff.idVerified ? "" : " · API ID unverified, calls " + esc(eff.apiModel)}</small>` : "";
+  $("#modelChip").innerHTML = eff ? `⚙ ${esc(eff.name)} <small>· ${effUse}${eff.rpd == null ? "" : "/" + eff.rpd.toLocaleString()} used today · ${fmtRpd(eff.rpd)} · via ${esc(eff.source)} · ${esc(eff.apiModel || "no verified ID")}${tierTag(eff)}</small>` : "";
   renderModelSelectors();
-  $("#quotaBox").innerHTML = state.quota.map((q) => `<div class="meter"><small><span>${q.label} · ${esc(q.models.join(", "))}</span><span>${q.used}/${q.budget} today</span></small><div class="bar"><div class="fill" style="width:${Math.min(100, q.budget ? q.used / q.budget * 100 : 0)}%"></div></div></div>`).join("");
+  $("#quotaBox").innerHTML = state.quota.map((q) => { const pct = q.budget ? Math.min(100, q.used / q.budget * 100) : 0; return `<div class="meter"><small><span><strong>${q.label}</strong> · ${esc(q.models.join(", "))}</span><span class="quota-num">${q.used}/${q.budget.toLocaleString()} today · ${q.remaining.toLocaleString()} left (${pct.toFixed(pct && pct < 1 ? 1 : 0)}%)</span></small><div class="bar" role="progressbar" aria-label="${q.label} quota" aria-valuenow="${q.used}" aria-valuemax="${q.budget}"><div class="fill" style="width:${pct}%"></div></div></div>`; }).join("");
   const cols = [["queued", "Queued"], ["running", "Running"], ["verify", "Verify"], ["done", "Done"]];
   $("#board").innerHTML = cols.map(([s, label]) => {
     const all = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status))));
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission"><strong>${esc(m.title)}</strong> <span class="badge ${m.status === "done" ? "ok" : ["blocked", "failed"].includes(m.status) ? "bad" : ""}">${esc(m.status)}</span><small>${esc(m.objective)}</small>${m.blockedReason ? `<div class="err">${esc(m.blockedReason)}</div>` : ""}${m.evidence ? `<div class="ev">${esc(m.evidence.summary)}</div><details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${m.effectiveModel.rpd.toLocaleString()}/day · via ${esc(m.effectiveModel.source)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${m.evidence ? `<button data-read="${m.id}">🔊 Read result</button>` : ""}<button data-note="${m.id}">🎙 Voice note</button>${m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify & close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : ""}${["blocked", "failed"].includes(m.status) && (m.requestCount || 0) < 2 ? `<button data-requeue="${m.id}">↻ Requeue</button>` : ""}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">🎙 ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">▶ Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission"><strong>${esc(m.title)}</strong> <span class="badge ${m.status === "done" ? "ok" : ["blocked", "failed"].includes(m.status) ? "bad" : ""}">${esc(m.status)}</span>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${m.evidence ? expandable(m.evidence.summary, "ev") + `<details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${fmtRpd(m.effectiveModel.rpd)} · via ${esc(m.effectiveModel.source)}${tierTag(m.effectiveModel)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${m.evidence ? `<button data-read="${m.id}">🔊 Read result</button>` : ""}<button data-note="${m.id}">🎙 Voice note</button>${m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify & close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : ""}${["blocked", "failed"].includes(m.status) && (m.requestCount || 0) < 2 ? `<button data-requeue="${m.id}">↻ Requeue</button>${/Gemini API (403|404|429)|quota|tier|permission/i.test(m.blockedReason || "") && m.effectiveModel?.modelId !== "flash-lite-3-5" ? `<button data-recover="${m.id}" class="primary small">Switch to 3.5 Flash Lite &amp; requeue</button>` : ""}` : ""}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">🎙 ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">▶ Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   document.querySelectorAll("[data-read]").forEach((b) => b.onclick = () => { const m = state.missions.find((x) => x.id === b.dataset.read); speak(`${m.title}. ${m.evidence?.summary || ""} ${(m.evidence?.evidence || []).join(". ")}`); });
   document.querySelectorAll("[data-note]").forEach((b) => b.onclick = () => toggleVoiceNote(b.dataset.note, b));
@@ -58,12 +94,26 @@ function render() {
     await api(`/api/missions/${b.dataset.reject}/verify`, { method: "POST", body: JSON.stringify({ pass: false, notes }) }); await load();
   }, "Sent back for the repair round."));
   document.querySelectorAll("[data-requeue]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.requeue}/requeue`, { method: "POST", body: "{}" }); await load(); }, "Mission requeued — Run next when ready."));
+  document.querySelectorAll("[data-recover]").forEach((b) => b.onclick = () => act(async () => {
+    await api(`/api/missions/${b.dataset.recover}/requeue`, { method: "POST", body: JSON.stringify({ modelId: "flash-lite-3-5" }) }); await load();
+  }, "Switched to Gemini 3.5 Flash Lite and requeued — switching spent no quota. Run next when ready."));
+  wireExpanders($("#board"));
   renderSkills();
   $("#globalKeyState").textContent = state.settings.keyConfigured
     ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. One global key serves all 10 factories.`
     : "Not configured yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on server) or set GEMINI_API_KEY in server env.";
-  $("#log").textContent = state.runLog.slice(-40).map((e) => `${e.at.slice(11, 19)} ${e.type}${e.factory ? " · " + e.factory : ""}${e.modelId ? " · " + e.modelId : ""}${e.reason ? " · " + e.reason : ""}`).join("\n");
+  renderLog();
   renderProjects(); renderMines();
+}
+let logShowAll = false;
+function renderLog() {
+  const entries = logShowAll ? state.runLog : state.runLog.slice(-40);
+  $("#log").innerHTML = entries.map((e) => {
+    const line = `${e.at.slice(11, 19)} ${e.type}${e.factory ? " · " + e.factory : ""}${e.modelId ? " · " + e.modelId : ""}${e.reason ? " · " + e.reason : ""}`;
+    return `<details class="log-entry"><summary>${esc(line)}</summary><pre>${esc(JSON.stringify(e, null, 1))}</pre></details>`;
+  }).join("") || '<p class="muted">No log entries yet.</p>';
+  const btn = $("#logToggle");
+  if (btn) btn.textContent = logShowAll ? `Show latest 40 (of ${state.runLog.length})` : `Show all ${state.runLog.length} log entries`;
 }
 function renderSkills() {
   const q = ($("#skillSearch").value || "").toLowerCase();
@@ -72,7 +122,7 @@ function renderSkills() {
   $("#skills").innerHTML = skills.map((s) => {
     const st = state.skillStates[`${current}:${s.name}`] || "shelf";
     return `<div class="skill"><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>${s.starter ? ' <span class="badge ok">starter · auto-applied</span>' : ""}${st === "adopted" ? ' <span class="badge ok">adopted · applied</span>' : ""}<p>${esc(s.what)}</p><p>${esc(s.why)}</p>
-    <div class="acts">${["shelf", "vetting", "adopted", "rejected"].map((x) => `<button data-skill="${esc(s.name)}" data-state="${x}" class="${st === x ? "on" : ""}">${x}</button>`).join("")}</div></div>`;
+    <div class="acts skill-states" role="group" aria-label="Skill state for ${esc(s.name)}">${["shelf", "vetting", "adopted", "rejected"].map((x) => `<button data-skill="${esc(s.name)}" data-state="${x}" class="${st === x ? "on" : ""}" aria-pressed="${st === x}">${st === x ? "✓ " : ""}${x}</button>`).join("")}</div></div>`;
   }).join("") || '<p class="muted">No skills match.</p>';
   document.querySelectorAll("[data-skill]").forEach((b) => b.onclick = () => act(async () => {
     await api("/api/skills/state", { method: "POST", body: JSON.stringify({ factory: current, skillName: b.dataset.skill, state: b.dataset.state }) }); await load();
@@ -84,6 +134,7 @@ $("#scrim").onclick = closeDrawer;
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
 $("#logoutBtn").onclick = () => { localStorage.removeItem("beastAccessKey"); state = null; showLogin(); toast("Logged out. Access key forgotten on this device."); };
 $("#skillSearch").oninput = renderSkills;
+const logToggleBtn = $("#logToggle"); if (logToggleBtn) logToggleBtn.onclick = () => { logShowAll = !logShowAll; renderLog(); };
 $("#loginForm").onsubmit = async (e) => {
   e.preventDefault();
   localStorage.setItem("beastAccessKey", $("#accessKey").value.trim());
@@ -131,7 +182,7 @@ function modelOptions(selected, autoLabel) {
   return `<option value="">${autoLabel}</option>` + lanes.map((lane) =>
     `<optgroup label="${esc(state.models.find((m) => m.lane === lane).laneLabel)} lane">` +
     state.models.filter((m) => m.lane === lane).map((m) =>
-      `<option value="${m.id}" ${m.id === selected ? "selected" : ""} ${m.callable ? "" : "disabled"}>${esc(m.name)} — ${m.usedToday || 0}/${m.rpd.toLocaleString()} today${m.callable ? "" : " (not a mission model)"}${m.idVerified ? "" : " · ID unverified"}</option>`).join("") +
+      `<option value="${m.id}" ${m.id === selected ? "selected" : ""} ${m.callable ? "" : "disabled"}>${esc(m.name)} — ${m.usedToday || 0}${m.rpd == null ? "" : "/" + m.rpd.toLocaleString()} today · ${fmtRpd(m.rpd)}${m.callable ? "" : " (not a mission model)"}${m.idVerified ? "" : " · ID unverified"}${tierTag(m)}</option>`).join("") +
     `</optgroup>`).join("");
 }
 function renderModelSelectors() {
@@ -141,11 +192,29 @@ function renderModelSelectors() {
   keep($("#globalModel"), modelOptions(state.settings.globalModelId, "Auto — lane default per factory"));
   keep($("#factoryModel"), modelOptions(state.settings.factoryModels?.[current], "Auto — global/lane default"));
   const eff = state.effectiveModels[current];
-  $("#modelNote").textContent = `Effective now: ${eff.name} (${eff.rpd.toLocaleString()}/day, via ${eff.source}). ${eff.note}`;
+  $("#modelNote").textContent = `Effective now: ${eff.name} (${fmtRpd(eff.rpd)}, via ${eff.source}, calls ${eff.apiModel || "no verified ID"}). ${eff.note}`;
   renderVoiceSettings();
 }
-$("#globalModel").onchange = (e) => act(async () => { await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "global", modelId: e.target.value || null }) }); await load(); }, "Global model updated.");
-$("#factoryModel").onchange = (e) => act(async () => { await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "factory", factory: current, modelId: e.target.value || null }) }); await load(); }, "Factory model updated.");
+function applyModelFeedback(eff, scopeLabel) {
+  if (!eff) return;
+  state.effectiveModels[current] = eff; // immediate, before reload returns
+  $("#modelNote").textContent = `Effective now: ${eff.name} (${fmtRpd(eff.rpd)}, via ${eff.source}, calls ${eff.apiModel || "no verified ID"}). ${eff.note}`;
+  const effUse = state.models?.find((m) => m.id === eff.modelId)?.usedToday || 0;
+  $("#modelChip").innerHTML = `⚙ ${esc(eff.name)} <small>· ${effUse}${eff.rpd == null ? "" : "/" + eff.rpd.toLocaleString()} used today · ${fmtRpd(eff.rpd)} · via ${esc(eff.source)} · ${esc(eff.apiModel || "no verified ID")}${tierTag(eff)}</small>`;
+  toast(`${scopeLabel} model: ${eff.name} — effective now (${fmtRpd(eff.rpd)}, via ${eff.source}).`);
+}
+$("#globalModel").onchange = (e) => act(async () => {
+  const r = await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "global", modelId: e.target.value || null }) });
+  e.target.blur(); applyModelFeedback(r.effectiveModels?.[current], "Global"); await load();
+});
+$("#factoryModel").onchange = (e) => act(async () => {
+  const r = await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "factory", factory: current, modelId: e.target.value || null }) });
+  e.target.blur(); applyModelFeedback(r.effective, state.factories.find((x) => x.slug === current)?.name || "Factory"); await load();
+});
+$("#missionModel").onchange = (e) => {
+  const m = state.models.find((x) => x.id === e.target.value);
+  toast(m ? `This task will run on ${m.name} (${fmtRpd(m.rpd)})${tierTag(m)}.` : `This task uses the auto default: ${state.effectiveModels[current].name}.`);
+};
 
 // ---- Voice A-to-Z ----------------------------------------------------------
 // Recognition + synthesis are browser-native (zero quota). Where the
@@ -206,16 +275,16 @@ async function runVoiceCommand(text) {
   const { command } = await api("/api/voice/command", { method: "POST", body: JSON.stringify({ text }) });
   $("#voiceState").textContent = `“${text}” → ${command.message}`;
   if (!command.recognized) { speak(command.message); return; }
-  if (command.action === "switch-factory") { current = command.factory; render(); speak(command.message); }
+  if (command.action === "switch-factory") { goFactory(command.factory); speak(command.message); }
   else if (command.action === "create-task") {
-    if (command.factory) current = command.factory;
+    if (command.factory) { current = command.factory; history.replaceState(null, "", `#/factory/${current}`); }
     await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: command.title.slice(0, 80), objective: command.title }) });
     await load(); speak(`Task created in ${current.replace(/-/g, " ")}: ${command.title}`);
   } else if (command.action === "run-task") {
-    if (command.factory) current = command.factory;
+    if (command.factory) { current = command.factory; history.replaceState(null, "", `#/factory/${current}`); }
     const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: current }) });
     await load(); speak(r.evidence?.summary || `Run finished: ${r.reason || "done"}`);
-  } else if (command.action === "read-status") { if (command.factory) { current = command.factory; render(); } readStatus(); }
+  } else if (command.action === "read-status") { if (command.factory) goFactory(command.factory); readStatus(); }
   else if (command.action === "stop-reading") window.speechSynthesis?.cancel();
 }
 function speak(text, overrides = null) {
@@ -233,7 +302,7 @@ function readStatus() {
   const ms = state.missions.filter((m) => m.factory === current);
   const counts = ["queued", "running", "verify", "done", "blocked"].map((s) => `${ms.filter((m) => m.status === s).length} ${s}`).join(", ");
   const eff = state.effectiveModels[current];
-  speak(`${f.name}. Model ${eff.name}, ${eff.rpd} requests per day. Missions: ${counts}.`);
+  speak(`${f.name}. Model ${eff.name}, ${eff.rpd == null ? "daily limit not in study" : eff.rpd + " requests per day"}. Missions: ${counts}.`);
 }
 $("#readStatusBtn").onclick = readStatus;
 $("#stopReadBtn").onclick = () => window.speechSynthesis?.cancel();

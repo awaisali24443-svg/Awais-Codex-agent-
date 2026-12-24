@@ -119,8 +119,8 @@ export function createApp({ store, env = process.env } = {}) {
       }
       const requeueMatch = path.match(/^\/api\/missions\/([\w-]+)\/requeue$/);
       if (requeueMatch && req.method === "POST") {
-        await body(req);
-        return json(res, 200, { mission: engine.requeueMission(requeueMatch[1]) });
+        const b = await body(req);
+        return json(res, 200, { mission: engine.requeueMission(requeueMatch[1], { modelId: b.modelId ?? null }) });
       }
       if (path === "/api/projects" && req.method === "POST") {
         const b = await body(req);
@@ -156,7 +156,8 @@ export function createApp({ store, env = process.env } = {}) {
         } else return json(res, 400, { error: "scope must be global or factory" });
         store.save(); store.log("settings.model", { scope: b.scope, factory: b.factory || null, modelId });
         return json(res, 200, { ok: true, scope: b.scope, factory: b.factory || null, modelId,
-          effective: b.scope === "factory" ? resolveModel(store, { factory: b.factory }, env) : null });
+          effective: b.scope === "factory" ? resolveModel(store, { factory: b.factory }, env) : null,
+          effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])) });
       }
       if (path === "/api/settings/voice" && req.method === "POST") {
         const b = await body(req);

@@ -77,3 +77,27 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(min-width:640px) and (max-width:1199px){.board{grid-template-columns:repeat(2,1fr)}}
 @media(min-width:1200px){.board{grid-template-columns:repeat(4,1fr)}}
 @media(max-width:480px){.brand strong{font-size:13px;letter-spacing:.08em}h1{font-size:22px}.card{padding:14px}}
+
+/* Fix round 2: skeleton, expandable text, skill states, quota, log */
+.skeleton .sk-hero{display:flex;gap:14px;align-items:center}
+.sk-mark{font-size:40px;animation:pulse 1.4s ease-in-out infinite}
+.sk-line,.sk-bar,.sk-card{background:linear-gradient(100deg,var(--panel2) 40%,#262c36 50%,var(--panel2) 60%);background-size:200% 100%;animation:shimmer 1.4s linear infinite;border-radius:8px}
+.sk-line{height:16px;margin:10px 0}.sk-line.w60{width:60%}.sk-line.w90{width:90%}.sk-line.w40{width:40%}
+.sk-bar{height:12px;margin:14px 0;border-radius:99px}
+.sk-cards{display:grid;grid-template-columns:1fr;gap:10px;margin-top:10px}.sk-card{height:84px;border-radius:12px}
+@media(min-width:640px){.sk-cards{grid-template-columns:repeat(3,1fr)}}
+@keyframes shimmer{to{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){.sk-line,.sk-bar,.sk-card,.sk-mark{animation:none}}
+.clamp{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.clamp.expanded{display:block;overflow:visible}
+.expand-btn{min-height:44px;padding:8px 12px;font-size:13px;color:var(--amber2);border-color:var(--amber);margin:6px 0}
+.mission .objective{color:var(--muted);font-size:14px;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere}
+.mission .err{white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px}
+.skill .acts.skill-states{gap:8px}
+.skill .acts.skill-states button{flex:1 1 70px;min-height:52px;padding:12px 8px;font-size:14px;text-transform:capitalize}
+.skill .acts button.on{background:linear-gradient(180deg,var(--amber2),var(--amber));color:#1a1200;border-color:var(--amber);font-weight:800}
+.meter{margin:12px 0}.meter .bar{height:12px;border:1px solid var(--line)}
+.meter small{font-size:13px}.meter .quota-num{color:var(--text);font-weight:700;white-space:nowrap}
+.log-entry{border-top:1px solid var(--line);padding:2px 0}
+.log-entry summary{cursor:pointer;min-height:44px;display:flex;align-items:center;overflow-wrap:anywhere}
+.log-entry pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d0f12;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:12px}
