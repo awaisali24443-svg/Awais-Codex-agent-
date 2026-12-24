@@ -1,0 +1,936 @@
+{
+ "generated": "2026-12-24",
+ "source": "research_notes/beast-factory-github-skills-20261224-0943/report.md",
+ "skills": [
+  {
+   "name": "brainstorming",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Socratic spec elicitation before any work",
+   "why": "459k installs; MIT; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "writing-plans",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Spec \u2192 2\u20135 min tasks with paths + verification",
+   "why": "Core Superpowers; MIT; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "subagent-driven-development",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Fresh subagent per task, spec+quality review gates",
+   "why": "Directly matches factory dispatch; MIT",
+   "factory": "main-office"
+  },
+  {
+   "name": "dispatching-parallel-agents",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Parallel independent-task dispatch",
+   "why": "MIT; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "executing-plans",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Batch plan execution with human checkpoints",
+   "why": "MIT; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "grill-me / grilling",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Interview until every decision branch resolves",
+   "why": "1.68M installs; MIT; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "handoff",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Compact session into handoff doc for next agent",
+   "why": "MIT; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "chief-of-staff / ea",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Long-running goal coordination via subagents / executive assistant with memory",
+   "why": "Newer/in-progress \u2014 vet; MIT",
+   "factory": "main-office"
+  },
+  {
+   "name": "to-spec + to-tickets",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Conversation \u2192 spec \u2192 tracer-bullet tickets with blocking edges",
+   "why": "MIT; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "triage",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Issue triage state machine",
+   "why": "MIT; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "create-prd + sprint-plan + outcome-roadmap",
+   "url": "https://github.com/phuryn/pm-skills",
+   "what": "PRDs, sprint planning, outcome roadmaps",
+   "why": "~28k stars; MIT; collection",
+   "factory": "main-office"
+  },
+  {
+   "name": "internal-comms + doc-coauthoring",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Client/internal comms, structured doc co-authoring",
+   "why": "Official; Apache-2.0; SKILL.md",
+   "factory": "main-office"
+  },
+  {
+   "name": "claude-mem (mem-search)",
+   "url": "https://github.com/thedotmack/claude-mem",
+   "what": "Persistent cross-session memory, ~123k stars, daily releases",
+   "why": "Apache-2.0 per recent sources (older AGPL mention \u2014 verify); plugin+skill, **runs worker/hooks \u2014 vet hard**",
+   "factory": "main-office"
+  },
+  {
+   "name": "grill-with-docs",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Grilling + domain model + ADRs/CONTEXT.md",
+   "why": "MIT; SKILL.md",
+   "factory": "architect"
+  },
+  {
+   "name": "domain-modeling",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Sharpen domain glossary, challenge terms",
+   "why": "MIT",
+   "factory": "architect"
+  },
+  {
+   "name": "codebase-design",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Deep-module vocabulary, seams, testability",
+   "why": "MIT",
+   "factory": "architect"
+  },
+  {
+   "name": "improve-codebase-architecture",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Scan for refactor opportunities, HTML report",
+   "why": "MIT",
+   "factory": "architect"
+  },
+  {
+   "name": "prototype",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Throwaway prototypes to de-risk design",
+   "why": "MIT",
+   "factory": "architect"
+  },
+  {
+   "name": "senior-architect",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "System design, architecture patterns",
+   "why": "Large maintained collection; n/v",
+   "factory": "architect"
+  },
+  {
+   "name": "senior-backend",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "API design, DB optimization",
+   "why": "n/v",
+   "factory": "architect"
+  },
+  {
+   "name": "database-designer (engineering-advanced)",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "Schema design bundle",
+   "why": "n/v",
+   "factory": "architect"
+  },
+  {
+   "name": "supabase-postgres-best-practices",
+   "url": "https://github.com/supabase/agent-skills",
+   "what": "Official Postgres rules: schema, RLS, indexes, pooling (30 rules)",
+   "why": "Official Supabase; n/v",
+   "factory": "architect"
+  },
+  {
+   "name": "architecture-design",
+   "url": "https://github.com/shawnpang/startup-founder-skills",
+   "what": "Requirements\u2192C4/ER diagrams, API contracts, ADRs; no executable code per audit snippet",
+   "why": "264 installs \u2014 small; n/v",
+   "factory": "architect"
+  },
+  {
+   "name": "adr-skill",
+   "url": "https://github.com/joelhooks/joelclaw",
+   "what": "Executable ADRs for agents, Socratic capture",
+   "why": "Joel Hooks; n/v",
+   "factory": "architect"
+  },
+  {
+   "name": "mcp-builder",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Build MCP servers (Python FastMCP / TS SDK)",
+   "why": "Official; Apache-2.0",
+   "factory": "architect"
+  },
+  {
+   "name": "tdd",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Red-green-refactor, vertical slices",
+   "why": "MIT",
+   "factory": "code"
+  },
+  {
+   "name": "diagnosing-bugs",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Reproduce\u2192minimise\u2192hypothesise\u2192instrument\u2192fix",
+   "why": "MIT",
+   "factory": "code"
+  },
+  {
+   "name": "implement / implement-spec",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Implement from spec/tickets",
+   "why": "MIT",
+   "factory": "code"
+  },
+  {
+   "name": "systematic-debugging",
+   "url": "https://github.com/obra/superpowers",
+   "what": "4-phase root-cause debugging",
+   "why": "MIT",
+   "factory": "code"
+  },
+  {
+   "name": "using-git-worktrees + finishing-a-development-branch",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Isolated worktrees; merge/PR/cleanup gate",
+   "why": "MIT",
+   "factory": "code"
+  },
+  {
+   "name": "git-guardrails-claude-code",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Hooks blocking push/reset --hard/clean",
+   "why": "MIT; **hooks \u2014 vet**",
+   "factory": "code"
+  },
+  {
+   "name": "vercel-react-best-practices",
+   "url": "https://github.com/vercel-labs/agent-skills",
+   "what": "40+ React/Next performance rules",
+   "why": "Official Vercel, ~967k installs; MIT",
+   "factory": "code"
+  },
+  {
+   "name": "vercel-composition-patterns",
+   "url": "https://github.com/vercel-labs/agent-skills",
+   "what": "Compound components, avoid boolean-prop sprawl, React 19",
+   "why": "MIT",
+   "factory": "code"
+  },
+  {
+   "name": "shadcn",
+   "url": "https://github.com/shadcn-ui/ui",
+   "what": "Official shadcn/ui component management, project-aware",
+   "why": "~446k installs, repo ~131k stars; MIT; **runs npx on load**",
+   "factory": "code"
+  },
+  {
+   "name": "stripe-best-practices",
+   "url": "https://github.com/stripe/ai",
+   "what": "Official Stripe: Checkout vs PaymentIntents, billing, webhooks, keys",
+   "why": "Official; MIT",
+   "factory": "code"
+  },
+  {
+   "name": "senior-frontend / senior-fullstack",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "React/Next/TS/Tailwind; scaffolding, code quality",
+   "why": "n/v",
+   "factory": "code"
+  },
+  {
+   "name": "web-artifacts-builder",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Multi-component React/Tailwind/shadcn artifacts",
+   "why": "Official; Apache-2.0",
+   "factory": "code"
+  },
+  {
+   "name": "artifacts-builder + changelog-generator",
+   "url": "https://github.com/ComposioHQ/awesome-claude-skills",
+   "what": "HTML artifacts; user-facing changelog from git history",
+   "why": "~82k-star repo; license conflict \u2014 verify",
+   "factory": "code"
+  },
+  {
+   "name": "playwright-cli",
+   "url": "https://github.com/microsoft/playwright-cli",
+   "what": "Official: drive browser, generate/heal Playwright tests",
+   "why": "Microsoft, ~240k installs, ~15.8k stars; Apache-2.0; **allowed-tools Bash, credential risk if attached to real Chrome**",
+   "factory": "qa"
+  },
+  {
+   "name": "webapp-testing",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Playwright test local web apps, screenshots, console",
+   "why": "Official, ~226k installs; Apache-2.0",
+   "factory": "qa"
+  },
+  {
+   "name": "agent-browser",
+   "url": "https://github.com/vercel-labs/agent-skills",
+   "what": "Browser automation for agents",
+   "why": "1.92M installs per leaderboard; Apache-2.0 (repo attribution varies \u2014 verify)",
+   "factory": "qa"
+  },
+  {
+   "name": "code-review",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Standards + Spec two-axis parallel review",
+   "why": "MIT",
+   "factory": "qa"
+  },
+  {
+   "name": "requesting-code-review / receiving-code-review",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Review gates; rigorous handling of feedback",
+   "why": "MIT",
+   "factory": "qa"
+  },
+  {
+   "name": "test-driven-development",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Strict RED-GREEN-REFACTOR",
+   "why": "MIT",
+   "factory": "qa"
+  },
+  {
+   "name": "verification-before-completion",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Evidence before claiming done",
+   "why": "MIT",
+   "factory": "qa"
+  },
+  {
+   "name": "senior-qa",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "Test generation, coverage analysis",
+   "why": "n/v",
+   "factory": "qa"
+  },
+  {
+   "name": "playwright-pro",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "E2E testing, 9 sub-skills",
+   "why": "n/v; scripts likely \u2014 vet",
+   "factory": "qa"
+  },
+  {
+   "name": "property-based-testing",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Hypothesis/fast-check/proptest triage",
+   "why": "Trail of Bits; CC-BY-SA-4.0",
+   "factory": "qa"
+  },
+  {
+   "name": "mutation-testing + regression-hunt",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Surviving mutants; regression validation across PRs",
+   "why": "CC-BY-SA-4.0",
+   "factory": "qa"
+  },
+  {
+   "name": "research",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Investigate question, save cited findings to repo",
+   "why": "MIT",
+   "factory": "research"
+  },
+  {
+   "name": "deep-research",
+   "url": "https://github.com/njt/deep-research/blob/HEAD/SKILL.md",
+   "what": "Multi-model parallel research, adversarial cross-validation, citation verification",
+   "why": "Ambitious; small repo, scripts+API keys \u2014 vet; n/v",
+   "factory": "research"
+  },
+  {
+   "name": "investigating-sources",
+   "url": "https://github.com/anayy09/claude-research-skills/blob/HEAD/investigating-sources/SKILL.md",
+   "what": "Citation-honest reports/lit reviews/fact-checks, DOI verification",
+   "why": "MIT (in frontmatter); small",
+   "factory": "research"
+  },
+  {
+   "name": "competitor-profiling",
+   "url": "https://github.com/coreyhaines31/marketingskills",
+   "what": "Dated competitor dossiers, fact vs inference",
+   "why": "~62k-star repo; MIT; scraping/MCP optional",
+   "factory": "research"
+  },
+  {
+   "name": "competitors + reverse-engineer-marketing",
+   "url": "https://github.com/coreyhaines31/marketingskills",
+   "what": "Comparison pages; how a rival grew, dated log",
+   "why": "MIT",
+   "factory": "research"
+  },
+  {
+   "name": "customer-research",
+   "url": "https://github.com/coreyhaines31/marketingskills",
+   "what": "Customer/market research synthesis",
+   "why": "MIT",
+   "factory": "research"
+  },
+  {
+   "name": "seo-audit",
+   "url": "https://github.com/coreyhaines31/marketingskills",
+   "what": "Technical/on-page SEO audit",
+   "why": "280k installs; MIT",
+   "factory": "research"
+  },
+  {
+   "name": "pm-market-research (plugin)",
+   "url": "https://github.com/phuryn/pm-skills",
+   "what": "Market sizing, competitor analysis frameworks",
+   "why": "MIT",
+   "factory": "research"
+  },
+  {
+   "name": "defuddle",
+   "url": "https://github.com/kepano/obsidian-skills",
+   "what": "Clean markdown extraction from web pages",
+   "why": "By Obsidian creator Steph Ango; n/v",
+   "factory": "research"
+  },
+  {
+   "name": "pdf + xlsx",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Extract/analyse PDFs & spreadsheets for research",
+   "why": "Official production skills; Apache-2.0; scripts/deps",
+   "factory": "research"
+  },
+  {
+   "name": "find-skills",
+   "url": "https://github.com/vercel-labs/agent-skills",
+   "what": "Discover/install other skills",
+   "why": "4.73M installs (leaderboard #1); MIT",
+   "factory": "research"
+  },
+  {
+   "name": "frontend-design",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Anti-template design direction: palette/type/layout plan first",
+   "why": "#1 design skill, ~1.28M installs; Apache-2.0; no scripts",
+   "factory": "design"
+  },
+  {
+   "name": "web-design-guidelines",
+   "url": "https://github.com/vercel-labs/agent-skills",
+   "what": "Audit UI vs 100+ a11y/perf/UX rules",
+   "why": "~1.0M installs; MIT",
+   "factory": "design"
+  },
+  {
+   "name": "ui-ux-pro-max",
+   "url": "https://github.com/nextlevelbuilder/ui-ux-pro-max-skill",
+   "what": "Searchable styles/palettes/fonts/UX rules + design-system generator",
+   "why": "~525k installs; MIT; **Python search script (stdlib, local)**",
+   "factory": "design"
+  },
+  {
+   "name": "design-taste-frontend (Taste Skill)",
+   "url": "https://github.com/leonxlnx/taste-skill",
+   "what": "Design direction + browser check",
+   "why": "~920k installs; n/v; one audit flagged Fail/critical (site list) \u2014 read first",
+   "factory": "design"
+  },
+  {
+   "name": "emil-design-eng + review-animations",
+   "url": "https://github.com/emilkowalski/skills",
+   "what": "Animation/interaction polish (Emil Kowalski)",
+   "why": "~552k + 365k installs; n/v",
+   "factory": "design"
+  },
+  {
+   "name": "impeccable",
+   "url": "https://github.com/pbakaus/impeccable",
+   "what": "Critique/polish/bolder design commands",
+   "why": "~501k installs; n/v",
+   "factory": "design"
+  },
+  {
+   "name": "shadcn",
+   "url": "https://github.com/shadcn-ui/ui",
+   "what": "See Code \u2014 component system execution",
+   "why": "MIT",
+   "factory": "design"
+  },
+  {
+   "name": "figma-use / figma-design-to-code / figma-generate-design / figma-generate-library / figma-code-connect",
+   "url": "https://github.com/figma/mcp-server-guide",
+   "what": "Official Figma design\u2194code, design-system libraries",
+   "why": "Official; **no LICENSE file; needs Figma MCP + paid seat**",
+   "factory": "design"
+  },
+  {
+   "name": "brand-guidelines",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Apply brand colors/typography to artifacts",
+   "why": "Apache-2.0",
+   "factory": "design"
+  },
+  {
+   "name": "canvas-design + theme-factory",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Posters/static art; theme generation",
+   "why": "Apache-2.0",
+   "factory": "design"
+  },
+  {
+   "name": "algorithmic-art + slack-gif-creator",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Generative art; animated GIFs",
+   "why": "Apache-2.0",
+   "factory": "design"
+  },
+  {
+   "name": "vercel-react-view-transitions",
+   "url": "https://github.com/vercel-labs/agent-skills",
+   "what": "View Transition API animations",
+   "why": "~217k installs; MIT",
+   "factory": "design"
+  },
+  {
+   "name": "hallmark",
+   "url": "https://github.com/hassan-el-mghari/hallmark",
+   "what": "Hard rules against machine-made-looking pages (per leaderboard; repo slug from author name \u2014 verify before use)",
+   "why": "~167k installs; n/v",
+   "factory": "design"
+  },
+  {
+   "name": "owasp-security",
+   "url": "https://github.com/agamm/claude-code-owasp/blob/main/.claude/skills/owasp-security/SKILL.md",
+   "what": "OWASP Top 10:2025, ASVS 5.0, LLM + Agentic Top 10, 20+ languages",
+   "why": "MIT (frontmatter in copies); detailed references",
+   "factory": "security"
+  },
+  {
+   "name": "differential-review",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Security diff review with git history",
+   "why": "Trail of Bits; CC-BY-SA-4.0",
+   "factory": "security"
+  },
+  {
+   "name": "audit-context-building + audit-prep-assistant",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Understand codebase before bug-hunting; prep checklist",
+   "why": "CC-BY-SA-4.0",
+   "factory": "security"
+  },
+  {
+   "name": "agentic-actions-auditor",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Prompt-injection in CI AI-agent workflows",
+   "why": "Directly relevant to factory system; CC-BY-SA-4.0",
+   "factory": "security"
+  },
+  {
+   "name": "supply-chain-risk-auditor",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "npm/PyPI/Go advisories, abandoned upstreams, install scripts",
+   "why": "CC-BY-SA-4.0",
+   "factory": "security"
+  },
+  {
+   "name": "static-analysis (CodeQL/Semgrep/SARIF) + semgrep-rule-creator",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Static analysis toolkit + custom rules",
+   "why": "CC-BY-SA-4.0; **runs tools**",
+   "factory": "security"
+  },
+  {
+   "name": "sharp-edges + insecure-defaults + fp-check",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Footgun APIs; fail-open defaults; false-positive gates",
+   "why": "CC-BY-SA-4.0",
+   "factory": "security"
+  },
+  {
+   "name": "variant-analysis",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Find variants of a known vuln across codebases",
+   "why": "CC-BY-SA-4.0",
+   "factory": "security"
+  },
+  {
+   "name": "supabase (RLS) + supabase-postgres-best-practices",
+   "url": "https://github.com/supabase/agent-skills",
+   "what": "RLS policies, auth, key boundaries",
+   "why": "Official; n/v",
+   "factory": "security"
+  },
+  {
+   "name": "secure-workflow-guide + code-maturity-assessor",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "5-step secure dev workflow; 9-category maturity",
+   "why": "CC-BY-SA-4.0",
+   "factory": "security"
+  },
+  {
+   "name": "open-sourcing",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Secrets hygiene, licensing, CI readiness before public release",
+   "why": "CC-BY-SA-4.0",
+   "factory": "security"
+  },
+  {
+   "name": "ethical-hacking-methodology + burp-suite-testing + api-security-best-practices",
+   "url": "https://github.com/sickn33/agentic-awesome-skills",
+   "what": "Pentest methodology, Burp, API security bundle",
+   "why": "Huge library \u2014 individual quality varies; **offensive tooling, authorised use only**",
+   "factory": "security"
+  },
+  {
+   "name": "deploy-to-vercel / vercel-deploy-claimable",
+   "url": "https://github.com/vercel-labs/agent-skills",
+   "what": "Deploy apps to Vercel",
+   "why": "Official; MIT",
+   "factory": "deploy"
+  },
+  {
+   "name": "vercel-optimize",
+   "url": "https://github.com/vercel-labs/agent-skills",
+   "what": "Vercel cost/perf optimisation",
+   "why": "MIT",
+   "factory": "deploy"
+  },
+  {
+   "name": "wrangler + cf-cli",
+   "url": "https://github.com/cloudflare/skills",
+   "what": "Deploy/manage Workers, KV, R2, D1, Queues",
+   "why": "Official Cloudflare, 22 skills; Apache-2.0",
+   "factory": "deploy"
+  },
+  {
+   "name": "workers-best-practices + cloudflare-app-bootstrap",
+   "url": "https://github.com/cloudflare/skills",
+   "what": "Production Workers; bindings/secrets bootstrap",
+   "why": "Apache-2.0",
+   "factory": "deploy"
+  },
+  {
+   "name": "gem-devops-guidelines",
+   "url": "https://github.com/github/awesome-copilot",
+   "what": "Infra/CI-CD/Docker/K8s/health/rollback/feature flags",
+   "why": "Official GitHub; MIT",
+   "factory": "deploy"
+  },
+  {
+   "name": "senior-devops",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "CI/CD, infrastructure, containers",
+   "why": "n/v",
+   "factory": "deploy"
+  },
+  {
+   "name": "docker-development",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "Dockerfile optimisation, compose, hardening",
+   "why": "n/v",
+   "factory": "deploy"
+  },
+  {
+   "name": "github-actions + container-hardening (+160-skill catalog)",
+   "url": "https://github.com/BagelHole/DevOps-Security-Agent-Skills?ref=hub-ai.eu",
+   "what": "CI/CD, K8s, Terraform, cloud, SOC2 playbooks",
+   "why": "MIT; volume collection \u2014 vet per skill, scripts included",
+   "factory": "deploy"
+  },
+  {
+   "name": "aws-skills",
+   "url": "https://github.com/ComposioHQ/awesome-claude-skills",
+   "what": "AWS CDK, cost optimisation, serverless patterns",
+   "why": "License conflict \u2014 verify",
+   "factory": "deploy"
+  },
+  {
+   "name": "changelog-generator",
+   "url": "https://github.com/ComposioHQ/awesome-claude-skills",
+   "what": "Release notes from commits",
+   "why": "Verify license",
+   "factory": "deploy"
+  },
+  {
+   "name": "devcontainer-setup",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Pre-configured devcontainers with agent tooling",
+   "why": "CC-BY-SA-4.0",
+   "factory": "deploy"
+  },
+  {
+   "name": "hyperframes (router)",
+   "url": "https://github.com/heygen-com/hyperframes",
+   "what": "HTML\u2192deterministic MP4, agent-first",
+   "why": "HeyGen official, 1.84M installs, ~68\u201397k stars; Apache-2.0; framework+skills",
+   "factory": "video"
+  },
+  {
+   "name": "embedded-captions",
+   "url": "https://github.com/heygen-com/hyperframes",
+   "what": "Captions for talking-head footage",
+   "why": "Apache-2.0",
+   "factory": "video"
+  },
+  {
+   "name": "talking-head-recut",
+   "url": "https://github.com/heygen-com/hyperframes",
+   "what": "Graphic overlays on interviews/podcasts",
+   "why": "Apache-2.0",
+   "factory": "video"
+  },
+  {
+   "name": "product-launch-video + faceless-explainer",
+   "url": "https://github.com/heygen-com/hyperframes",
+   "what": "Promo from URL; explainer from text",
+   "why": "Apache-2.0",
+   "factory": "video"
+  },
+  {
+   "name": "motion-graphics + music-to-video",
+   "url": "https://github.com/heygen-com/hyperframes",
+   "what": "Short motion pieces; beat-synced video",
+   "why": "Apache-2.0",
+   "factory": "video"
+  },
+  {
+   "name": "remotion-best-practices / remotion-create",
+   "url": "https://github.com/remotion-dev/skills",
+   "what": "Official Remotion project/composition skills",
+   "why": "Official; n/v",
+   "factory": "video"
+  },
+  {
+   "name": "remotion-captions",
+   "url": "https://github.com/remotion-dev/skills",
+   "what": "Captions/subtitles in Remotion",
+   "why": "Official",
+   "factory": "video"
+  },
+  {
+   "name": "remotion-markup + remotion-render",
+   "url": "https://github.com/remotion-dev/skills",
+   "what": "React markup for video; render/stills/OTIO export",
+   "why": "Official",
+   "factory": "video"
+  },
+  {
+   "name": "video-editing-skill",
+   "url": "https://github.com/6missedcalls/video-editing-skill",
+   "what": "ffmpeg+Whisper: trim, jump-cut, Hormozi/standard/minimal captions, overlays",
+   "why": "MIT; pure Bash; small repo \u2014 **read scripts**",
+   "factory": "video"
+  },
+  {
+   "name": "video-editing",
+   "url": "https://github.com/vladimirkhrapal/claude-video-editing/blob/HEAD/video-editing/SKILL.md",
+   "what": "ffmpeg+Whisper: 9:16 reels, karaoke captions, silence removal, B-roll, thumbnails in reference",
+   "why": "Script-heavy; n/v",
+   "factory": "video"
+  },
+  {
+   "name": "videoediting",
+   "url": "https://github.com/blazerior/videoediting-claude-skill/blob/main/skill/videoediting/SKILL.md",
+   "what": "Transcript/EDL-driven re-cut, grading, word-level subtitles, verticals",
+   "why": "v1.3.0; n/v",
+   "factory": "video"
+  },
+  {
+   "name": "remotion-marketing-video",
+   "url": "https://github.com/xsourabhsharma/remotion-marketing-video-skill",
+   "what": "Motion graphics, interview cuts, synced captions, examples",
+   "why": "MIT; newer/small",
+   "factory": "video"
+  },
+  {
+   "name": "teach",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "Stateful multi-session tutoring workspace",
+   "why": "MIT; from top repo",
+   "factory": "study"
+  },
+  {
+   "name": "obsidian-markdown",
+   "url": "https://github.com/kepano/obsidian-skills",
+   "what": "Wikilinks, embeds, callouts, properties",
+   "why": "By Obsidian creator; n/v",
+   "factory": "study"
+  },
+  {
+   "name": "obsidian-bases + json-canvas",
+   "url": "https://github.com/kepano/obsidian-skills",
+   "what": "Database views of notes; mind-map canvases",
+   "why": "n/v",
+   "factory": "study"
+  },
+  {
+   "name": "obsidian-cli",
+   "url": "https://github.com/kepano/obsidian-skills",
+   "what": "Vault search/manage via CLI",
+   "why": "n/v; **runs CLI**",
+   "factory": "study"
+  },
+  {
+   "name": "lumi-skill",
+   "url": "https://github.com/itsnyxdev/lumi-skill",
+   "what": "Socratic tutoring, SM-2 reviews, Anki export, exam checks, 18 commands",
+   "why": "MIT but only 8 stars \u2014 promising, vet scripts",
+   "factory": "study"
+  },
+  {
+   "name": "flashcards",
+   "url": "https://github.com/leonardoaraujosantos/my_ai_skills/blob/HEAD/flashcards/SKILL.md",
+   "what": "Notes\u2192atomic cards\u2192Anki .apkg/.tsv or Obsidian SR",
+   "why": "Good authoring rules; small; n/v",
+   "factory": "study"
+  },
+  {
+   "name": "flashcard-maker",
+   "url": "https://github.com/xcrrr/claude-skills/blob/HEAD/skills/education/flashcard-maker/SKILL.md",
+   "what": "Q&A/cloze decks for Anki/Quizlet",
+   "why": "MIT in frontmatter; small",
+   "factory": "study"
+  },
+  {
+   "name": "create-flashcards",
+   "url": "https://github.com/guilhermecgs/es-anki/blob/HEAD/.cursor/skills/create-flashcards/SKILL.md",
+   "what": "SuperMemo 20 Rules cards from PDFs/photos/transcripts",
+   "why": "Language-learning flavoured; n/v",
+   "factory": "study"
+  },
+  {
+   "name": "academy-guide",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Learning/guide skill in official repo (per 19-skill listing)",
+   "why": "Apache-2.0",
+   "factory": "study"
+  },
+  {
+   "name": "docx/pdf/pptx (study-material ingestion)",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Turn textbooks/slides into study material",
+   "why": "Official; Apache-2.0; scripts/deps",
+   "factory": "study"
+  }
+ ],
+ "mines": [
+  {
+   "name": "Anthropic official skills",
+   "url": "https://github.com/anthropics/skills",
+   "what": "Reference repo, 19 skills incl. docx/pdf/pptx/xlsx, frontend-design, skill-creator, mcp-builder, webapp-testing; 211,471 stars when fetched 2026-12-24",
+   "why": "Apache-2.0 (many + doc skills; check per-folder)"
+  },
+  {
+   "name": "Agent Skills spec",
+   "url": "https://github.com/agentskills/agentskills",
+   "what": "Open spec + skills-ref validator",
+   "why": "n/v"
+  },
+  {
+   "name": "obra/superpowers",
+   "url": "https://github.com/obra/superpowers",
+   "what": "Jesse Vincent's methodology: brainstorm\u2192plan\u2192TDD\u2192review; ~343k stars, 15 skills",
+   "why": "MIT"
+  },
+  {
+   "name": "mattpocock/skills",
+   "url": "https://github.com/mattpocock/skills",
+   "what": "\"Skills for Real Engineers\", ~356k stars, ~39 skills, very active Dec 2026",
+   "why": "MIT"
+  },
+  {
+   "name": "VoltAgent Awesome Agent Skills",
+   "url": "https://github.com/VoltAgent/awesome-agent-skills",
+   "what": "Hand-picked list, ~1,497 entries by publisher (Anthropic, Google, Vercel, Stripe, Cloudflare, Trail of Bits\u2026); ~38k stars; now redirects to VoltAgent/claude-code-skills",
+   "why": "MIT (list)"
+  },
+  {
+   "name": "sickn33 Agentic Awesome Skills",
+   "url": "https://github.com/sickn33/agentic-awesome-skills",
+   "what": "Largest library, ~3,858 skills, role bundles/plugins (formerly antigravity-awesome-skills)",
+   "why": "n/v \u2014 check per skill"
+  },
+  {
+   "name": "alirezarezvani/claude-skills",
+   "url": "https://github.com/alirezarezvani/claude-skills",
+   "what": "~435 skills, 17 domains, role bundles, trigger-testing published",
+   "why": "n/v"
+  },
+  {
+   "name": "ComposioHQ/awesome-claude-skills",
+   "url": "https://github.com/ComposioHQ/awesome-claude-skills",
+   "what": "~82k stars, 864 listed skills, many SaaS-automation; last push Sep 2026 per one source",
+   "why": "**Conflicting**: Apache-2.0 vs none \u2014 verify"
+  },
+  {
+   "name": "phuryn/pm-skills",
+   "url": "https://github.com/phuryn/pm-skills",
+   "what": "72 PM skills + 42 workflows, ~28k stars",
+   "why": "MIT"
+  },
+  {
+   "name": "coreyhaines31/marketingskills",
+   "url": "https://github.com/coreyhaines31/marketingskills",
+   "what": "53 marketing/SEO/competitor skills, ~62k stars",
+   "why": "MIT"
+  },
+  {
+   "name": "trailofbits/skills",
+   "url": "https://github.com/trailofbits/skills",
+   "what": "Security marketplace; 9,126 stars fetched 2026-12-24",
+   "why": "CC-BY-SA-4.0"
+  },
+  {
+   "name": "github/awesome-copilot",
+   "url": "https://github.com/github/awesome-copilot",
+   "what": "GitHub's official Copilot skills/instructions (~42k stars)",
+   "why": "MIT"
+  },
+  {
+   "name": "hesreallyhim/awesome-claude-code",
+   "url": "https://github.com/hesreallyhim/awesome-claude-code",
+   "what": "Broad Claude Code list: skills, hooks, commands, plugins",
+   "why": "n/v"
+  },
+  {
+   "name": "travisvn/awesome-claude-skills",
+   "url": "https://github.com/travisvn/awesome-claude-skills",
+   "what": "Claude-specific curated list",
+   "why": "n/v"
+  },
+  {
+   "name": "BehiSecc/awesome-claude-skills",
+   "url": "https://github.com/BehiSecc/awesome-claude-skills",
+   "what": "200+ skills, 13 categories",
+   "why": "n/v"
+  },
+  {
+   "name": "daymade/claude-code-skills",
+   "url": "https://github.com/daymade/claude-code-skills",
+   "what": "48 production skills, hardened skill-creator fork",
+   "why": "n/v"
+  },
+  {
+   "name": "skills.sh (Vercel directory)",
+   "url": "https://www.skills.sh",
+   "what": "Registry/install counts behind `npx skills add`; best discovery + audit badges",
+   "why": "n/a"
+  }
+ ]
+}
