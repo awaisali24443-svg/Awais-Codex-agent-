@@ -6,12 +6,13 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 43 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 47 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
             # voice command parser (EN + Roman Urdu)/settings/voice notes,
-            # real-user audit regressions (test/audit.test.js)
+            # real-user audit regressions (test/audit.test.js),
+            # evidence reliability (test/evidence.test.js)
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop
@@ -53,6 +54,18 @@ entry per request and the mission shows its request counter. The single
 repair round is the only exception, recorded as a 2nd entry with its reason;
 a crash before the model call reuses the unspent reservation (no double
 spend). Verified by tests across all 10 factories + demo output.
+
+Evidence reliability (fix round 4, live 2026-12-25: 9/10 factories done
+req=1 skills=3; Study blocked on a non-JSON reply): the Gemini call now
+requests structured JSON (`generationConfig.responseMimeType:
+"application/json"` — deliberately no `responseSchema`, whose support
+varies across catalogue models and whose rejection would burn the one
+request). `parseEvidence` extracts the first balanced evidence object from
+prose/fences and repairs only mechanical damage (trailing commas, raw
+control chars in strings) — missing/truncated fields are never invented,
+validation still rejects them. On invalid evidence the blocked reason
+carries the first ~300 chars of the raw reply, sanitized (API key and
+key-shaped strings redacted), so the mission card shows what came back.
 
 ## Deploy notes
 Any free Node host works (`npm start`, health `/healthz`). Render free tier

@@ -80,33 +80,103 @@ export function validateEvidence(ev, expectedSkills = null) {
   }
   return { ok: errors.length === 0, errors };
 }
-export function parseEvidence(text) {
-  const s = String(text || "").replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
-  try { return JSON.parse(s); } catch {}
-  const start = s.indexOf("{");
-  if (start < 0) return null;
-  // Balanced-brace scan so trailing prose containing } cannot break parsing.
-  let depth = 0, inStr = false, esc = false;
-  for (let i = start; i < s.length; i++) {
+// Repair only mechanical JSON damage a model commonly produces: trailing
+// commas before } / ] and raw control characters inside strings. This never
+// invents missing fields or closes a truncated object — validateEvidence
+// still decides whether the parsed object is acceptable evidence.
+function repairJsonCandidate(s) {
+  let out = "", inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (esc) { esc = false; continue; }
-    if (c === "\\" && inStr) { esc = true; continue; }
-    if (c === '"') inStr = !inStr;
-    else if (!inStr && c === "{") depth++;
-    else if (!inStr && c === "}" && --depth === 0) {
-      try { return JSON.parse(s.slice(start, i + 1)); } catch { return null; }
+    if (inStr) {
+      if (esc) { out += c; esc = false; continue; }
+      if (c === "\\") { out += c; esc = true; continue; }
+      if (c === '"') { out += c; inStr = false; continue; }
+      if (c === "\n") { out += "\\n"; continue; }
+      if (c === "\r") { out += "\\r"; continue; }
+      if (c === "\t") { out += "\\t"; continue; }
+      if (c.charCodeAt(0) < 0x20) { out += `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`; continue; }
+      out += c; continue;
     }
+    if (c === '"') { inStr = true; out += c; continue; }
+    if (c === ",") {
+      let j = i + 1;
+      while (j < s.length && /\s/.test(s[j])) j++;
+      if (s[j] === "}" || s[j] === "]") continue; // trailing comma: drop it
+    }
+    out += c;
+  }
+  return out;
+}
+function tryParseObject(s) {
+  for (const candidate of [s, repairJsonCandidate(s)]) {
+    try {
+      const v = JSON.parse(candidate);
+      if (v && typeof v === "object" && !Array.isArray(v)) return v;
+    } catch {}
   }
   return null;
+}
+export function parseEvidence(text) {
+  const s = String(text || "").replace(/^\uFEFF/, "").trim();
+  if (!s) return null;
+  const whole = tryParseObject(s.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim());
+  if (whole) return whole;
+  // Extract balanced JSON objects from surrounding prose / code fences.
+  // Try every "{" start in order: an example object in the prose must not
+  // hide the real evidence object after it, and trailing prose containing
+  // } must not break the scan. Prefer the first evidence-shaped object
+  // (has a status); otherwise return the first object found and let
+  // validateEvidence reject it honestly.
+  const parsed = [];
+  for (let start = s.indexOf("{"); start >= 0; start = s.indexOf("{", start + 1)) {
+    let depth = 0, inStr = false, esc = false, end = -1;
+    for (let i = start; i < s.length; i++) {
+      const c = s[i];
+      if (esc) { esc = false; continue; }
+      if (c === "\\" && inStr) { esc = true; continue; }
+      if (c === '"') inStr = !inStr;
+      else if (!inStr && c === "{") depth++;
+      else if (!inStr && c === "}" && --depth === 0) { end = i; break; }
+    }
+    if (end < 0) continue; // truncated from here: never invent the rest
+    const obj = tryParseObject(s.slice(start, end + 1));
+    if (obj) {
+      if (["done", "partial", "blocked"].includes(obj.status)) return obj;
+      parsed.push(obj);
+    }
+  }
+  return parsed[0] || null;
+}
+// First ~300 chars of a raw model reply for the blocked reason, so a bad
+// reply is diagnosable from the mission card. Sanitized: the API key (exact
+// value and key-shaped strings) and control characters never reach the UI.
+export function rawReplySnippet(text, apiKey = "") {
+  let s = String(text || "");
+  if (apiKey) s = s.split(apiKey).join("[redacted]");
+  s = s
+    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[redacted]")
+    .replace(/(api[_-]?key|x-goog-api-key|authorization)\s*[:=]\s*\S+/gi, "$1=[redacted]")
+    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+    .replace(/[\u0000-\u001F\u007F]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!s) return "(empty reply)";
+  return s.length > 300 ? `${s.slice(0, 300)}…` : s;
 }
 
 // ---- model call ------------------------------------------------------------
 export async function callGemini({ apiKey, model, pack, fetchImpl = fetch }) {
-  const prompt = `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}`;
+  const prompt = `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
   const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4 } }),
+    // Structured JSON output (fix round 4: Study blocked live 2026-12-25 on
+    // a non-JSON reply). responseMimeType only, no responseSchema: schema
+    // support varies across the catalogue (Gemma / new Helium-Hydrogen), and
+    // a schema rejection would burn the mission's one request. The prompt
+    // contract + parseEvidence + validateEvidence carry the shape instead.
+    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4, responseMimeType: "application/json" } }),
     // Fail honestly inside the 60s serverless window instead of hanging
     // until the function is killed with the mission stuck in "running".
     signal: AbortSignal.timeout(55000),
@@ -156,7 +226,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   store.update("missions", mission.id, { injectedSkills: pack.skills.map((x) => x.name) });
   engine.checkpoint(mission.id, "context-packed", { lane: selected.lane, mock, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber, modelId: selected.modelId, model: selected.apiModel, modelSource: selected.source });
   if (simulateCrashAfterCheckpoint) throw new Error("simulated crash after checkpoint");
-  let evidence;
+  let evidence, rawText = null;
   if (mock) {
     engine.recordRequest(mission.id, { mock: true, model: selected.apiModel, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
     evidence = mockEvidence(mission, pack.skills); evidence.model = selected.apiModel; evidence.modelId = selected.modelId;
@@ -181,13 +251,14 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       engine.blockMission(mission.id, `model request failed: ${detail}${tierHint}`);
       return { ok: false, reason: "model_error", detail };
     } finally { clearInterval(beat); }
+    rawText = text;
     evidence = parseEvidence(text);
-    if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, "model reply was not valid evidence JSON"); return { ok: false, reason: "invalid_evidence" }; }
+    if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, `model reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
     evidence.model = model; evidence.modelId = selected.modelId;
   }
   engine.spendQuota(mission);
   const v = validateEvidence(evidence, pack.skills);
-  if (!v.ok) { engine.blockMission(mission.id, `evidence validation failed: ${v.errors.join("; ")}`); return { ok: false, reason: "invalid_evidence", errors: v.errors }; }
+  if (!v.ok) { engine.blockMission(mission.id, `evidence validation failed: ${v.errors.join("; ")}${rawText !== null ? ` — raw reply start: ${rawReplySnippet(rawText, key)}` : ""}`); return { ok: false, reason: "invalid_evidence", errors: v.errors }; }
   if (evidence.status === "blocked") { // model honestly could not do it: blocked, not verify-and-close
     engine.blockMission(mission.id, `worker reported blocked: ${evidence.summary}`);
     return { ok: false, reason: "model_blocked", evidence };
