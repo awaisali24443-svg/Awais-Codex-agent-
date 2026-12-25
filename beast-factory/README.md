@@ -142,7 +142,12 @@ ledger, and quota charges the selected model's lane (same API model under
 two catalogue ids shares one per-model RPD). `GEMINI_MODEL_*` env overrides
 still win lane-wide when set.
 UI fix round 2 also: hash routing `#/factory/<slug>` (back/forward/
-deep-link/refresh keep factory, `document.title` per factory), branded
+deep-link/refresh keep factory, `document.title` per factory; final round:
+bare `/`/empty or invalid hash renders Main Office and canonicalizes via
+`replaceState` to `#/factory/main-office` without breaking deep links,
+unknown slugs fall back to Main Office, and switching factories clears
+the skills search so it cannot leak a misleading "0 skills" into the
+next factory), branded
 loading skeleton, expandable mission-card text and live-log entries (no
 silent truncation, show-all toggle), clearer skill-state buttons (filled
 active state, 52px tap targets, `aria-pressed`), readable quota bars

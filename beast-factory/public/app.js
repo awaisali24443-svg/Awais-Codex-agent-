@@ -1,20 +1,40 @@
 const $ = (s) => document.querySelector(s);
 let state = null, current = "main-office";
 // Hash routing: #/factory/<slug> — back/forward/deep-link/refresh keep the
-// factory. Unknown slug falls back to Main Office.
-function factoryFromHash() {
-  const m = location.hash.match(/^#\/factory\/([a-z-]+)$/);
-  return m ? m[1] : null;
+// factory. Bare "/" (empty hash), "#/" and any invalid hash mean Main
+// Office, and the URL is canonicalized to #/factory/main-office with
+// replaceState (no extra history entry, deep links untouched). A
+// syntactically valid but unknown slug is validated against state in
+// load() and falls back to Main Office there.
+function parseFactoryHash(hash) {
+  const m = typeof hash === "string" && hash.match(/^#\/factory\/([a-z-]+)$/);
+  return m ? m[1] : "main-office";
+}
+function factoryFromHash() { return parseFactoryHash(location.hash); }
+function canonicalizeHash(slug) {
+  const want = `#/factory/${slug}`;
+  if (location.hash !== want) history.replaceState(null, "", want);
+}
+// Skills search is per-view text: carrying it across factories made the
+// next factory misleadingly show 0 skills, so every switch clears it.
+function clearSkillSearch() { const el = $("#skillSearch"); if (el) el.value = ""; }
+function setCurrentFactory(slug) {
+  if (slug !== current) clearSkillSearch();
+  current = slug;
 }
 function goFactory(slug) {
-  if (factoryFromHash() === slug) { current = slug; if (state) render(); }
+  if (factoryFromHash() === slug) { setCurrentFactory(slug); canonicalizeHash(slug); if (state) render(); }
   else location.hash = `#/factory/${slug}`; // hashchange renders
 }
 window.addEventListener("hashchange", () => {
-  const slug = factoryFromHash();
-  if (slug && slug !== current) { current = slug; closeDrawer(); if (state) render(); }
+  const slug = factoryFromHash(); // empty/invalid hash -> Main Office
+  setCurrentFactory(slug);
+  canonicalizeHash(slug);
+  closeDrawer();
+  if (state) render(); // re-render even if slug unchanged: title/content must match the URL
 });
-current = factoryFromHash() || "main-office";
+current = factoryFromHash();
+canonicalizeHash(current); // initial load: bare "/" -> #/factory/main-office
 const key = () => localStorage.getItem("beastAccessKey") || "";
 async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { "content-type": "application/json", "x-access-key": key(), ...(opts.headers || {}) } });
@@ -35,8 +55,9 @@ async function act(fn, okMsg) {
 async function load() {
   state = await api("/api/state");
   const fromHash = factoryFromHash();
-  if (fromHash && state.factories.some((x) => x.slug === fromHash)) current = fromHash;
-  else if (!state.factories.some((x) => x.slug === current)) current = "main-office";
+  if (state.factories.some((x) => x.slug === fromHash)) setCurrentFactory(fromHash);
+  else setCurrentFactory("main-office"); // unknown slug -> Main Office
+  canonicalizeHash(current);
   $("#skeleton")?.classList.add("hidden");
   $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
   render();
@@ -57,9 +78,13 @@ function wireExpanders(root = document) {
     b.textContent = open ? "Show less" : "Show full text"; b.setAttribute("aria-expanded", String(open));
   });
 }
+let lastRenderedFactory = null;
 function render() {
   const f = state.factories.find((x) => x.slug === current) || state.factories[0];
+  if (lastRenderedFactory && lastRenderedFactory !== f.slug) clearSkillSearch();
+  lastRenderedFactory = f.slug;
   current = f.slug;
+  canonicalizeHash(current); // URL + title + content always agree (unknown slug -> Main Office)
   document.title = `${f.name} · Beast Factory`;
   $("#crumb").textContent = f.name;
   $("#factoryList").innerHTML = state.factories.map((x) => {
@@ -277,11 +302,11 @@ async function runVoiceCommand(text) {
   if (!command.recognized) { speak(command.message); return; }
   if (command.action === "switch-factory") { goFactory(command.factory); speak(command.message); }
   else if (command.action === "create-task") {
-    if (command.factory) { current = command.factory; history.replaceState(null, "", `#/factory/${current}`); }
+    if (command.factory) { setCurrentFactory(command.factory); canonicalizeHash(current); }
     await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: command.title.slice(0, 80), objective: command.title }) });
     await load(); speak(`Task created in ${current.replace(/-/g, " ")}: ${command.title}`);
   } else if (command.action === "run-task") {
-    if (command.factory) { current = command.factory; history.replaceState(null, "", `#/factory/${current}`); }
+    if (command.factory) { setCurrentFactory(command.factory); canonicalizeHash(current); }
     const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: current }) });
     await load(); speak(r.evidence?.summary || `Run finished: ${r.reason || "done"}`);
   } else if (command.action === "read-status") { if (command.factory) goFactory(command.factory); readStatus(); }
