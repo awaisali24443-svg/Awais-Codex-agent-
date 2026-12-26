@@ -155,3 +155,36 @@ Hosting/Boilerplate.
 ## Rewrite rule
 Module aik aik karke nikle: pehle interface + tests, phir code move,
 phir purani jagah se delete — behavior change alag commit mein. Modules nikal chuke hain; naya code module ke andar jaye, src shim sirf compatibility hai.
+
+## Factory Modules (har worker ka apna module — adopted 2026-12-26)
+Helium project-head phase 2 (AI Studio 131/131 reported), owner-review merge
+repo mein: `modules/factories/<slug>/{data,backend,api,ui,test}.js` har
+worker ke liye — main-office, architect, code, qa, research, design,
+security, deploy, video, study. Helpers: `_runtime.js` (shared machinery,
+execution injected), `_ui.js` (allowlist), `registry.js` (composition),
+`routers.js` (route mounting).
+- data.js: identity, contract, rules, lane, defaultModelId, starterSkills,
+  voiceAliases, upstreamDependencies, freshContext, soleWriter/approvalGate,
+  stateShape. Pure data, koi import nahi.
+- backend.js: skill selection, model resolve, context pack, prompt, run
+  (injected execution). Main Office: validateBrief/dispatch (injected,
+  sibling import nahi)/collectReports.
+- api.js: `GET /api/factories/<slug>`, `/skills`, `POST .../missions`,
+  `POST .../run`; main-office `GET .../reports`. Auth server composition
+  root par hai — factory routes bhi access key ke peeche hain.
+- ui.js: renderHeader/renderPanel role callouts, served
+  `/modules/factories/<slug>/ui.js` + `data.js`; live controller abhi bhi
+  public/app.js (ESM cutover deferred, owner review).
+- test.js: contract/lane/skills/context + assertNoCrossFactoryImports
+  (factories aik dusre ko import nahi karti — sab Main Office se guzarta hai).
+- Defaults: main-office/research/design/deploy workhorse flash-lite-3-5;
+  architect/security brain helium (security fresh-context); code builder
+  antigravity sole-writer upstream [architect]; qa workhorse fresh
+  [architect,code]; video/study bulk flash-lite-3-5; deploy approval gate.
+- Wiring: config FACTORIES registry se, skills STARTER factory data se,
+  voice ALIASES factory data se, evidence UPSTREAM + fresh-context factory
+  data se, models factory defaultModelId (= lane default), server routers
+  mount + ui/data allowlist, package.json test glob factory tests shamil.
+- Limits imaandari se: skills.json shared catalogue hai, engine shared
+  injected hai, registry/routers composition hain — factory module apni
+  identity/contract/skills/aliases/routes ka malik hai, machinery shared.

@@ -2,7 +2,7 @@
 // voice settings validation. NO model call for commands — pure code, zero
 // quota. Browser does recognition (Web Speech) and speech (speechSynthesis);
 // where the browser lacks them the UI says so honestly.
-import { FACTORIES } from "../../src/config.js";
+import { FACTORIES, VOICE_ALIASES } from "../factories/registry.js";
 
 export const VOICE_LANGS = ["ur-PK", "en-US"];
 export const defaultVoiceSettings = () => ({ lang: "ur-PK", voiceURI: "", rate: 1, pitch: 1, autoRead: false });
@@ -22,18 +22,7 @@ export function resolveVoiceSettings(store, factory) {
   return sanitizeVoiceSettings(s.factoryVoice?.[factory] || {}, sanitizeVoiceSettings(s.voice || {}));
 }
 
-const ALIASES = {
-  "main-office": ["main office", "mainoffice", "commander", "wais", "head office"],
-  architect: ["architect", "architecture", "designer plan", "naksha"],
-  code: ["code", "coding", "coder", "developer", "programming"],
-  qa: ["qa", "quality", "testing", "tester", "test"],
-  research: ["research", "researcher", "khoj", "talash"],
-  design: ["design", "ui", "poster", "thumbnail"],
-  security: ["security", "secure", "hifazat"],
-  deploy: ["deploy", "deployment", "hosting", "live"],
-  video: ["video", "shorts", "youtube", "tiktok"],
-  study: ["study", "parhai", "parhaai", "tutor", "exam"],
-};
+const ALIASES = VOICE_ALIASES; // per-factory voiceAliases in modules/factories/<slug>/data.js
 export function matchFactory(text) {
   // Whole-token matching with a trailing boundary: "testament"/"test-env"
   // must not match QA's "test" alias (Helium defect 2026-12-26).

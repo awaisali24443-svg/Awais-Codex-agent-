@@ -10,20 +10,10 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 export const SKILLS_DATA = JSON.parse(readFileSync(join(root, "data/skills.json"), "utf8"));
 
-// Starter pack = top 3 per factory from the 2026-12-24 GitHub skills research.
-// Names match data/skills.json catalogue entries exactly.
-export const STARTER_SKILLS = {
-  "main-office": ["brainstorming", "writing-plans", "create-prd + sprint-plan + outcome-roadmap"],
-  "architect": ["grill-with-docs", "supabase-postgres-best-practices", "mcp-builder"],
-  "code": ["vercel-react-best-practices", "shadcn", "stripe-best-practices"],
-  "qa": ["playwright-cli", "webapp-testing", "code-review"],
-  "research": ["research", "competitor-profiling", "defuddle"],
-  "design": ["frontend-design", "web-design-guidelines", "ui-ux-pro-max"],
-  "security": ["owasp-security", "differential-review", "agentic-actions-auditor"],
-  "deploy": ["deploy-to-vercel / vercel-deploy-claimable", "vercel-optimize", "wrangler + cf-cli"],
-  "video": ["hyperframes (router)", "remotion-captions", "video-editing-skill"],
-  "study": ["teach", "obsidian-markdown", "flashcards"],
-};
+// Starter pack lives in each factory module's data.js (starterSkills);
+// registry composes it. Names match data/skills.json catalogue exactly.
+import { STARTER_SKILLS } from "../factories/registry.js";
+export { STARTER_SKILLS };
 
 export const skillsForFactory = (factory) => SKILLS_DATA.skills.filter((s) => s.factory === factory);
 export const isStarter = (skill) => (STARTER_SKILLS[skill.factory] || []).includes(skill.name);

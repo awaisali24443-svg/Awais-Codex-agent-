@@ -165,9 +165,12 @@ export function resolveModel(store, { factory, mission = null } = {}, env = proc
   }
   const settings = store?.data?.settings || {};
   const pick = (id, source) => { const e = id && modelById(id); return e && e.callable ? describe(e, source, env) : null; };
+  // Factory module defaultModelId (data.js) sits where lane default sat:
+  // mission > factory setting > global > factory default (= lane default).
   return pick(mission?.modelId, "mission")
     || pick(settings.factoryModels?.[factory], "factory")
     || pick(settings.globalModelId, "global")
+    || pick(f.defaultModelId, "lane") // factory default == lane default, label kept
     || laneDefaultModel(f.lane, env);
 }
 

@@ -1,5 +1,6 @@
 // M5 Evidence & Artifact Chaining
-import { factoryBySlug } from "../../src/config.js";
+import { factoryBySlug, UPSTREAM_DEPENDENCIES, FRESH_CONTEXT_FACTORIES } from "../factories/registry.js";
+export { UPSTREAM_DEPENDENCIES };
 import { resolveModel } from "../models/backend.js";
 import { selectSkills, skillsGuidanceBlock } from "../skills/backend.js";
 // ---- context pack + evidence contract ------------------------------------
@@ -7,11 +8,7 @@ import { selectSkills, skillsGuidanceBlock } from "../skills/backend.js";
 // mission receives the REAL verified output of its upstream missions, not
 // a feature-name list. QA/Security stay fresh-context: upstream artifacts
 // arrive as checkTarget (the thing to check), never as writer reasoning.
-export const UPSTREAM_DEPENDENCIES = {
-  architect: [], code: ["architect"],
-  qa: ["architect", "code"], security: ["architect", "code"], video: ["architect", "code"],
-  deploy: ["architect", "code", "qa", "security", "video"],
-};
+// Upstream deps live in each factory module data.js (upstreamDependencies).
 export function buildUpstreamArtifacts(store, mission) {
   if (!mission.projectId) return [];
   const deps = UPSTREAM_DEPENDENCIES[mission.factory];
@@ -34,7 +31,7 @@ export function buildContextPack(store, mission, env = process.env) {
   const client = mission.clientId ? store.get("clients", mission.clientId) : null;
   // Fresh-context factories (QA/Security) do NOT receive the writer's
   // reasoning — only the objective and the artifact summary to check.
-  const fresh = ["qa", "security"].includes(mission.factory);
+  const fresh = FRESH_CONTEXT_FACTORIES.includes(mission.factory); // factory data.js freshContext
   const skills = selectSkills(store, mission.factory); // deterministic, no model call
   const upstreamArtifacts = buildUpstreamArtifacts(store, mission);
   const upstreamContext = formatUpstreamContext(upstreamArtifacts);

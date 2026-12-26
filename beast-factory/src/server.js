@@ -20,7 +20,10 @@ import { createClientProject, runProjectPipeline, approveGate, createChangeReque
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent } from "../modules/whatsapp/backend.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-import { SKILLS_DATA, isStarter } from "../modules/skills/backend.js";
+import { SKILLS_DATA, isStarter, skillsForFactory } from "../modules/skills/backend.js";
+import { handleFactoryRoute } from "../modules/factories/routers.js";
+import { isFactoryUiSlug } from "../modules/factories/_ui.js";
+import { collectReports } from "../modules/factories/main-office/backend.js";
 const skillsData = SKILLS_DATA;
 // Storage: DATABASE_URL set -> Postgres via Neon HTTP (persistent across
 // Vercel cold starts). Unset -> JSON file: /tmp on serverless (EPHEMERAL,
@@ -111,6 +114,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
       const modUi = path.match(/^\/modules\/([a-z-]+)\/ui\.js$/);
       if (modUi && existsSync(join(root, "modules", modUi[1], "ui.js"))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "modules", modUi[1], "ui.js"), "utf8")); }
+      const facUi = path.match(/^\/modules\/factories\/([a-z-]+)\/(ui|data)\.js$/);
+      if (facUi && isFactoryUiSlug(facUi[1]) && existsSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`), "utf8")); }
       if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
       if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...SEC }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "Beast Factory", short_name: "Beast", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
@@ -145,6 +150,13 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       try { await store.refresh(); } // latest Postgres document, every request
       catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
 
+      if (path.startsWith("/api/factories/")) {
+        const b = req.method === "POST" ? await body(req) : {};
+        const r = await handleFactoryRoute(req.method, path, b,
+          { engine, store, runNext, env, fetchImpl, skillsFor: skillsForFactory, collectReports });
+        if (r) { broadcast("factory", { path, status: r.status }); return json(res, r.status, r.body); }
+        return json(res, 404, { error: "unknown factory route" });
+      }
       if (path === "/api/state" && req.method === "GET") {
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...m, voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
