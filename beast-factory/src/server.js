@@ -203,6 +203,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         let payload; try { payload = JSON.parse(raw.toString("utf8") || "{}"); } catch { return json(res, 400, { error: "webhook body must be JSON" }); }
         try { await store.refresh(); }
         catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+        await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []);
         const r = await processInbound(engine, payload, { env, fetchImpl, signatureVerified: sig,
           runNextImpl: (eng, opts) => runNext(eng, { ...opts, fetchImpl }) });
         return json(res, 200, { ok: true, ...r });
@@ -252,6 +253,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (timelineMatch && req.method === "GET")
         return json(res, 200, teamBus.missionTimeline(store, timelineMatch[1]));
       if (path === "/api/state" && req.method === "GET") {
+        await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []); // BF-18: state poll also drives due retries
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...m, voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
           effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) });

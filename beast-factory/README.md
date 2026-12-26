@@ -6,7 +6,7 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 165 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 170 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,

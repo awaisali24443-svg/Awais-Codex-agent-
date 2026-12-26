@@ -1,7 +1,7 @@
 // Phase 1 — mission engine: deterministic state machine, leased idempotent
 // queue, checkpoint/resume, quota-lane scheduler with hard caps.
 import { LANES, factoryBySlug } from "../../src/config.js";
-import { validateModelChoice } from "../models/backend.js";
+import { validateModelChoice, modelById } from "../models/backend.js";
 import { today } from "../storage/backend.js";
 import { randomUUID } from "node:crypto";
 // BF-01: every runner gets a unique worker id by default; a claim carries
@@ -59,7 +59,7 @@ export class Engine {
       if (usedToday >= modelRpd) return { ok: false, reason: `model quota cap: ${modelId} already used ${usedToday}/${modelRpd} requests today — switch model or wait for tomorrow` };
     }
     const entry = this.store.insert("quotaLedger", {
-      missionId: mission.id, lane, modelId, model, units: 1, day: today(),
+      missionId: mission.id, lane, modelId, model, modelRpd: modelRpd || null, units: 1, day: today(),
       status: "reserved", phase: "reserved", requestNumber, reason: requestNumber === 1 ? "mission" : reason,
       idempotencyKey: `quota:${mission.id}:req${requestNumber}`,
     });
@@ -220,9 +220,18 @@ export class Engine {
     if (!entry) return null;
     const laneRows = rows.filter((q) => q.lane === entry.lane && q.day === entry.day);
     const laneCap = LANES[entry.lane]?.budgetPerDay;
-    if (laneCap && laneRows.indexOf(entry) >= laneCap) {
-      this.store.update("quotaLedger", entry.id, { status: "released", phase: "released", releaseReason: "quota arbitration: concurrent reserve exceeded lane cap" });
-      return null;
+    const release = (why) => { this.store.update("quotaLedger", entry.id, { status: "released", phase: "released", releaseReason: why }); return null; };
+    if (laneCap && laneRows.indexOf(entry) >= laneCap)
+      return release("quota arbitration: concurrent reserve exceeded lane cap");
+    // Per-model RPD arbitration: lane cap alone lets two instances both
+    // take a model's last daily unit (e.g. Helium 20th). Same API model
+    // under two catalogue ids shares one RPD, matching reserveQuota.
+    const modelCap = entry.modelRpd || modelById(entry.modelId)?.rpd || null;
+    if (modelCap && (entry.modelId || entry.model)) {
+      const modelRows = rows.filter((q) => q.day === entry.day &&
+        ((entry.modelId && q.modelId === entry.modelId) || (entry.model && q.model === entry.model)));
+      if (modelRows.indexOf(entry) >= modelCap)
+        return release(`quota arbitration: concurrent reserve exceeded per-model RPD cap (${entry.modelId || entry.model} ${modelCap}/day)`);
     }
     return entry;
   }

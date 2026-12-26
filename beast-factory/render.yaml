@@ -13,3 +13,6 @@ services:
         sync: false
       - key: BEAST_VAULT_SECRET
         sync: false
+      # Render sits behind its proxy: trust x-forwarded-for for auth lockout
+      - key: BEAST_TRUST_PROXY
+        value: "1"

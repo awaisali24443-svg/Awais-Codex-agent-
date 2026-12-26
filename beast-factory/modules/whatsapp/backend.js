@@ -230,13 +230,32 @@ export async function notifyMissionEvent(store, mission, event, { env = process.
 }
 
 // BF-18: drive due failed outbox retries (called from agent-poll cron).
+const retryInFlight = new WeakSet(); // per-store: concurrent drivers in one process
 export async function retryFailedNotifications(store, { env = process.env, fetchImpl = fetch, now = Date.now(), force = false } = {}) {
-  const due = store.all("whatsappOutbox", (o) => o.status === "failed" && o.channel !== "agent" &&
-    (o.attempts || 1) < 5 && (force || !o.nextRetryAt || Date.parse(o.nextRetryAt) <= now));
-  const out = [];
-  for (const o of due)
-    out.push(await sendWhatsAppText(store, { to: o.to, text: o.text, kind: o.kind, missionId: o.missionId, eventKey: o.eventKey, env, fetchImpl, existingId: o.id }));
-  return out;
+  // Concurrent retry claim guard: two drivers (poll cron + webhook +
+  // /api/state) must not double-send. In-process WeakSet + per-record
+  // retryClaim timestamp (stale after 2m, so a crashed claim frees).
+  if (retryInFlight.has(store)) return [];
+  retryInFlight.add(store);
+  try {
+    const due = store.all("whatsappOutbox", (o) => o.status === "failed" &&
+      (o.attempts || 1) < 5 && (force || !o.nextRetryAt || Date.parse(o.nextRetryAt) <= now) &&
+      !(o.retryClaim && now - Date.parse(o.retryClaim) < 120000));
+    const out = [];
+    for (const o of due) {
+      store.update("whatsappOutbox", o.id, { retryClaim: new Date(now).toISOString() });
+      if (o.channel === "agent") {
+        const { key } = resolveAgentKey(store, env);
+        if (!key) { store.update("whatsappOutbox", o.id, { retryClaim: null }); continue; }
+        const base = String(env.WHATSAPP_AGENT_BASE || WHATSAPP_AGENT_BASE).replace(/\/$/, "");
+        out.push(await agentSend(store, { key, text: o.text, kind: o.kind, fetchImpl, base, existingId: o.id }));
+      } else {
+        const r = await sendWhatsAppText(store, { to: o.to, text: o.text, kind: o.kind, missionId: o.missionId, eventKey: o.eventKey, env, fetchImpl, existingId: o.id });
+        out.push(store.update("whatsappOutbox", r.id, { retryClaim: null }));
+      }
+    }
+    return out;
+  } finally { retryInFlight.delete(store); }
 }
 
 // Full inbound processing (server calls this after signature check):
@@ -362,11 +381,14 @@ export function parseAgentUpdates(payload) {
   });
 }
 
-async function agentSend(store, { key, text, quotedId = null, kind = "reply", fetchImpl, base }) {
-  const rec = store.insert("whatsappOutbox", {
-    to: "creator", text: String(text).slice(0, 4096), kind, missionId: null,
-    channel: "agent", status: "queued", error: null, waMessageId: null,
-  });
+async function agentSend(store, { key, text, quotedId = null, kind = "reply", fetchImpl, base, existingId = null }) {
+  const existing = existingId ? store.get("whatsappOutbox", existingId) : null;
+  const rec = existing
+    ? store.update("whatsappOutbox", existing.id, { status: "queued", attempts: (existing.attempts || 1) + 1, nextRetryAt: null, retryClaim: null })
+    : store.insert("whatsappOutbox", {
+      to: "creator", text: String(text).slice(0, 4096), kind, missionId: null,
+      channel: "agent", status: "queued", attempts: 1, nextRetryAt: null, error: null, waMessageId: null,
+    });
   trimLog(store, "whatsappOutbox");
   const post = (body) => fetchImpl(`${base}/messages`, {
     method: "POST", headers: agentHeaders(key), body: JSON.stringify(body),
@@ -379,14 +401,17 @@ async function agentSend(store, { key, text, quotedId = null, kind = "reply", fe
     if (!r.ok) throw new Error(`WhatsApp Agent API ${r.status}: ${j?.error?.message || j?.message || JSON.stringify(j).slice(0, 200)}`);
     return store.update("whatsappOutbox", rec.id, { status: "sent", error: null, waMessageId: j?.id || j?.message_id || null });
   } catch (e) {
-    return store.update("whatsappOutbox", rec.id, { status: "failed", error: redactKey(e.message || e, key) });
+    const attempts = rec.attempts || 1;
+    const backoff = [60, 300, 1500, 7200][Math.min(attempts - 1, 3)] * 1000;
+    return store.update("whatsappOutbox", rec.id, { status: "failed", error: redactKey(e.message || e, key),
+      nextRetryAt: attempts >= 5 ? null : new Date(Date.now() + backoff).toISOString() });
   }
 }
 
 // One long-poll cycle. Background trigger = parent Muse cron calling
 // POST /api/whatsapp/agent/poll every minute; UI auto-poll chains the same
 // endpoint while the page is open. 25s long-poll fits the 60s Vercel limit.
-export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl = fetch, runNextImpl = null, timeoutSec = 20 } = {}) {
+export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl = fetch, runNextImpl = null, timeoutSec = 20, now = Date.now } = {}) {
   const store = engine.store;
   const { key } = resolveAgentKey(store, env);
   const setState = (patch) => {
@@ -430,10 +455,11 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
     // BF-16: content-hash dedupe must not suppress a legitimately
     // repeated command ("status" again later). With a provider
     // timestamp, hash includes it (redelivery = same ts, repeat = new
-    // ts). Without one, bucket by 15-minute window: redeliveries inside
-    // the window dedupe, a repeat after it runs.
+    // ts). Without one, bucket by a short 2-minute window (redelivery
+    // bursts land inside it; a human repeat after it runs — a 15-minute
+    // bucket suppressed real repeats too long).
     const hashSeed = u.timestamp ? `${u.type}:${u.from}:${u.timestamp}:${u.text || ""}`
-      : `${u.type}:${u.from}:${Math.floor(Date.now() / 900000)}:${u.text || ""}`;
+      : `${u.type}:${u.from}:${Math.floor(now() / 120000)}:${u.text || ""}`;
     const waId = u.id ? `agent:${u.id}`
       : `agent:hash:${createHash("sha256").update(hashSeed).digest("hex").slice(0, 24)}`;
     if (!claimDedupe(store, waId)) {
