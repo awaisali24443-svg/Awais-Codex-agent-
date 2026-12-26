@@ -146,7 +146,7 @@ test("phase3: HTTP auth, state, mission flow, mobile UI markers", async () => {
     assert.equal((await fetch(`${base}/healthz`)).status, 200);
     assert.equal((await fetch(`${base}/api/state`)).status, 401);
     const html = await (await fetch(`${base}/`)).text();
-    assert.match(html, /width=device-width/); assert.match(html, /sidebar/); assert.match(html, /BEAST FACTORY/);
+    assert.match(html, /width=device-width/); assert.match(html, /sidebar/); assert.match(html, /Beast/);
     const H = { "x-access-key": "test-access", "content-type": "application/json" };
     const state = await (await fetch(`${base}/api/state`, { headers: H })).json();
     assert.equal(state.factories.length, 10);

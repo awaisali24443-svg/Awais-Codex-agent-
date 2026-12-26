@@ -24,7 +24,7 @@ test("ui-audit: tabs, factory strip, net-error, filters, labels, no dead control
   assert.match(html, /<textarea[^>]+id="missionObjective"/, "objective is a textarea");
   assert.ok(!html.includes("Per-factory key — inactive"), "dead per-factory key input removed");
   assert.ok(!/<button disabled>Inactive phase<\/button>/.test(html), "dead inactive button removed");
-  assert.match(html, /Per-factory key phase inactive/, "inactive phase still honestly explained");
+  assert.match(html, /Separate keys are inactive/, "inactive phase still honestly explained");
   // existing features intact
   for (const m of ["teamCard", "voiceCard", "projectsCard", "settingsCard", "whatsappPanel", "skillSearch", "logToggle"])
     assert.ok(html.includes(m), `kept marker ${m}`);

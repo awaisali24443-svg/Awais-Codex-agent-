@@ -51,7 +51,7 @@ async function api(path, opts = {}) {
   if (!r.ok) { const e = new Error(j.error || `Server error (${r.status})`); e.status = r.status; throw e; }
   return j;
 }
-function showLogin() { $("#skeleton")?.classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); document.title = "Beast Factory — Main Office access"; }
+function showLogin() { $("#skeleton")?.classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); document.title = "Beast — Sign in"; }
 function showNetError(msg) {
   $("#skeleton")?.classList.add("hidden"); $("#login").classList.add("hidden");
   if (!state) { $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); }
@@ -117,7 +117,7 @@ async function loadFactoryPanel(slug) {
   try {
     if (!factoryPanelCache[slug]) factoryPanelCache[slug] = await import(`/modules/factories/${slug}/ui.js`);
     if (current === slug) el.innerHTML = factoryPanelCache[slug].renderPanel();
-  } catch { if (current === slug) el.innerHTML = '<p class="muted">Factory panel load nahi hua.</p>'; }
+  } catch { if (current === slug) el.innerHTML = '<p class="muted">Panel load nahi hua.</p>'; }
 }
 // Long card text is clamped with an explicit Show more/less — never
 // silently truncated.
@@ -153,12 +153,12 @@ function render() {
   lastRenderedFactory = f.slug;
   current = f.slug;
   canonicalizeHash(current); // URL + title + content always agree (unknown slug -> Main Office)
-  document.title = `${f.name} · Beast Factory`;
+  document.title = `${f.name.replace(" Factory","")} · Beast`;
   $("#crumb").textContent = f.name;
   const fIcon = $("#factoryIcon"); if (fIcon) fIcon.textContent = f.icon;
   $("#factoryList").innerHTML = state.factories.map((x) => {
     const n = state.missions.filter((m) => m.factory === x.slug && ["queued", "running", "verify"].includes(m.status)).length;
-    return `<button class="factory-btn ${x.slug === current ? "active" : ""}" data-f="${esc(x.slug)}" aria-current="${x.slug === current}"><span class="ic" aria-hidden="true">${esc(x.icon)}</span><span>${esc(x.name)}<small>${esc(x.lane)} lane${n ? ` · ${n} active` : ""}</small></span></button>`;
+    return `<button class="factory-btn ${x.slug === current ? "active" : ""}" data-f="${esc(x.slug)}" aria-current="${x.slug === current}"><span class="ic" aria-hidden="true">${esc(x.icon)}</span><span>${esc(x.name.replace(" Factory",""))}<small>${esc(x.lane)} lane${n ? ` · ${n} active` : ""}</small></span></button>`;
   }).join("");
   document.querySelectorAll(".factory-btn").forEach((b) => b.onclick = () => { closeDrawer(); goFactory(b.dataset.f); });
   const strip = $("#factoryStrip");
@@ -166,7 +166,7 @@ function render() {
     strip.innerHTML = state.factories.map((x) => `<button type="button" class="strip-chip ${x.slug === current ? "active" : ""}" data-strip="${esc(x.slug)}" aria-label="Open ${esc(x.name)}">${esc(x.icon)} ${esc(x.name.replace(" Factory", ""))}</button>`).join("");
     strip.querySelectorAll("[data-strip]").forEach((b) => b.onclick = () => goFactory(b.dataset.strip));
   }
-  $("#factoryName").textContent = f.name;
+  $("#factoryName").textContent = f.name.replace(" Factory","");
   $("#factoryTitle").textContent = f.title;
   $("#factoryMission").textContent = f.mission;
   loadFactoryPanel(f.slug);
@@ -191,7 +191,7 @@ function render() {
   document.querySelectorAll("[data-read]").forEach((b) => b.onclick = () => { const m = state.missions.find((x) => x.id === b.dataset.read); speak(`${m.title}. ${m.evidence?.summary || ""} ${(m.evidence?.evidence || []).join(". ")}`); });
   document.querySelectorAll("[data-note]").forEach((b) => b.onclick = () => toggleVoiceNote(b.dataset.note, b));
   document.querySelectorAll("[data-play]").forEach((b) => b.onclick = () => act(async () => { const [mid, nid] = b.dataset.play.split(":"); const r = await api(`/api/missions/${mid}/voice-notes/${nid}`); const slot = document.querySelector(`#audio-${CSS.escape(nid)}`); if (!slot) return; slot.innerHTML = ""; if (r.note.dataUrl && /^data:audio\//.test(r.note.dataUrl)) { const a = document.createElement("audio"); a.controls = true; a.autoplay = true; a.src = r.note.dataUrl; slot.appendChild(a); } else slot.textContent = " (audio no longer stored)"; }));
-  document.querySelectorAll("[data-verify]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.verify}/verify`, { method: "POST", body: JSON.stringify({ pass: true, notes: "verified in control room" }) }); await load(); }, "Mission verified and closed."));
+  document.querySelectorAll("[data-verify]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.verify}/verify`, { method: "POST", body: JSON.stringify({ pass: true, notes: "verified" }) }); await load(); }, "Done — verified and closed."));
   document.querySelectorAll("[data-reject]").forEach((b) => b.onclick = () => {
     // Inline repair-note input (no window.prompt).
     const acts = b.parentElement;
@@ -201,12 +201,12 @@ function render() {
     input.setAttribute("aria-label", "Repair note");
     const go = document.createElement("button"); go.textContent = "Send back"; go.className = "primary small";
     go.onclick = () => act(async () => {
-      await api(`/api/missions/${b.dataset.reject}/verify`, { method: "POST", body: JSON.stringify({ pass: false, notes: input.value.trim() || "Sent back from control room" }) });
+      await api(`/api/missions/${b.dataset.reject}/verify`, { method: "POST", body: JSON.stringify({ pass: false, notes: input.value.trim() || "Sent back" }) });
       await load();
     }, "Sent back for the repair round.");
     acts.append(input, go); input.focus();
   });
-  document.querySelectorAll("[data-requeue]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.requeue}/requeue`, { method: "POST", body: "{}" }); await load(); }, "Mission requeued — Run next when ready."));
+  document.querySelectorAll("[data-requeue]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.requeue}/requeue`, { method: "POST", body: "{}" }); await load(); }, "Queued again — press Run when ready."));
   document.querySelectorAll("[data-recover]").forEach((b) => b.onclick = () => act(async () => {
     await api(`/api/missions/${b.dataset.recover}/requeue`, { method: "POST", body: JSON.stringify({ modelId: "flash-lite-3-5" }) }); await load();
   }, "Switched to Gemini 3.5 Flash Lite and requeued — switching spent no quota. Run next when ready."));
@@ -240,7 +240,7 @@ function renderTeam() {
   const el = $("#teamStatus"); if (!el) return;
   const status = state.teamStatus || [];
   el.innerHTML = status.length ? status.map((f) =>
-    `<button type="button" class="voice-note team-node ${teamNodeFilter === f.slug ? "active" : ""}" data-team-node="${esc(f.slug)}" aria-pressed="${teamNodeFilter === f.slug}" title="Tap: sirf is worker ki service requests dekho">${esc(f.icon)} <strong>${esc(f.name)}</strong> <span class="badge ${f.state === "working" ? "ok" : f.state === "blocked" ? "bad" : f.state === "waiting" ? "warn" : ""}">${esc(f.state)}</span> <small>working ${f.counts.working} · queued ${f.counts.queued} · helping ${f.counts.helping} · waiting on team ${f.counts.waitingOnTeam} · blocked ${f.counts.blocked} · services: ${esc(f.services.join(", "))}</small></button>`).join("")
+    `<button type="button" class="voice-note team-node ${teamNodeFilter === f.slug ? "active" : ""}" data-team-node="${esc(f.slug)}" aria-pressed="${teamNodeFilter === f.slug}" title="Tap: sirf is specialist ki requests dekho">${esc(f.icon)} <strong>${esc(f.name)}</strong> <span class="badge ${f.state === "working" ? "ok" : f.state === "blocked" ? "bad" : f.state === "waiting" ? "warn" : ""}">${esc(f.state)}</span> <small>working ${f.counts.working} · queued ${f.counts.queued} · helping ${f.counts.helping} · waiting on team ${f.counts.waitingOnTeam} · blocked ${f.counts.blocked} · services: ${esc(f.services.join(", "))}</small></button>`).join("")
     + (teamNodeFilter ? `<button type="button" id="teamNodeClear" class="small-btn">✕ Clear team filter (${esc(teamNodeFilter)})</button>` : "")
     : '<p class="muted">Team status unavailable in this deployment.</p>';
   el.querySelectorAll("[data-team-node]").forEach((b) => b.onclick = () => { teamNodeFilter = teamNodeFilter === b.dataset.teamNode ? "" : b.dataset.teamNode; renderTeam(); });
@@ -259,7 +259,7 @@ function renderTeam() {
   document.querySelectorAll("[data-team-timeline]").forEach((b) => b.onclick = () => act(async () => {
     const t = await api(`/api/missions/${b.dataset.teamTimeline}/timeline`);
     const wrap = $("#teamTimeline"); wrap.classList.remove("hidden");
-    $("#teamTimelineTitle").textContent = `Team timeline — ${t.mission?.title || b.dataset.teamTimeline}`;
+    $("#teamTimelineTitle").textContent = `Timeline — ${t.mission?.title || b.dataset.teamTimeline}`;
     $("#teamTimelineBody").innerHTML =
       (t.missions || []).map((m) => `<div class="voice-note">◆ <strong>${esc(m.factory)}</strong> ${esc(m.title)} <span class="badge">${esc(m.status)}</span></div>`).join("") +
       (t.events || []).map((e) => `<div class="voice-note"><small>${esc(String(e.at || "").slice(11, 19))}</small> ${esc(e.type)}${e.fromFactory ? ` · ${esc(e.fromFactory)} → ${esc(e.toFactory || "")}` : ""}${e.serviceId ? `/${esc(e.serviceId)}` : ""}${(e.detail || e.note) ? ` — ${esc(e.detail || e.note)}` : ""}</div>`).join("")
@@ -448,7 +448,7 @@ function modelOptions(selected, autoLabel) {
   return `<option value="">${autoLabel}</option>` + lanes.map((lane) =>
     `<optgroup label="${esc(state.models.find((m) => m.lane === lane).laneLabel)} lane">` +
     state.models.filter((m) => m.lane === lane).map((m) =>
-      `<option value="${esc(m.id)}" ${m.id === selected ? "selected" : ""} ${m.callable ? "" : "disabled"}>${esc(m.name)} — ${m.usedToday || 0}${m.rpd == null ? "" : "/" + m.rpd.toLocaleString()} today · ${fmtRpd(m.rpd)}${m.callable ? "" : " (not a mission model)"}${m.idVerified ? "" : " · ID unverified"}${tierTag(m)}</option>`).join("") +
+      `<option value="${esc(m.id)}" ${m.id === selected ? "selected" : ""} ${m.callable ? "" : "disabled"}>${esc(m.name)} — ${m.usedToday || 0}${m.rpd == null ? "" : "/" + m.rpd.toLocaleString()} today · ${fmtRpd(m.rpd)}${m.callable ? "" : " (not a chat model)"}${m.idVerified ? "" : " · ID unverified"}${tierTag(m)}</option>`).join("") +
     `</optgroup>`).join("");
 }
 function renderModelSelectors() {
@@ -660,7 +660,7 @@ function renderProjects() {
     const done = ms.filter((m) => m.status === "done").length;
     const approved = (gate) => state.approvals?.some((a) => a.projectId === p.id && a.gate === gate);
     return `<div class="mission"><strong>${esc(p.name)}</strong> <span class="badge">${esc(p.stage)}</span>
-      <small>${esc(client?.name || "")}${client?.business ? " · " + esc(client.business) : ""} · features: ${esc((p.intake?.features || []).join(", ") || "—")} · missions ${done}/${ms.length} done · spec ${approved("spec") ? "approved ✓" : "not approved"} · deploy ${approved("deploy") ? "approved ✓" : "not approved"}</small>
+      <small>${esc(client?.name || "")}${client?.business ? " · " + esc(client.business) : ""} · features: ${esc((p.intake?.features || []).join(", ") || "—")} · tasks ${done}/${ms.length} done · spec ${approved("spec") ? "approved ✓" : "not approved"} · deploy ${approved("deploy") ? "approved ✓" : "not approved"}</small>
       <div class="acts">
         <button data-pipe="${p.id}" class="primary small">▶ Run pipeline</button>
         ${approved("spec") ? "" : `<button data-gate="${p.id}:spec">✓ Approve spec</button>`}

@@ -285,3 +285,23 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:#0a0d12;border:1p
 .slim{padding:8px 16px}
 h2{font-size:17px;margin:0 0 10px}
 .muted{font-size:13px;line-height:1.45}
+
+/* Professional clean chat UI (2026-12-26): light, calm, ChatGPT/Claude-like */
+:root{--bg:#ffffff;--panel:#ffffff;--panel2:#f7f7f8;--panel3:#ececf1;--line:#e5e5e5;--line-soft:#eeeeee;--text:#0d0d0d;--muted:#6e6e80;--muted2:#8e8ea0;--amber:#0d0d0d;--amber2:#0d0d0d;--amber-dim:#f0f0f0;--shadow:0 2px 12px rgba(0,0,0,.06);--radius:18px}
+@media(prefers-color-scheme:dark){:root{--bg:#212121;--panel:#212121;--panel2:#2a2a2a;--panel3:#333;--line:#3a3a3a;--line-soft:#333;--text:#ececec;--muted:#b4b4b4;--amber:#ececec;--amber-dim:#333}}
+body{background:var(--bg);color:var(--text)}
+.topbar{background:var(--bg);border-bottom:1px solid var(--line-soft);backdrop-filter:none}
+.card{background:var(--panel);border:1px solid var(--line-soft);box-shadow:none;border-radius:var(--radius)}
+.hero{border:none;padding:8px 4px}.hero h1{font-size:22px;font-weight:600;letter-spacing:-.02em}
+#sidebar{background:var(--panel2);border-right:1px solid var(--line-soft)}
+.factory-btn{border-radius:10px}.factory-btn.active{background:var(--panel3)}
+.strip-chip{border-radius:999px;background:var(--panel2);border:1px solid var(--line-soft)}
+.strip-chip.active{background:var(--text);color:var(--bg)}
+.tab-bar{background:var(--bg);border-top:1px solid var(--line-soft)}
+input,textarea,select{background:var(--panel2);border:1px solid var(--line);border-radius:14px;color:var(--text);padding:12px 14px}
+button{border-radius:999px}
+.primary{background:var(--text);color:var(--bg);border:none;font-weight:600}
+#missionForm{position:sticky;bottom:76px;background:var(--panel2);border:1px solid var(--line);border-radius:24px;padding:14px;box-shadow:var(--shadow);z-index:5}
+#missionForm .primary{width:100%;padding:12px}
+.mission{background:var(--panel2);border:1px solid var(--line-soft);border-radius:16px;padding:14px}
+.badge{background:var(--panel3);color:var(--muted);border-radius:999px}
