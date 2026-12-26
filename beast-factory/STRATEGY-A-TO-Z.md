@@ -2,7 +2,7 @@
 
 Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
-Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory modules + team bus adopted locally 137/137 — deploy parent ke paas; MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
+Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory modules + team bus + Hydrogen UI overhaul adopted locally 141/141 — deploy parent ke paas; MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
 
 ---
 
@@ -151,3 +151,21 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
 
 ---
 *Ye file strategy ka asal record hai. Jab koi step badle, pehle ye file update hogi, phir kaam hoga — taake plan aur asal hamesha aik hon.*
+
+## UI overhaul (Hydrogen audit, adopted 2026-12-26, 141/141 local)
+- 4500px scroll wall khatam: tab panels work|team|projects|skills|setup,
+  sticky bottom mobileNav (safe-area), factoryStrip 1-tap factory bar.
+- Network error alag #netError + retry; sirf 401 login par le jata hai.
+- Board filter, skill search clear + state filter, mission objective
+  textarea, project output wrap (title/summary/close/collapsible raw JSON),
+  team nodes interactive (filter) + timeline panel with close, copy
+  webhook URL, show/hide password toggles, labels, dead per-factory key
+  controls removed (inactive note rehta hai).
+- Voice: listenOnce terminal callback aik dafa, runVoiceCommand error
+  handling + double-fire guard, voiceLang form reset/render se reset nahi.
+- Double-tap guard withBusy/act; change-request drafts poll re-render
+  mein preserve. Styles: 44px touch, 16px inputs, tabular nums, compact
+  topbar, toast mobile nav ke upar, quota warn/danger.
+- ESM UI cutover abhi bhi deferred (public/app.js live controller;
+  vercel includeFiles modules/** pehle se hai). UI click-through
+  browser/phone par verify baqi hai.

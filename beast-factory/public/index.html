@@ -22,11 +22,15 @@
     <div class="card"><div class="sk-line w60"></div><div class="sk-line w90"></div><div class="sk-line w40"></div><div class="sk-bar"></div><div class="sk-bar"></div></div>
     <div class="card"><div class="sk-line w40"></div><div class="sk-cards"><div class="sk-card"></div><div class="sk-card"></div><div class="sk-card"></div></div></div>
   </section>
+  <section id="netError" class="card hidden" role="alert">
+    <h1>Connection problem</h1><p id="netErrorMsg">Server tak pohanch nahi ho rahi — ye access key ka masla nahi hai. Internet/server check karke dobara try karo.</p>
+    <button id="netRetryBtn" class="primary" type="button">↻ Retry connection</button>
+  </section>
   <section id="login" class="card hidden">
     <h1>Main Office access</h1><p>Enter the factory access key. It stays on this device only.</p>
     <form id="loginForm">
       <label class="field-label" for="accessKey">Access key</label>
-      <input id="accessKey" type="password" placeholder="Access key" autocomplete="current-password">
+      <div class="pw-row"><input id="accessKey" type="password" placeholder="Access key" autocomplete="current-password"><button type="button" class="small-btn" data-toggle-password="accessKey" aria-label="Show or hide access key">Show</button></div>
       <button id="loginBtn" class="primary" type="submit">Enter factory</button>
     </form>
     <p id="loginErr" class="err" role="alert"></p>
@@ -34,28 +38,43 @@
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <div id="app" class="hidden">
     <p id="ephemeralBanner" class="banner hidden">⚠ Ephemeral storage: missions, settings and quota on this deployment reset when the server cold-starts. Set DATABASE_URL (Postgres) in server env to make data persistent. The API key in server env survives.</p>
+    <nav id="factoryStrip" class="factory-strip" aria-label="Factories quick switch"></nav>
+    <nav id="mobileNav" class="tab-bar" aria-label="Sections">
+      <button type="button" data-tab="work" aria-selected="true">Work</button>
+      <button type="button" data-tab="team" aria-selected="false">Team</button>
+      <button type="button" data-tab="projects" aria-selected="false">Projects</button>
+      <button type="button" data-tab="skills" aria-selected="false">Skills</button>
+      <button type="button" data-tab="setup" aria-selected="false">Setup</button>
+    </nav>
     <section class="hero card">
       <div><h1 id="factoryName">Main Office</h1><p id="factoryTitle"></p><p id="factoryMission" class="muted"></p><p id="modelChip" class="model-chip"></p></div>
       <div id="quotaBox"></div>
     </section>
+    <div data-panel="work">
     <section class="card">
       <div class="row"><h2>Work board</h2><button id="runNext" class="primary small">▶ Run next mission</button></div>
       <form id="missionForm">
         <label class="field-label" for="missionTitle">Mission title</label>
         <input name="title" id="missionTitle" placeholder="Mission title" maxlength="200" required>
         <label class="field-label" for="missionObjective">Objective — observable outcome</label>
-        <input name="objective" id="missionObjective" placeholder="Objective — observable outcome" maxlength="4000" required>
+        <textarea name="objective" id="missionObjective" placeholder="Objective — observable outcome" maxlength="4000" rows="3" required></textarea>
         <label class="field-label" for="missionModel">Model for this task</label>
         <select name="modelId" id="missionModel"></select>
         <div class="voice-row">
           <button type="button" id="dictateBtn" class="mic-btn" aria-label="Dictate task by voice">🎙 Dictate task</button>
+          <label class="sr-only" for="voiceLang">Voice language</label>
           <select id="voiceLang" aria-label="Voice language"><option value="ur-PK">اردو (ur-PK)</option><option value="en-US">English (en-US)</option></select>
         </div>
         <p id="dictateState" class="muted" role="status"></p>
         <button class="primary">+ Add mission to this factory</button>
       </form>
+      <div class="filter-bar"><label class="field-label" for="boardFilter">Filter board</label>
+      <input id="boardFilter" type="search" placeholder="Filter by title, objective or status…">
+      <button type="button" id="boardFilterClear" class="small-btn">Clear</button></div>
       <div id="board" class="board"></div>
     </section>
+    </div>
+    <div data-panel="team" class="hidden">
     <section class="card" id="teamCard">
       <h2>Team — workers helping workers</h2>
       <p class="muted">Har worker dusre worker se service maang sakta hai — sab Main Office (team bus) ke through, koi factory dusri ko direct nahi bulati. Status: working · waiting · blocked · idle.</p>
@@ -69,8 +88,13 @@
         <button class="primary small">Request service via Main Office</button>
       </form>
       <div id="teamRequests"></div>
+      <div id="teamTimeline" class="hidden">
+        <div class="row"><h3 id="teamTimelineTitle">Team timeline</h3><button type="button" id="teamTimelineClose" class="small-btn">✕ Close timeline</button></div>
+        <div id="teamTimelineBody"></div>
+      </div>
     </section>
-    <section class="card" id="voiceCard">
+    </div>
+    <section class="card" id="voiceCard" data-panel="work">
       <h2>Voice control</h2>
       <p class="muted">Bolo: “open Code Factory” · “create task …” · “run task” · “status batao”. Commands are parsed in code — no model quota used.</p>
       <div class="voice-row">
@@ -81,6 +105,7 @@
       <p id="voiceState" class="muted" role="status"></p>
       <p id="voiceSupport" class="muted"></p>
     </section>
+    <div data-panel="projects" class="hidden">
     <section class="card" id="projectsCard">
       <h2>Client projects</h2>
       <p class="muted">Intake → spec → your approval → build/QA/security/video → your deploy approval → handover. Pipeline runs only that project's missions and never hands over unfinished work.</p>
@@ -96,22 +121,37 @@
         <button class="primary">+ Create client project</button>
       </form>
       <div id="projects"></div>
-      <pre id="projectOut" class="log hidden"></pre>
+      <div id="projectOutWrap" class="hidden">
+        <div class="row"><h3 id="projectOutTitle">Project output</h3><button type="button" id="projectOutClose" class="small-btn">✕ Close</button></div>
+        <p id="projectOutSummary" class="muted"></p>
+        <details><summary>Raw JSON</summary><pre id="projectOut" class="log"></pre></details>
+      </div>
     </section>
-    <section class="card">
+    </div>
+    <div data-panel="skills" class="hidden">
+    <section class="card" id="skillsCard">
       <div class="row"><h2>Skills shelf</h2><span id="skillCount" class="badge"></span></div>
       <p class="muted">Starter pack (top 3) is auto-applied to every mission. Mark skills <strong>adopted</strong> to override — then only adopted skills apply (first 6). Rejected skills are never applied. Catalogue guidance only; no external skill code is run.</p>
       <label class="field-label" for="skillSearch">Search skills</label>
-      <input id="skillSearch" type="search" placeholder="Search this factory's skills…">
+      <div class="filter-bar"><input id="skillSearch" type="search" placeholder="Search this factory's skills…">
+      <button type="button" id="skillSearchClear" class="small-btn">Clear</button>
+      <label class="sr-only" for="skillStateFilter">Filter skills by state</label>
+      <select id="skillStateFilter" aria-label="Filter skills by state">
+        <option value="all">All skills</option><option value="starter">Starter only</option>
+        <option value="adopted">Adopted</option><option value="shelf">Shelf</option>
+        <option value="vetting">Vetting</option><option value="rejected">Rejected</option>
+      </select></div>
       <div id="skills"></div>
       <details><summary>Skill mines (17 GitHub sources)</summary><div id="mines"></div></details>
     </section>
+    </div>
+    <div data-panel="setup" class="hidden">
     <section class="card" id="settingsCard">
       <h2>Settings</h2>
       <h3>Global API — one key, all factories</h3>
       <p class="muted" id="globalKeyState"></p>
       <form id="globalKeyForm"><label class="field-label" for="globalKeyInput">Gemini API key</label>
-      <input id="globalKeyInput" name="apiKey" type="password" placeholder="Paste Gemini API key (stored encrypted on server)" autocomplete="off">
+      <div class="pw-row"><input id="globalKeyInput" name="apiKey" type="password" placeholder="Paste Gemini API key (stored encrypted on server)" autocomplete="off"><button type="button" class="small-btn" data-toggle-password="globalKeyInput" aria-label="Show or hide Gemini API key">Show</button></div>
       <div class="voice-row"><button class="primary small">Save global key</button>
       <button type="button" id="clearKeyBtn">Clear saved key</button></div></form>
       <h3>Model switching</h3>
@@ -125,9 +165,9 @@
       <select id="voiceScope"><option value="global">Global (all factories)</option><option value="factory">This factory only</option></select>
       <label class="field-label" for="ttsVoice">Voice</label>
       <select id="ttsVoice"></select>
-      <label class="field-label">Speed <span id="rateVal"></span></label>
+      <label class="field-label" for="ttsRate">Speed <span id="rateVal"></span></label>
       <input type="range" id="ttsRate" min="0.5" max="2" step="0.1">
-      <label class="field-label">Pitch <span id="pitchVal"></span></label>
+      <label class="field-label" for="ttsPitch">Pitch <span id="pitchVal"></span></label>
       <input type="range" id="ttsPitch" min="0" max="2" step="0.1">
       <label class="check-row"><input type="checkbox" id="autoRead"> Auto-read mission result when a run finishes (default off)</label>
       <div class="voice-row"><button type="button" id="saveVoice" class="primary small">Save voice settings</button>
@@ -137,7 +177,7 @@
       <h4>Personal Agent (Settings → Agents) — pehla route</h4>
       <p class="muted">⚠️ Agent wali chat <strong>end-to-end encrypted nahi</strong> hai — commands theek hain, secrets kabhi mat bhejna. Agent sirf tumhein (creator ko) message kar sakta hai.</p>
       <form id="waAgentKeyForm"><label class="field-label" for="waAgentKeyInput">WhatsApp Agent API key</label>
-      <input id="waAgentKeyInput" name="apiKey" type="password" placeholder="Paste agent API key (stored encrypted on server)" autocomplete="off">
+      <div class="pw-row"><input id="waAgentKeyInput" name="apiKey" type="password" placeholder="Paste agent API key (stored encrypted on server)" autocomplete="off"><button type="button" class="small-btn" data-toggle-password="waAgentKeyInput" aria-label="Show or hide WhatsApp agent API key">Show</button></div>
       <div class="voice-row"><button class="primary small">Save agent key</button>
       <button type="button" id="clearWaAgentKeyBtn">Clear agent key</button></div></form>
       <div class="voice-row"><button type="button" id="waAgentPollBtn">↻ Poll now</button>
@@ -145,10 +185,10 @@
       <div id="whatsappPanel"><p class="muted">Loading WhatsApp status…</p></div>
       <h3>Per-factory API key</h3>
       <p class="muted">Phase built, <strong>inactive</strong> by Awais's order. All factories use the one global key.</p>
-      <input type="password" placeholder="Per-factory key — inactive" disabled>
-      <button disabled>Inactive phase</button>
+      <p class="muted">Per-factory key phase inactive hai — yahan koi control nahi, global key hi sab factories chalati hai.</p>
     </section>
-    <section class="card"><div class="row"><h2>Live log</h2><button type="button" id="logToggle" class="small-btn">Show all log entries</button></div><p class="muted">Tap any entry to expand its full record — nothing is truncated silently.</p><div id="log" class="log"></div></section>
+    <section class="card" id="logCard"><div class="row"><h2>Live log</h2><button type="button" id="logToggle" class="small-btn">Show all log entries</button></div><p class="muted">Tap any entry to expand its full record — nothing is truncated silently.</p><div id="log" class="log"></div></section>
+    </div>
   </div>
 </main>
 <script src="/app.js"></script>

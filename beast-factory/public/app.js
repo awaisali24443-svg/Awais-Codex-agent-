@@ -36,12 +36,25 @@ window.addEventListener("hashchange", () => {
 current = factoryFromHash();
 canonicalizeHash(current); // initial load: bare "/" -> #/factory/main-office
 const key = () => localStorage.getItem("beastAccessKey") || "";
+// 401 means access key; anything else (offline, 5xx, bad JSON) is a
+// connection problem and must never dump the user back at login
+// (Hydrogen UI audit defect).
+function classifyApiError(status) { return status === 401 ? "login" : "net"; }
 async function api(path, opts = {}) {
-  const r = await fetch(path, { ...opts, headers: { "content-type": "application/json", "x-access-key": key(), ...(opts.headers || {}) } });
-  if (r.status === 401) { showLogin(); throw new Error("unauthorized"); }
-  const j = await r.json(); if (!r.ok) throw new Error(j.error || r.status); return j;
+  let r;
+  try { r = await fetch(path, { ...opts, headers: { "content-type": "application/json", "x-access-key": key(), ...(opts.headers || {}) } }); }
+  catch { const e = new Error("Network error — server tak pohanch nahi ho rahi."); e.status = 0; throw e; }
+  if (r.status === 401) { showLogin(); const e = new Error("unauthorized"); e.status = 401; throw e; }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.error || `Server error (${r.status})`); e.status = r.status; throw e; }
+  return j;
 }
-function showLogin() { $("#skeleton")?.classList.add("hidden"); $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); document.title = "Beast Factory — Main Office access"; }
+function showLogin() { $("#skeleton")?.classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); document.title = "Beast Factory — Main Office access"; }
+function showNetError(msg) {
+  $("#skeleton")?.classList.add("hidden"); $("#login").classList.add("hidden");
+  if (!state) { $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); }
+  const box = $("#netError"); if (box) { box.classList.remove("hidden"); if (msg) $("#netErrorMsg").textContent = msg; }
+}
 let toastTimer = null;
 function toast(msg, isErr = false) {
   const t = $("#toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err-toast" : "");
@@ -50,14 +63,27 @@ function toast(msg, isErr = false) {
 // Every user action goes through act(): errors are shown, never silent,
 // and the clicked control is locked while in flight (double-submit guard,
 // Helium defect 2026-12-26).
-async function act(fn, okMsg) {
-  const btn = window.event?.currentTarget;
-  const lockable = btn && (btn.tagName === "BUTTON" || btn.tagName === "FORM");
-  if (lockable && btn.dataset.busy) return null;
-  if (lockable) { btn.dataset.busy = "1"; if (btn.tagName === "BUTTON") btn.disabled = true; }
-  try { const r = await fn(); if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg); return r; }
-  catch (e) { if (e.message !== "unauthorized") toast(e.message, true); return null; }
-  finally { if (lockable) { delete btn.dataset.busy; if (btn.tagName === "BUTTON") btn.disabled = false; } }
+// withBusy: double-tap guard — second tap while in flight is ignored,
+// control disabled until done (Hydrogen UI audit defect).
+async function withBusy(el, fn) {
+  if (el && el.dataset.busy) return null;
+  const buttons = el ? (el.tagName === "FORM" ? [...el.querySelectorAll("button")] : [el]) : [];
+  if (el) el.dataset.busy = "1";
+  buttons.forEach((b) => b.disabled = true);
+  try { return await fn(); }
+  finally { if (el) delete el.dataset.busy; buttons.forEach((b) => b.disabled = false); }
+}
+async function act(fn, okMsg, el) {
+  const target = el || window.event?.currentTarget || window.event?.target?.closest?.("button,form");
+  const lockable = target && (target.tagName === "BUTTON" || target.tagName === "FORM") ? target : null;
+  return withBusy(lockable, async () => {
+    try { const r = await fn(); if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg); return r; }
+    catch (e) {
+      if (e.message === "unauthorized") return null;
+      if (classifyApiError(e.status) === "net" && !state) showNetError(e.message);
+      toast(e.message, true); return null;
+    }
+  });
 }
 // Preserve open <details>/expanded cards across the 20s poll re-render.
 function captureOpen(root) {
@@ -76,7 +102,7 @@ async function load() {
   else setCurrentFactory("main-office"); // unknown slug -> Main Office
   canonicalizeHash(current);
   $("#skeleton")?.classList.add("hidden");
-  $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
+  $("#login").classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#app").classList.remove("hidden"); $("#mobileNav")?.classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
   render();
 }
 const fmtRpd = (rpd) => rpd == null ? "RPD not in study" : `${rpd.toLocaleString()}/day`;
@@ -95,6 +121,19 @@ function wireExpanders(root = document) {
     b.textContent = open ? "Show less" : "Show full text"; b.setAttribute("aria-expanded", String(open));
   });
 }
+// Tab panels (work|team|projects|skills|setup) replace the 4500px
+// scroll wall; mobileNav is the sticky bottom bar on phones.
+let activeTab = "work";
+function setActiveTab(tab) {
+  activeTab = ["work", "team", "projects", "skills", "setup"].includes(tab) ? tab : "work";
+  document.querySelectorAll("[data-panel]").forEach((el) => el.classList.toggle("hidden", el.dataset.panel !== activeTab));
+  document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => {
+    b.setAttribute("aria-selected", String(b.dataset.tab === activeTab));
+    b.classList.toggle("active", b.dataset.tab === activeTab);
+  });
+}
+document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => b.onclick = () => setActiveTab(b.dataset.tab));
+setActiveTab("work");
 let lastRenderedFactory = null;
 function render() {
   const f = state.factories.find((x) => x.slug === current) || state.factories[0];
@@ -109,6 +148,11 @@ function render() {
     return `<button class="factory-btn ${x.slug === current ? "active" : ""}" data-f="${x.slug}"><span class="ic">${x.icon}</span><span>${esc(x.name)}<small>${esc(x.lane)} lane${n ? ` · ${n} active` : ""}</small></span></button>`;
   }).join("");
   document.querySelectorAll(".factory-btn").forEach((b) => b.onclick = () => { closeDrawer(); goFactory(b.dataset.f); });
+  const strip = $("#factoryStrip");
+  if (strip) {
+    strip.innerHTML = state.factories.map((x) => `<button type="button" class="strip-chip ${x.slug === current ? "active" : ""}" data-strip="${x.slug}" aria-label="Open ${esc(x.name)}">${x.icon} ${esc(x.name.replace(" Factory", ""))}</button>`).join("");
+    strip.querySelectorAll("[data-strip]").forEach((b) => b.onclick = () => goFactory(b.dataset.strip));
+  }
   $("#factoryName").textContent = f.name;
   $("#factoryTitle").textContent = f.title;
   $("#factoryMission").textContent = f.mission;
@@ -120,11 +164,13 @@ function render() {
   const effUse = state.models?.find((m) => m.id === eff?.modelId)?.usedToday || 0;
   $("#modelChip").innerHTML = eff ? `⚙ ${esc(eff.name)} <small>· ${effUse}${eff.rpd == null ? "" : "/" + eff.rpd.toLocaleString()} used today · ${fmtRpd(eff.rpd)} · via ${esc(eff.source)} · ${esc(eff.apiModel || "no verified ID")}${tierTag(eff)}</small>` : "";
   renderModelSelectors();
-  $("#quotaBox").innerHTML = state.quota.map((q) => { const pct = q.budget ? Math.min(100, q.used / q.budget * 100) : 0; return `<div class="meter"><small><span><strong>${q.label}</strong> · ${esc(q.models.join(", "))}</span><span class="quota-num">${q.used}/${q.budget.toLocaleString()} today · ${q.remaining.toLocaleString()} left (${pct.toFixed(pct && pct < 1 ? 1 : 0)}%)</span></small><div class="bar" role="progressbar" aria-label="${q.label} quota" aria-valuenow="${q.used}" aria-valuemax="${q.budget}"><div class="fill" style="width:${pct}%"></div></div></div>`; }).join("");
+  $("#quotaBox").innerHTML = state.quota.map((q) => { const pct = q.budget ? Math.min(100, q.used / q.budget * 100) : 0; return `<div class="meter ${pct >= 95 ? "danger" : pct >= 80 ? "warn" : ""}"><small><span><strong>${q.label}</strong> · ${esc(q.models.join(", "))}</span><span class="quota-num">${q.used}/${q.budget.toLocaleString()} today · ${q.remaining.toLocaleString()} left (${pct.toFixed(pct && pct < 1 ? 1 : 0)}%)</span></small><div class="bar" role="progressbar" aria-label="${q.label} quota" aria-valuenow="${q.used}" aria-valuemax="${q.budget}"><div class="fill" style="width:${pct}%"></div></div></div>`; }).join("");
   const cols = [["queued", "Queued"], ["running", "Running"], ["verify", "Verify"], ["done", "Done"]];
   const boardOpen = captureOpen($("#board"));
   $("#board").innerHTML = cols.map(([s, label]) => {
-    const all = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status))));
+    const bf = ($("#boardFilter")?.value || "").toLowerCase();
+    const all = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status)))
+      && (!bf || (m.title + " " + m.objective + " " + m.status).toLowerCase().includes(bf)));
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
     return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission"><strong>${esc(m.title)}</strong> <span class="badge ${m.status === "done" ? "ok" : ["blocked", "failed"].includes(m.status) ? "bad" : ""}">${esc(m.status)}</span>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${m.evidence ? expandable(m.evidence.summary, "ev") + `<details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.antigravity ? `<div class="model-line">◆ Antigravity sandbox agent · ${esc(m.antigravity.status || "running")}${m.status === "running" ? " · polling automatically (no extra request)" : ""}<br><small>interaction ${esc(String(m.antigravity.interactionId || "").slice(0, 18))}… · environment ${esc(String(m.antigravity.environmentId || "—").slice(0, 18))}… · steps ${m.antigravity.stepsCount || 0}${m.antigravity.stepTypes && Object.keys(m.antigravity.stepTypes).length ? " (" + esc(Object.entries(m.antigravity.stepTypes).map(([k, v]) => `${k}×${v}`).join(", ")) + ")" : ""} · polls ${m.antigravity.polls || 0}${m.antigravity.lastPollError ? " · last poll error: " + esc(m.antigravity.lastPollError) : ""}</small></div>` : ""}${m.autoRecovery ? `<div class="model-line">↻ Auto-recovery: ${esc(m.autoRecovery.fromModelId)} ${esc(m.autoRecovery.cause)} → completed on ${esc(m.autoRecovery.toModelId)} (repair request, both requests in ledger)</div>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${fmtRpd(m.effectiveModel.rpd)} · via ${esc(m.effectiveModel.source)}${tierTag(m.effectiveModel)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${m.antigravity && m.status === "running" ? `<button data-poll="${m.id}">↻ Poll Antigravity</button>` : ""}${m.antigravity?.environmentId ? `<button data-files="${m.id}">⬇ Sandbox files</button>` : ""}${m.evidence ? `<button data-read="${m.id}">🔊 Read result</button>` : ""}<button data-note="${m.id}">🎙 Voice note</button>${m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify & close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : ""}${["blocked", "failed"].includes(m.status) && (m.requestCount || 0) < 2 ? `<button data-requeue="${m.id}">↻ Requeue</button>${/Gemini API (403|404|429|503)|quota|tier|permission|timed out|high demand|Antigravity/i.test(m.blockedReason || "") && m.effectiveModel?.modelId !== "flash-lite-3-5" ? `<button data-recover="${m.id}" class="primary small">Switch to 3.5 Flash Lite &amp; requeue</button>` : ""}` : ""}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">🎙 ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">▶ Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
@@ -176,12 +222,16 @@ function render() {
 // missing (names only, never values), webhook URL for Meta, allowlist
 // count, recent inbound/outbox log, setup checklist.
 
+let teamNodeFilter = "";
 function renderTeam() {
   const el = $("#teamStatus"); if (!el) return;
   const status = state.teamStatus || [];
   el.innerHTML = status.length ? status.map((f) =>
-    `<div class="voice-note">${esc(f.icon)} <strong>${esc(f.name)}</strong> <span class="badge ${f.state === "working" ? "ok" : f.state === "blocked" ? "bad" : f.state === "waiting" ? "warn" : ""}">${esc(f.state)}</span> <small>working ${f.counts.working} · queued ${f.counts.queued} · helping ${f.counts.helping} · waiting on team ${f.counts.waitingOnTeam} · blocked ${f.counts.blocked} · services: ${esc(f.services.join(", "))}</small></div>`).join("")
+    `<button type="button" class="voice-note team-node ${teamNodeFilter === f.slug ? "active" : ""}" data-team-node="${esc(f.slug)}" aria-pressed="${teamNodeFilter === f.slug}" title="Tap: sirf is worker ki service requests dekho">${esc(f.icon)} <strong>${esc(f.name)}</strong> <span class="badge ${f.state === "working" ? "ok" : f.state === "blocked" ? "bad" : f.state === "waiting" ? "warn" : ""}">${esc(f.state)}</span> <small>working ${f.counts.working} · queued ${f.counts.queued} · helping ${f.counts.helping} · waiting on team ${f.counts.waitingOnTeam} · blocked ${f.counts.blocked} · services: ${esc(f.services.join(", "))}</small></button>`).join("")
+    + (teamNodeFilter ? `<button type="button" id="teamNodeClear" class="small-btn">✕ Clear team filter (${esc(teamNodeFilter)})</button>` : "")
     : '<p class="muted">Team status unavailable in this deployment.</p>';
+  el.querySelectorAll("[data-team-node]").forEach((b) => b.onclick = () => { teamNodeFilter = teamNodeFilter === b.dataset.teamNode ? "" : b.dataset.teamNode; renderTeam(); });
+  const tc = $("#teamNodeClear"); if (tc) tc.onclick = () => { teamNodeFilter = ""; renderTeam(); };
   const sel = $("#teamService");
   if (sel && document.activeElement !== sel) {
     const keep = sel.value;
@@ -189,11 +239,23 @@ function renderTeam() {
       .map((x) => `<option value="${esc(x.qualifiedId)}">${esc(x.factoryName)} — ${esc(x.name)} (${esc(x.qualifiedId)})</option>`).join("");
     if (keep) sel.value = keep;
   }
-  const reqs = [...(state.serviceRequests || [])].reverse().slice(0, 20);
+  const reqs = [...(state.serviceRequests || [])].filter((r) => !teamNodeFilter || r.fromFactory === teamNodeFilter || r.toFactory === teamNodeFilter).reverse().slice(0, 20);
   $("#teamRequests").innerHTML = reqs.length ? "<h3>Service requests — who helped whom</h3>" + reqs.map((r) =>
-    `<div class="voice-note">${esc(r.fromFactory)} → ${esc(r.toFactory)}/${esc(r.serviceId)} <span class="badge ${r.status === "done" ? "ok" : r.status === "blocked" ? "bad" : "warn"}">${esc(r.status)}</span> <small>depth ${r.depth} · quota ${r.quota?.requests ?? 0} request(s) on ${esc(r.quota?.lane || "")} lane${r.quota?.zeroModel ? " · zero-model" : ""}${r.quota?.repairException ? " · repair exception recorded" : ""}</small>${r.response?.summary ? `<br>${esc(r.response.summary)}` : ""}${r.blockedReason ? `<br><small class="err">${esc(r.blockedReason)}</small>` : ""}</div>`).join("")
+    `<div class="voice-note">${esc(r.fromFactory)} → ${esc(r.toFactory)}/${esc(r.serviceId)} <span class="badge ${r.status === "done" ? "ok" : r.status === "blocked" ? "bad" : "warn"}">${esc(r.status)}</span> <small>depth ${r.depth} · quota ${r.quota?.requests ?? 0} request(s) on ${esc(r.quota?.lane || "")} lane${r.quota?.zeroModel ? " · zero-model" : ""}${r.quota?.repairException ? " · repair exception recorded" : ""}</small>${r.response?.summary ? `<br>${esc(r.response.summary)}` : ""}${r.blockedReason ? `<br><small class="err">${esc(r.blockedReason)}</small>` : ""}${(r.rootMissionId || r.childMissionId || r.parentMissionId) ? ` <button type="button" class="small-btn" data-team-timeline="${esc(r.rootMissionId || r.childMissionId || r.parentMissionId)}">Timeline</button>` : ""}</div>`).join("")
     : '<p class="muted">Abhi koi service request nahi — pehli request upar se bhejo.</p>';
+  document.querySelectorAll("[data-team-timeline]").forEach((b) => b.onclick = () => act(async () => {
+    const t = await api(`/api/missions/${b.dataset.teamTimeline}/timeline`);
+    const wrap = $("#teamTimeline"); wrap.classList.remove("hidden");
+    $("#teamTimelineTitle").textContent = `Team timeline — ${t.mission?.title || b.dataset.teamTimeline}`;
+    $("#teamTimelineBody").innerHTML =
+      (t.missions || []).map((m) => `<div class="voice-note">◆ <strong>${esc(m.factory)}</strong> ${esc(m.title)} <span class="badge">${esc(m.status)}</span></div>`).join("") +
+      (t.events || []).map((e) => `<div class="voice-note"><small>${esc(String(e.at || "").slice(11, 19))}</small> ${esc(e.type)}${e.fromFactory ? ` · ${esc(e.fromFactory)} → ${esc(e.toFactory || "")}` : ""}${e.serviceId ? `/${esc(e.serviceId)}` : ""}${(e.detail || e.note) ? ` — ${esc(e.detail || e.note)}` : ""}</div>`).join("")
+      || '<p class="muted">Timeline khaali hai.</p>';
+    wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, null, b));
 }
+const teamTimelineCloseBtn = $("#teamTimelineClose");
+if (teamTimelineCloseBtn) teamTimelineCloseBtn.onclick = () => $("#teamTimeline")?.classList.add("hidden");
 
 function renderWhatsApp() {
   const el = $("#whatsappPanel"); if (!el) return;
@@ -220,11 +282,15 @@ function renderWhatsApp() {
     <h4>Cloud API (dusra route)</h4>
     <p>${statusBadge}</p>
     <p class="muted">Official WhatsApp Business Cloud API only — koi QR/linked-device bridge nahi (number ban ka risk). Commands quota-free hain: <code>status</code> · <code>quota</code> · <code>task code: …</code> · <code>run code</code> · <code>madad</code>. Mission done/blocked par notification jayegi.</p>
-    <p class="muted">Webhook URL (Meta mein paste karo):<br><code>${esc(webhookUrl)}</code></p>
+    <p class="muted">Webhook URL (Meta mein paste karo):<br><code>${esc(webhookUrl)}</code> <button type="button" class="small-btn" data-copy-webhook="${esc(webhookUrl)}">Copy webhook URL</button></p>
     <p class="muted">Allowlist: ${w.allowlistCount} number(s)${w.allowlistCount ? "" : " — khaali hai, koi command nahi chalegi (honest default)"}. Env: ${Object.entries(w.present).map(([k, v]) => `${v ? "✓" : "✗"} ${esc(k)}`).join(" · ")}</p>
     ${w.configured ? "" : `<details><summary>Setup checklist — Awais ko kya dena hai (tafseel WHATSAPP-SETUP.md)</summary><ol>${w.setupSteps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`}
     ${inbound ? `<h4>Recent inbound</h4>${inbound}` : '<p class="muted">Abhi koi WhatsApp message nahi aaya.</p>'}
     ${outbox ? `<h4>Outbox (replies + notifications)</h4>${outbox}` : ""}`;
+  el.querySelectorAll("[data-copy-webhook]").forEach((b) => b.onclick = () => withBusy(b, async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copyWebhook); toast("Webhook URL copy ho gaya."); }
+    catch { toast("Copy nahi ho saka — URL long-press karke copy karo.", true); }
+  }));
 }
 let logShowAll = false;
 function renderLog() {
@@ -240,7 +306,9 @@ function renderLog() {
 }
 function renderSkills() {
   const q = ($("#skillSearch").value || "").toLowerCase();
-  const skills = state.skills.filter((s) => s.factory === current && (!q || (s.name + " " + s.what + " " + s.why).toLowerCase().includes(q)));
+  const stateFilter = $("#skillStateFilter")?.value || "all";
+  const skills = state.skills.filter((s) => s.factory === current && (!q || (s.name + " " + s.what + " " + s.why).toLowerCase().includes(q))
+    && (stateFilter === "all" || (stateFilter === "starter" ? s.starter : (state.skillStates[`${current}:${s.name}`] || "shelf") === stateFilter)));
   $("#skillCount").textContent = `${skills.length} skills`;
   $("#skills").innerHTML = skills.map((s) => {
     const st = state.skillStates[`${current}:${s.name}`] || "shelf";
@@ -257,19 +325,36 @@ $("#scrim").onclick = closeDrawer;
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
 $("#logoutBtn").onclick = () => { localStorage.removeItem("beastAccessKey"); state = null; showLogin(); toast("Logged out. Access key forgotten on this device."); };
 $("#skillSearch").oninput = renderSkills;
+const skillClearBtn = $("#skillSearchClear"); if (skillClearBtn) skillClearBtn.onclick = () => { $("#skillSearch").value = ""; if ($("#skillStateFilter")) $("#skillStateFilter").value = "all"; renderSkills(); $("#skillSearch").focus(); };
+const skillFilterSel = $("#skillStateFilter"); if (skillFilterSel) skillFilterSel.onchange = renderSkills;
+const boardFilterEl = $("#boardFilter");
+if (boardFilterEl) boardFilterEl.oninput = () => { const v = boardFilterEl.value, pos = boardFilterEl.selectionStart; if (state) render(); boardFilterEl.focus(); boardFilterEl.setSelectionRange(pos, pos); };
+const boardClearBtn = $("#boardFilterClear"); if (boardClearBtn) boardClearBtn.onclick = () => { boardFilterEl.value = ""; if (state) render(); boardFilterEl.focus(); };
+// Show/hide password toggles (access key, global key, agent key)
+document.querySelectorAll("[data-toggle-password]").forEach((b) => b.onclick = () => {
+  const input = document.getElementById(b.dataset.togglePassword); if (!input) return;
+  const show = input.type === "password"; input.type = show ? "text" : "password";
+  b.textContent = show ? "Hide" : "Show"; b.setAttribute("aria-pressed", String(show));
+});
+const netRetryBtn = $("#netRetryBtn");
+if (netRetryBtn) netRetryBtn.onclick = () => withBusy(netRetryBtn, async () => {
+  try { await load(); toast("Connection wapas aa gayi."); }
+  catch (e) { if (classifyApiError(e.status) === "login") showLogin(); else showNetError(e.message); }
+});
 const logToggleBtn = $("#logToggle"); if (logToggleBtn) logToggleBtn.onclick = () => { logShowAll = !logShowAll; renderLog(); };
 $("#loginForm").onsubmit = async (e) => {
   e.preventDefault();
   localStorage.setItem("beastAccessKey", $("#accessKey").value.trim());
   $("#loginErr").textContent = "";
   try { await load(); toast("Welcome to Main Office."); }
-  catch { $("#loginErr").textContent = "Wrong access key — check and try again."; }
+  catch (e) { $("#loginErr").textContent = classifyApiError(e.status) === "login" ? "Wrong access key — check and try again." : `Connection problem: ${e.message}`; }
 };
 $("#missionForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
   act(async () => {
     const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: fd.get("title"), objective: fd.get("objective"), modelId: fd.get("modelId") || null }) });
-    e.target.reset(); await load();
+    const keepLang = $("#voiceLang").value, keepModel = $("#missionModel").value;
+    e.target.reset(); $("#voiceLang").value = keepLang; $("#missionModel").value = keepModel; await load();
     toast(r.deduplicated ? "Same task already on the board — not added twice." : "Mission added to the board.");
   });
 };
@@ -279,7 +364,7 @@ $("#teamRequestForm").onsubmit = (e) => {
   if (!serviceId || !need) { toast("Service aur need dono chahiye.", true); return; }
   act(async () => {
     const r = await api(`/api/factories/${current}/request-service`, { method: "POST", body: JSON.stringify({ serviceId, need }) });
-    e.target.reset(); await load();
+    e.target.reset(); $("#teamService").value = serviceId; await load();
     toast(r.request?.status === "done" ? `Teammate helped: ${r.request.response?.summary || "done"}` : `Service request ${r.request?.status || "filed"} — team card par dekho.`, r.request?.status === "blocked");
   });
 };
@@ -324,7 +409,7 @@ $("#waAgentAutoPoll").onchange = async (e) => {
   } } finally { waAutoPollLoop = false; }
 };
 $("#clearKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
-load().catch(showLogin);
+load().catch((e) => { if (classifyApiError(e.status) === "login") showLogin(); else showNetError(e.message); });
 // Live updates: SSE is short-lived replay on serverless (Vercel), so poll
 // /api/state as the fallback. Skips hidden tabs, login screen, and typing.
 setInterval(() => {
@@ -408,11 +493,13 @@ function listenOnce({ lang, onText, onState }) {
     for (const r of e.results) { if (r.isFinal) finalText += r[0].transcript; else interim += r[0].transcript; }
     onText((finalText + interim).trim(), Boolean(finalText));
   };
-  rec.onerror = (e) => onState(e.error === "not-allowed" || e.error === "service-not-allowed"
+  let settled = false;
+  const finish = (msg) => { if (settled) return; settled = true; onState(msg); };
+  rec.onerror = (e) => finish(e.error === "not-allowed" || e.error === "service-not-allowed"
     ? "Microphone permission denied — allow mic access in the browser, or type instead."
     : `Voice input error: ${e.error}. Typing still works.`);
-  rec.onend = () => onState(finalText ? `Heard: “${finalText.trim()}”` : "Listening stopped — nothing heard.");
-  try { rec.start(); onState("🎙 Listening… bolo"); } catch { onState("Could not start microphone."); }
+  rec.onend = () => finish(finalText ? `Heard: “${finalText.trim()}”` : "Listening stopped — nothing heard.");
+  try { rec.start(); onState("🎙 Listening… bolo"); } catch { finish("Could not start microphone."); }
   return rec;
 }
 let dictateRec = null;
@@ -439,9 +526,13 @@ $("#commandBtn").onclick = () => {
   });
   if (!commandRec) $("#commandBtn").classList.remove("listening");
 };
+let voiceCommandBusy = false;
 async function runVoiceCommand(text) {
+  if (voiceCommandBusy) return;
+  voiceCommandBusy = true;
   try { await runVoiceCommandInner(text); }
   catch (e) { $("#voiceState").textContent = `Voice command failed: ${e.message}`; toast(e.message, true); }
+  finally { voiceCommandBusy = false; }
 }
 async function runVoiceCommandInner(text) {
   const { command } = await api("/api/voice/command", { method: "POST", body: JSON.stringify({ text }) });
@@ -485,7 +576,10 @@ function renderVoiceSettings() {
   if (!canListen) { $("#dictateBtn").title = "Speech recognition not supported in this browser"; $("#commandBtn").title = $("#dictateBtn").title; }
   const scope = $("#voiceScope").value;
   const v = scope === "factory" ? voiceSettings() : (state.settings.voice || voiceSettings());
-  if (document.activeElement !== $("#voiceLang")) $("#voiceLang").value = v.lang;
+  const langCtx = scope + ":" + current;
+  if (document.activeElement !== $("#voiceLang") && renderVoiceSettings._langCtx !== langCtx) {
+    $("#voiceLang").value = v.lang; renderVoiceSettings._langCtx = langCtx;
+  }
   const voices = canSpeak ? speechSynthesis.getVoices() : [];
   const sel = $("#ttsVoice");
   if (document.activeElement !== sel) {
@@ -542,8 +636,10 @@ function renderMines() {
   const el = $("#mines"); if (!el || !state.mines) return;
   el.innerHTML = state.mines.map((m) => `<div class="skill"><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.name)}</a><p>${esc(m.what)}</p><p>${esc(m.why)}</p></div>`).join("");
 }
+const crDrafts = {}; // change-request drafts survive the 20s poll re-render
 function renderProjects() {
   const el = $("#projects"); if (!el) return;
+  el.querySelectorAll("[id^='cr-']").forEach((input) => { if (input.value) crDrafts[input.id.slice(3)] = { detail: input.value, kind: document.querySelector(`#crk-${CSS.escape(input.id.slice(3))}`)?.value || "bug" }; });
   if (!state.projects?.length) { el.innerHTML = '<p class="muted">No client projects yet — create the first one above.</p>'; return; }
   el.innerHTML = state.projects.map((p) => {
     const client = state.clients.find((c) => c.id === p.clientId);
@@ -559,29 +655,38 @@ function renderProjects() {
         <button data-report="${p.id}">Progress report</button>
         <button data-handover="${p.id}">Handover bundle</button>
       </div>
-      <div class="voice-row"><input id="cr-${p.id}" placeholder="Change request — bug or new feature detail" aria-label="Change request detail">
-      <select id="crk-${p.id}" aria-label="Change request kind"><option value="bug">bug</option><option value="feature">feature</option><option value="improvement">improvement</option></select>
+      <div class="voice-row"><input id="cr-${p.id}" placeholder="Change request — bug or new feature detail" aria-label="Change request detail" value="${esc(crDrafts[p.id]?.detail || "")}">
+      <select id="crk-${p.id}" aria-label="Change request kind">${["bug", "feature", "improvement"].map((k) => `<option value="${k}" ${crDrafts[p.id]?.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select>
       <button data-cr="${p.id}">+ Change request</button></div>
     </div>`;
   }).join("");
-  const out = (obj) => { const o = $("#projectOut"); o.classList.remove("hidden"); o.textContent = JSON.stringify(obj, null, 1); o.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
+  el.querySelectorAll("[id^='cr-']").forEach((input) => input.oninput = () => { crDrafts[input.id.slice(3)] = { detail: input.value, kind: document.querySelector(`#crk-${CSS.escape(input.id.slice(3))}`)?.value || "bug" }; });
+  const out = (obj, title = "Project output") => {
+    const wrap = $("#projectOutWrap"); wrap.classList.remove("hidden");
+    $("#projectOutTitle").textContent = title;
+    $("#projectOutSummary").textContent = obj?.nextAction || obj?.summary || obj?.stage
+      ? [obj.stage && `Stage: ${obj.stage}`, obj.summary, obj.nextAction && `Next: ${obj.nextAction}`].filter(Boolean).join(" · ")
+      : "Tafseel neeche Raw JSON mein hai — band karne ke liye ✕ Close.";
+    $("#projectOut").textContent = JSON.stringify(obj, null, 1);
+    wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
   el.querySelectorAll("[data-pipe]").forEach((b) => b.onclick = () => act(async () => {
     toast("Pipeline step — one mission, phir verify tumhara…");
     const r = await api(`/api/projects/${b.dataset.pipe}/run-pipeline`, { method: "POST", body: JSON.stringify({ step: true }) });
-    await load(); out(r); toast(r.nextAction || r.steps?.[r.steps.length - 1] || "Pipeline step done.");
+    await load(); out(r, "Pipeline step"); toast(r.nextAction || r.steps?.[r.steps.length - 1] || "Pipeline step done.");
   }));
   el.querySelectorAll("[data-gate]").forEach((b) => b.onclick = () => act(async () => {
     const [pid, gate] = b.dataset.gate.split(":");
     await api(`/api/projects/${pid}/approve`, { method: "POST", body: JSON.stringify({ gate }) }); await load();
   }, "Gate approved. Run pipeline to continue."));
-  el.querySelectorAll("[data-report]").forEach((b) => b.onclick = () => act(async () => out(await api(`/api/projects/${b.dataset.report}/report`))));
-  el.querySelectorAll("[data-handover]").forEach((b) => b.onclick = () => act(async () => out(await api(`/api/projects/${b.dataset.handover}/handover`))));
+  el.querySelectorAll("[data-report]").forEach((b) => b.onclick = () => act(async () => out(await api(`/api/projects/${b.dataset.report}/report`), "Progress report"), null, b));
+  el.querySelectorAll("[data-handover]").forEach((b) => b.onclick = () => act(async () => out(await api(`/api/projects/${b.dataset.handover}/handover`), "Handover bundle"), null, b));
   el.querySelectorAll("[data-cr]").forEach((b) => b.onclick = () => act(async () => {
     const detail = document.querySelector(`#cr-${CSS.escape(b.dataset.cr)}`).value.trim();
     if (!detail) { toast("Change request detail likho pehle.", true); return; }
     const kind = document.querySelector(`#crk-${CSS.escape(b.dataset.cr)}`).value;
     await api(`/api/projects/${b.dataset.cr}/change-requests`, { method: "POST", body: JSON.stringify({ kind, detail }) });
-    await load(); toast("Change request added — work + regression QA missions queued.");
+    delete crDrafts[b.dataset.cr]; document.querySelector(`#cr-${CSS.escape(b.dataset.cr)}`).value = ""; await load(); toast("Change request added — work + regression QA missions queued.");
   }));
 }
 $("#projectForm").onsubmit = (e) => {
@@ -593,3 +698,6 @@ $("#projectForm").onsubmit = (e) => {
     e.target.reset(); await load(); toast("Client project created — Run pipeline to start the spec mission.");
   });
 };
+
+const projectOutCloseBtn = $("#projectOutClose");
+if (projectOutCloseBtn) projectOutCloseBtn.onclick = () => $("#projectOutWrap")?.classList.add("hidden");

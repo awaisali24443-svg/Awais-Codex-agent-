@@ -218,8 +218,23 @@ Main Office ke through collaborate karti hain — 0 cross-factory imports
   GET /api/missions/:id/timeline, per-factory GET .../services +
   POST .../request-service; /api/state mein teamStatus/teamServices/
   serviceRequests. Storage: serviceRequests collection cap 300.
-- UI: #teamCard — working/waiting/blocked/idle har factory, service
-  request form, who-helped-whom list.
+- UI: #teamCard (team tab) — working/waiting/blocked/idle har factory,
+  interactive team nodes (tap = us worker ki requests filter), service
+  request form, who-helped-whom list, timeline panel + close button.
 - Limits imaandari se: triggers explicit hain (API/UI), autonomous
   mid-mission nahi (aik request ke andar model bus nahi bula sakta);
   UI click-through browser/phone par abhi verify nahi.
+
+## UI shell (Hydrogen overhaul, adopted 2026-12-26)
+- public/index.html: factoryStrip, #mobileNav tab bar, data-panel
+  work|team|projects|skills|setup, #netError+retry (login se alag),
+  board/skill filters, projectOut wrap, team timeline wrap,
+  show/hide toggles, labels; dead per-factory controls removed.
+- public/app.js: setActiveTab, classifyApiError (401=login, baqi=net),
+  showNetError, withBusy double-tap guard, crDrafts draft preservation,
+  copy webhook, listenOnce settled-once, voiceLang preserve.
+- public/styles.css: mobile bottom nav + safe-area, toast above nav,
+  44px/16px/tabular-nums, quota warn/danger, strip chips, team nodes.
+- Tests: test/ui-audit-mobile.test.js (4) — suite 141/141.
+- Deferred imaandari se: ES-module UI cutover (app.js controller rehta
+  hai), real browser/phone click-through verify baqi.

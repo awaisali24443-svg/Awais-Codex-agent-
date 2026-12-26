@@ -6,7 +6,7 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 137 tests (129 + 8 team-bus): queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 141 tests (137 + 4 ui-audit-mobile): queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
@@ -16,7 +16,8 @@ npm test    # 137 tests (129 + 8 team-bus): queue/lease/resume, quota caps, gate
             # WhatsApp webhook/allowlist/commands/outbox (test/whatsapp.test.js) +
             # Personal Agent poll/dedupe/409/401/key-vault (test/whatsapp-agent.test.js),
             # Helium findings: artifact-chaining pipeline/no-self-certify + defects (test/pipeline-helium.test.js),
-            # team bus: service catalogue/routing/lifecycle/deadlock/quota/timeline (modules/team-bus/test.js)
+            # team bus: service catalogue/routing/lifecycle/deadlock/quota/timeline (modules/team-bus/test.js),
+            # Hydrogen UI audit: tabs/mobile nav/net-error/drafts/filters (test/ui-audit-mobile.test.js)
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop

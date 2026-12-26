@@ -101,3 +101,36 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere}
 .log-entry{border-top:1px solid var(--line);padding:2px 0}
 .log-entry summary{cursor:pointer;min-height:44px;display:flex;align-items:center;overflow-wrap:anywhere}
 .log-entry pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#0d0f12;border:1px solid var(--line);border-radius:10px;padding:10px;font-size:12px}
+
+/* Hydrogen UI overhaul (2026-12-26): tabs, mobile nav, strip, filters */
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+textarea{width:100%;background:#0d0f12;color:var(--text);border:1px solid var(--line);border-radius:12px;padding:13px;margin:6px 0;min-height:44px;font-size:16px;font-family:inherit;resize:vertical}
+input,select,textarea,button,.quota-num,.meter small{font-variant-numeric:tabular-nums}
+.pw-row{display:flex;gap:8px;align-items:stretch}.pw-row input{flex:1;min-width:0}.pw-row button{margin:6px 0;min-height:44px}
+.factory-strip{display:flex;gap:8px;overflow-x:auto;padding:4px 2px 10px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.factory-strip::-webkit-scrollbar{display:none}
+.strip-chip{flex:0 0 auto;min-height:44px;border-radius:999px;padding:10px 14px;white-space:nowrap}
+.strip-chip.active{border-color:var(--amber);color:var(--amber2);background:rgba(245,166,35,.12)}
+.tab-bar{display:flex;gap:6px;margin:0 0 14px}
+.tab-bar button{flex:1;min-height:44px;border-radius:12px;padding:10px 6px}
+.tab-bar button.active{background:linear-gradient(180deg,var(--amber2),var(--amber));color:#1a1200;border-color:var(--amber);font-weight:800}
+.filter-bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.filter-bar input{flex:2;min-width:160px;width:auto}
+.filter-bar select{flex:1;min-width:130px;width:auto}
+.filter-bar .field-label{margin:0}
+.meter.warn .fill{background:linear-gradient(90deg,#f5a623,#ff8a3d)}
+.meter.danger .fill{background:linear-gradient(90deg,#ff6b6b,#ff3b3b)}
+.meter.danger .quota-num{color:var(--bad)}
+.team-node{display:block;width:100%;text-align:left;background:transparent;border:none;border-top:1px dashed var(--line);border-radius:0;padding:10px 4px;min-height:44px;font-weight:400}
+.team-node.active{background:rgba(245,166,35,.10);outline:1px solid var(--amber)}
+#teamTimeline{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
+#projectOutWrap{border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
+@media(max-width:859px){
+  .topbar{padding:6px 10px;gap:8px}
+  #drawerBtn{width:44px;height:44px}
+  main{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
+  #mobileNav{position:fixed;left:0;right:0;bottom:0;z-index:45;margin:0;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:rgba(16,19,24,.96);backdrop-filter:blur(8px);border-top:1px solid var(--line)}
+  #mobileNav button{min-height:44px}
+  .toast{bottom:calc(84px + env(safe-area-inset-bottom))}
+}
+@media(min-width:860px){#mobileNav{position:sticky;top:64px;z-index:25;background:var(--bg);padding:6px 0}}
