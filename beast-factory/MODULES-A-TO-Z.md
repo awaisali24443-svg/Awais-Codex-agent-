@@ -188,3 +188,38 @@ execution injected), `_ui.js` (allowlist), `registry.js` (composition),
 - Limits imaandari se: skills.json shared catalogue hai, engine shared
   injected hai, registry/routers composition hain — factory module apni
   identity/contract/skills/aliases/routes ka malik hai, machinery shared.
+
+## Team Bus (workers aik team — adopted 2026-12-26)
+Hydrogen project-head phase (AI Studio 136/136 reported), owner-review merge
+repo mein: `modules/team-bus/{data,backend,api,ui,test}.js`. Factories sirf
+Main Office ke through collaborate karti hain — 0 cross-factory imports
+(factory tests assert karte hain).
+- Service catalogue har factory ke data.js mein, 2 services har worker:
+  main-office triage-brief/collect-reports (zero-model, quota 0);
+  architect clarify-spec/scope-change; code implement-fix/trace-defect;
+  qa test-plan/regression-check; research verify-facts/compare-options;
+  design ui-spec/visual-asset-brief; security security-review/threat-check;
+  deploy release-check/hosting-verify; video demo-script/caption-plan;
+  study concept-brief/exam-drill. Har service: keywords + input/output
+  contract (required fields validate hote hain).
+- Routing deterministic: explicit serviceId ya keyword score; tie par
+  `routing_ambiguous` 400 + candidates (model fallback sirf signaling,
+  chhupa model call kabhi nahi).
+- Lifecycle requested → accepted → done|blocked; execute helper ka child
+  mission banata hai (parentMissionId/rootMissionId/serviceRequestId/
+  teamDepth), quota 1 request = 1 mission helper lane par, repair/
+  auto-recovery dusri request exception ke tor par record. Completed
+  response requester ke agle buildContextPack mein (teamResponses/
+  teamContext; QA/Security fresh-context mein checkTarget).
+- Deadlock protection 409: self_loop, cycle_deadlock (ancestor chain +
+  active edge), max_depth (MAX_TEAM_DEPTH 4).
+- API: GET /api/team/services|status|requests, POST /api/team/requests,
+  POST /api/team/requests/:id/accept|complete|block|execute,
+  GET /api/missions/:id/timeline, per-factory GET .../services +
+  POST .../request-service; /api/state mein teamStatus/teamServices/
+  serviceRequests. Storage: serviceRequests collection cap 300.
+- UI: #teamCard — working/waiting/blocked/idle har factory, service
+  request form, who-helped-whom list.
+- Limits imaandari se: triggers explicit hain (API/UI), autonomous
+  mid-mission nahi (aik request ke andar model bus nahi bula sakta);
+  UI click-through browser/phone par abhi verify nahi.

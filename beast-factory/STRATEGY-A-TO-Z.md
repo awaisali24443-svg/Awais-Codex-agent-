@@ -2,7 +2,7 @@
 
 Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
-Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory modules adopted locally 129/129 — deploy parent ke paas; MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
+Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory modules + team bus adopted locally 137/137 — deploy parent ke paas; MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
 
 ---
 
@@ -126,7 +126,7 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
 3. 🔄 **503 auto-recovery** — code+tests done (72/72), busy model par khud switch + complete; deploy + live-test baqi
 4. 🔄 **WhatsApp front door** — code+tests done (109/109 suite): Personal Agent route pehle (key paste/vault, poll endpoint, cron trigger parent ke paas) + Cloud API saath; deploy + Awais ki agent key paste + pehla live `status` baqi (`WHATSAPP-SETUP.md`)
 5. ⏳ **Voice phone test** — Awais ke phone par exact steps ke saath
-6. 🔄 **Helium findings** — code+tests done (109/109): artifact-chaining pipeline, webhook fail-closed (secret lazmi), vault per-cipher salt, quota lane fix, CSP, UI double-submit/prompt-hataya; deploy + live verify baqi. Boilerplate hardened; deferred imaandari se: whole-state jsonb redesign, UI ESM cutover. Modules adopted: `modules/*` + har worker ka apna `modules/factories/<slug>/` module (owner-review merge, Helium project-head phases), plan `MODULES-A-TO-Z.md`.
+6. 🔄 **Helium findings** — code+tests done (109/109): artifact-chaining pipeline, webhook fail-closed (secret lazmi), vault per-cipher salt, quota lane fix, CSP, UI double-submit/prompt-hataya; deploy + live verify baqi. Boilerplate hardened; deferred imaandari se: whole-state jsonb redesign, UI ESM cutover. Modules adopted: `modules/*` + har worker ka apna `modules/factories/<slug>/` module + `modules/team-bus/` (workers aik team: service catalogue 2/worker, Main Office routing, child missions, deadlock 409, timeline, #teamCard; Hydrogen phase, owner-review merge), plan `MODULES-A-TO-Z.md`.
 - Har fix: tests → deploy (Allow card Awais ka) → live verify → agli fix.
 
 ## P. Roz ka Kaam (operating rhythm)

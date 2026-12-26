@@ -15,7 +15,7 @@ import { Engine } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice } from "../modules/models/backend.js";
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "../modules/voice/backend.js";
-import { runNext, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
+import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "../modules/pipeline/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent } from "../modules/whatsapp/backend.js";
 
@@ -24,6 +24,7 @@ import { SKILLS_DATA, isStarter, skillsForFactory } from "../modules/skills/back
 import { handleFactoryRoute } from "../modules/factories/routers.js";
 import { isFactoryUiSlug } from "../modules/factories/_ui.js";
 import { collectReports } from "../modules/factories/main-office/backend.js";
+import * as teamBus from "../modules/team-bus/backend.js";
 const skillsData = SKILLS_DATA;
 // Storage: DATABASE_URL set -> Postgres via Neon HTTP (persistent across
 // Vercel cold starts). Unset -> JSON file: /tmp on serverless (EPHEMERAL,
@@ -153,10 +154,41 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path.startsWith("/api/factories/")) {
         const b = req.method === "POST" ? await body(req) : {};
         const r = await handleFactoryRoute(req.method, path, b,
-          { engine, store, runNext, env, fetchImpl, skillsFor: skillsForFactory, collectReports });
+          { engine, store, runNext, runMission, env, fetchImpl, skillsFor: skillsForFactory, collectReports, team: teamBus });
         if (r) { broadcast("factory", { path, status: r.status }); return json(res, r.status, r.body); }
         return json(res, 404, { error: "unknown factory route" });
       }
+      if (path === "/api/team/services" && req.method === "GET")
+        return json(res, 200, { services: teamBus.teamServices(), maxDepth: teamBus.MAX_TEAM_DEPTH });
+      if (path === "/api/team/status" && req.method === "GET")
+        return json(res, 200, { teamStatus: teamBus.teamStatus(store) });
+      if (path === "/api/team/requests" && req.method === "GET")
+        return json(res, 200, { serviceRequests: teamBus.listServiceRequests(store,
+          { factory: url.searchParams.get("factory"), status: url.searchParams.get("status") }) });
+      if (path === "/api/team/requests" && req.method === "POST") {
+        const b = await body(req);
+        const { request } = teamBus.createServiceRequest(engine, b);
+        broadcast("team", { requestId: request.id, status: request.status });
+        if (b.execute === true) {
+          const r = await teamBus.executeServiceRequest(engine, request.id, { runMission, env, fetchImpl });
+          return json(res, 201, r);
+        }
+        return json(res, 201, { request });
+      }
+      const teamMatch = path.match(/^\/api\/team\/requests\/([\w-]+)\/(accept|complete|block|execute)$/);
+      if (teamMatch && req.method === "POST") {
+        const b = await body(req);
+        const [, id, action] = teamMatch;
+        const r = action === "accept" ? teamBus.acceptServiceRequest(engine, id)
+          : action === "complete" ? teamBus.completeServiceRequest(engine, id, b)
+          : action === "block" ? teamBus.blockServiceRequest(engine, id, b.reason || "")
+          : await teamBus.executeServiceRequest(engine, id, { runMission, env, fetchImpl });
+        broadcast("team", { requestId: id, action });
+        return json(res, 200, r);
+      }
+      const timelineMatch = path.match(/^\/api\/missions\/([\w-]+)\/timeline$/);
+      if (timelineMatch && req.method === "GET")
+        return json(res, 200, teamBus.missionTimeline(store, timelineMatch[1]));
       if (path === "/api/state" && req.method === "GET") {
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...m, voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
@@ -176,6 +208,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             factoryVoice: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveVoiceSettings(store, f.slug)])),
             globalKeyHint: store.data.settings.globalKeyHint, keyConfigured: Boolean(resolveApiKey(store, env).key), keySource: resolveApiKey(store, env).source, perFactoryKeysActive: false, mock: env.BEAST_MOCK === "1" },
           whatsapp: whatsappPanelState(store, env),
+          teamStatus: teamBus.teamStatus(store), teamServices: teamBus.teamServices(),
+          serviceRequests: teamBus.listServiceRequests(store).slice(-100),
           runLog: store.all("runLog").slice(-100),
         });
       }
@@ -385,7 +419,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       return json(res, 404, { error: "not found" });
     } catch (e) {
-      return json(res, e.statusCode || (/not found/.test(e.message) ? 404 : 400), { error: redactDbError(e, env.DATABASE_URL) });
+      return json(res, e.statusCode || (/not found/.test(e.message) ? 404 : 400), { error: redactDbError(e, env.DATABASE_URL), ...(e.code ? { code: e.code } : {}), ...(e.candidates ? { candidates: e.candidates } : {}), ...(e.missing ? { missing: e.missing } : {}), ...(e.modelFallback ? { modelFallback: e.modelFallback } : {}) });
     }
   });
   const server = createServer(handler);

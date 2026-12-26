@@ -170,10 +170,31 @@ function render() {
   renderLog();
   renderProjects(); renderMines();
   renderWhatsApp();
+  renderTeam();
 }
 // WhatsApp front door panel: configured or exactly which env names are
 // missing (names only, never values), webhook URL for Meta, allowlist
 // count, recent inbound/outbox log, setup checklist.
+
+function renderTeam() {
+  const el = $("#teamStatus"); if (!el) return;
+  const status = state.teamStatus || [];
+  el.innerHTML = status.length ? status.map((f) =>
+    `<div class="voice-note">${esc(f.icon)} <strong>${esc(f.name)}</strong> <span class="badge ${f.state === "working" ? "ok" : f.state === "blocked" ? "bad" : f.state === "waiting" ? "warn" : ""}">${esc(f.state)}</span> <small>working ${f.counts.working} · queued ${f.counts.queued} · helping ${f.counts.helping} · waiting on team ${f.counts.waitingOnTeam} · blocked ${f.counts.blocked} · services: ${esc(f.services.join(", "))}</small></div>`).join("")
+    : '<p class="muted">Team status unavailable in this deployment.</p>';
+  const sel = $("#teamService");
+  if (sel && document.activeElement !== sel) {
+    const keep = sel.value;
+    sel.innerHTML = (state.teamServices || []).filter((x) => x.factory !== current)
+      .map((x) => `<option value="${esc(x.qualifiedId)}">${esc(x.factoryName)} — ${esc(x.name)} (${esc(x.qualifiedId)})</option>`).join("");
+    if (keep) sel.value = keep;
+  }
+  const reqs = [...(state.serviceRequests || [])].reverse().slice(0, 20);
+  $("#teamRequests").innerHTML = reqs.length ? "<h3>Service requests — who helped whom</h3>" + reqs.map((r) =>
+    `<div class="voice-note">${esc(r.fromFactory)} → ${esc(r.toFactory)}/${esc(r.serviceId)} <span class="badge ${r.status === "done" ? "ok" : r.status === "blocked" ? "bad" : "warn"}">${esc(r.status)}</span> <small>depth ${r.depth} · quota ${r.quota?.requests ?? 0} request(s) on ${esc(r.quota?.lane || "")} lane${r.quota?.zeroModel ? " · zero-model" : ""}${r.quota?.repairException ? " · repair exception recorded" : ""}</small>${r.response?.summary ? `<br>${esc(r.response.summary)}` : ""}${r.blockedReason ? `<br><small class="err">${esc(r.blockedReason)}</small>` : ""}</div>`).join("")
+    : '<p class="muted">Abhi koi service request nahi — pehli request upar se bhejo.</p>';
+}
+
 function renderWhatsApp() {
   const el = $("#whatsappPanel"); if (!el) return;
   const w = state.whatsapp;
@@ -250,6 +271,16 @@ $("#missionForm").onsubmit = (e) => {
     const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: fd.get("title"), objective: fd.get("objective"), modelId: fd.get("modelId") || null }) });
     e.target.reset(); await load();
     toast(r.deduplicated ? "Same task already on the board — not added twice." : "Mission added to the board.");
+  });
+};
+$("#teamRequestForm").onsubmit = (e) => {
+  e.preventDefault();
+  const serviceId = $("#teamService").value, need = $("#teamNeed").value.trim();
+  if (!serviceId || !need) { toast("Service aur need dono chahiye.", true); return; }
+  act(async () => {
+    const r = await api(`/api/factories/${current}/request-service`, { method: "POST", body: JSON.stringify({ serviceId, need }) });
+    e.target.reset(); await load();
+    toast(r.request?.status === "done" ? `Teammate helped: ${r.request.response?.summary || "done"}` : `Service request ${r.request?.status || "filed"} — team card par dekho.`, r.request?.status === "blocked");
   });
 };
 $("#runNext").onclick = () => act(async () => {

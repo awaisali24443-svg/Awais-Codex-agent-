@@ -32,9 +32,88 @@ export const FACTORY = {
     "tester",
     "test"
   ],
+  "services": [
+    {
+      "id": "test-plan",
+      "name": "Test plan",
+      "description": "Produce a risk-based test plan with exact cases.",
+      "keywords": [
+        "test plan",
+        "test cases",
+        "qa plan",
+        "testing strategy"
+      ],
+      "input": {
+        "required": [
+          "feature"
+        ],
+        "properties": {
+          "feature": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "cases",
+          "risks"
+        ],
+        "properties": {
+          "cases": {
+            "type": "string"
+          },
+          "risks": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    },
+    {
+      "id": "regression-check",
+      "name": "Regression check",
+      "description": "Check a change for regressions fresh-context.",
+      "keywords": [
+        "regression",
+        "recheck",
+        "verify fix",
+        "qa check"
+      ],
+      "input": {
+        "required": [
+          "change"
+        ],
+        "properties": {
+          "change": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "verdict",
+          "evidence",
+          "failures"
+        ],
+        "properties": {
+          "verdict": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "failures": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    }
+  ],
   "stateShape": {
     "missions": "missions.factory",
     "skillStates": "skillStates.factory",
+    "serviceRequests": "serviceRequests.toFactory/fromFactory",
     "settings": [
       "factoryModels",
       "factoryVoice"

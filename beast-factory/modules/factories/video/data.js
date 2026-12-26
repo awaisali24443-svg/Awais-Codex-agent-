@@ -31,9 +31,88 @@ export const FACTORY = {
     "youtube",
     "tiktok"
   ],
+  "services": [
+    {
+      "id": "demo-script",
+      "name": "Demo script",
+      "description": "Write a timed demo script with hook and shots.",
+      "keywords": [
+        "demo script",
+        "video script",
+        "voiceover script",
+        "shot list"
+      ],
+      "input": {
+        "required": [
+          "topic"
+        ],
+        "properties": {
+          "topic": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "script",
+          "shots"
+        ],
+        "properties": {
+          "script": {
+            "type": "string"
+          },
+          "shots": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    },
+    {
+      "id": "caption-plan",
+      "name": "Caption plan",
+      "description": "Plan captions, titles and posting package.",
+      "keywords": [
+        "captions",
+        "subtitle plan",
+        "title tags",
+        "posting package"
+      ],
+      "input": {
+        "required": [
+          "video"
+        ],
+        "properties": {
+          "video": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "captions",
+          "title",
+          "tags"
+        ],
+        "properties": {
+          "captions": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    }
+  ],
   "stateShape": {
     "missions": "missions.factory",
     "skillStates": "skillStates.factory",
+    "serviceRequests": "serviceRequests.toFactory/fromFactory",
     "settings": [
       "factoryModels",
       "factoryVoice"

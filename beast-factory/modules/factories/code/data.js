@@ -33,9 +33,94 @@ export const FACTORY = {
     "developer",
     "programming"
   ],
+  "services": [
+    {
+      "id": "implement-fix",
+      "name": "Implement fix",
+      "description": "Implement a bounded code fix as sole writer.",
+      "keywords": [
+        "implement",
+        "code fix",
+        "build feature",
+        "write code",
+        "fix bug"
+      ],
+      "input": {
+        "required": [
+          "task"
+        ],
+        "properties": {
+          "task": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "summary",
+          "artifacts",
+          "evidence"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
+          "artifacts": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    },
+    {
+      "id": "trace-defect",
+      "name": "Trace defect",
+      "description": "Trace a defect to root cause with file-level evidence.",
+      "keywords": [
+        "trace defect",
+        "root cause",
+        "debug",
+        "why failing",
+        "stack trace"
+      ],
+      "input": {
+        "required": [
+          "defect"
+        ],
+        "properties": {
+          "defect": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "rootCause",
+          "evidence",
+          "fixPlan"
+        ],
+        "properties": {
+          "rootCause": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "fixPlan": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    }
+  ],
   "stateShape": {
     "missions": "missions.factory",
     "skillStates": "skillStates.factory",
+    "serviceRequests": "serviceRequests.toFactory/fromFactory",
     "settings": [
       "factoryModels",
       "factoryVoice"

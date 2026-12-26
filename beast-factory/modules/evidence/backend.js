@@ -25,6 +25,26 @@ export function formatUpstreamContext(artifacts) {
     (a.evidence.length ? `\nEvidence: ${a.evidence.join("; ")}` : "") +
     (a.risks.length ? `\nRisks: ${a.risks.join("; ")}` : "")).join("\n---\n");
 }
+
+// Team-bus responses: completed service requests for THIS mission feed its
+// next context pack (who helped, with what). Read directly from the store
+// collection — evidence never imports team-bus (no cycle), factories never
+// import each other; Main Office routed the request.
+export function buildTeamResponses(store, mission) {
+  const all = store.data?.serviceRequests || [];
+  return all.filter((r) => r.parentMissionId === mission.id && r.status === "done")
+    .map((r) => ({ requestId: r.id, fromFactory: r.fromFactory, toFactory: r.toFactory,
+      serviceId: r.serviceId, childMissionId: r.childMissionId || null,
+      summary: r.response?.summary || "", artifacts: r.response?.artifacts || [],
+      evidence: r.response?.evidence || [], output: r.response?.output || null }));
+}
+export function formatTeamContext(responses) {
+  if (!responses?.length) return "";
+  return responses.map((r) => `[team ${r.toFactory}/${r.serviceId}] ${r.summary}` +
+    (r.artifacts.length ? `\nArtifacts: ${r.artifacts.join("; ")}` : "") +
+    (r.evidence.length ? `\nEvidence: ${r.evidence.join("; ")}` : "")).join("\n---\n");
+}
+
 export function buildContextPack(store, mission, env = process.env) {
   const f = factoryBySlug(mission.factory);
   const project = mission.projectId ? store.get("projects", mission.projectId) : null;
@@ -35,14 +55,16 @@ export function buildContextPack(store, mission, env = process.env) {
   const skills = selectSkills(store, mission.factory); // deterministic, no model call
   const upstreamArtifacts = buildUpstreamArtifacts(store, mission);
   const upstreamContext = formatUpstreamContext(upstreamArtifacts);
+  const teamResponses = buildTeamResponses(store, mission);
+  const teamContext = formatTeamContext(teamResponses);
   return {
-    upstreamArtifacts, upstreamContext,
+    upstreamArtifacts, upstreamContext, teamResponses, teamContext,
     skills, skillsGuidance: skillsGuidanceBlock(skills),
     factory: f.slug, contract: f.mission, rules: f.rules, lane: mission.lane,
     model: resolveModel(store, { factory: mission.factory, mission }, env),
     title: mission.title, objective: mission.objective,
     context: fresh ? "" : mission.context,
-    checkTarget: fresh ? [mission.context, upstreamContext].filter(Boolean).join("\n\nVERIFIED UPSTREAM ARTIFACTS TO CHECK:\n") : "",
+    checkTarget: fresh ? [mission.context, upstreamContext, teamContext].filter(Boolean).join("\n\nVERIFIED UPSTREAM ARTIFACTS TO CHECK (incl. team responses):\n") : "",
     client: client ? { name: client.name, business: client.business } : null,
     project: project ? { name: project.name, stage: project.stage } : null,
     checkpoint: mission.checkpoint,
@@ -162,5 +184,5 @@ export function rawReplySnippet(text, apiKey = "") {
   return s.length > 300 ? `${s.slice(0, 300)}…` : s;
 }
 export function buildPrompt(pack) {
-  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):\n${pack.upstreamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
+  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):\n${pack.upstreamContext}\n` : ""}${pack.teamContext && !pack.checkTarget ? `TEAM RESPONSES (teammates already helped — build on these, do not redo them):\n${pack.teamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
 }

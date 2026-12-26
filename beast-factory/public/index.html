@@ -56,6 +56,20 @@
       </form>
       <div id="board" class="board"></div>
     </section>
+    <section class="card" id="teamCard">
+      <h2>Team — workers helping workers</h2>
+      <p class="muted">Har worker dusre worker se service maang sakta hai — sab Main Office (team bus) ke through, koi factory dusri ko direct nahi bulati. Status: working · waiting · blocked · idle.</p>
+      <div id="teamStatus"></div>
+      <h3>Ask a teammate for help</h3>
+      <form id="teamRequestForm">
+        <label class="field-label" for="teamService">Service (teammate)</label>
+        <select id="teamService"></select>
+        <label class="field-label" for="teamNeed">Need — kya chahiye</label>
+        <input id="teamNeed" placeholder="e.g. verify these facts with sources" maxlength="500" required>
+        <button class="primary small">Request service via Main Office</button>
+      </form>
+      <div id="teamRequests"></div>
+    </section>
     <section class="card" id="voiceCard">
       <h2>Voice control</h2>
       <p class="muted">Bolo: “open Code Factory” · “create task …” · “run task” · “status batao”. Commands are parsed in code — no model quota used.</p>

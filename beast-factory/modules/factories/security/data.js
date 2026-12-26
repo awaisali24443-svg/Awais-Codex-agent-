@@ -30,9 +30,88 @@ export const FACTORY = {
     "secure",
     "hifazat"
   ],
+  "services": [
+    {
+      "id": "security-review",
+      "name": "Security review",
+      "description": "Fresh-context security review of code or design.",
+      "keywords": [
+        "security review",
+        "vulnerability",
+        "auth check",
+        "secrets audit"
+      ],
+      "input": {
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "target": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "findings",
+          "severity",
+          "fixes"
+        ],
+        "properties": {
+          "findings": {
+            "type": "string"
+          },
+          "severity": {
+            "type": "string"
+          },
+          "fixes": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    },
+    {
+      "id": "threat-check",
+      "name": "Threat check",
+      "description": "Threat-model a feature: actors, abuse cases, controls.",
+      "keywords": [
+        "threat model",
+        "abuse case",
+        "attack surface",
+        "threat check"
+      ],
+      "input": {
+        "required": [
+          "feature"
+        ],
+        "properties": {
+          "feature": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "threats",
+          "controls"
+        ],
+        "properties": {
+          "threats": {
+            "type": "string"
+          },
+          "controls": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    }
+  ],
   "stateShape": {
     "missions": "missions.factory",
     "skillStates": "skillStates.factory",
+    "serviceRequests": "serviceRequests.toFactory/fromFactory",
     "settings": [
       "factoryModels",
       "factoryVoice"

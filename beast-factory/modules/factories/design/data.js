@@ -28,9 +28,89 @@ export const FACTORY = {
     "poster",
     "thumbnail"
   ],
+  "services": [
+    {
+      "id": "ui-spec",
+      "name": "UI spec",
+      "description": "Specify layout, states and interaction for a screen.",
+      "keywords": [
+        "ui spec",
+        "layout",
+        "screen design",
+        "ux flow",
+        "interface"
+      ],
+      "input": {
+        "required": [
+          "screen"
+        ],
+        "properties": {
+          "screen": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "layout",
+          "states",
+          "interactions"
+        ],
+        "properties": {
+          "layout": {
+            "type": "string"
+          },
+          "states": {
+            "type": "string"
+          },
+          "interactions": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    },
+    {
+      "id": "visual-asset-brief",
+      "name": "Visual asset brief",
+      "description": "Brief a visual asset: subject, style, size, text.",
+      "keywords": [
+        "visual asset",
+        "thumbnail brief",
+        "image brief",
+        "poster design"
+      ],
+      "input": {
+        "required": [
+          "asset"
+        ],
+        "properties": {
+          "asset": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "brief",
+          "specs"
+        ],
+        "properties": {
+          "brief": {
+            "type": "string"
+          },
+          "specs": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    }
+  ],
   "stateShape": {
     "missions": "missions.factory",
     "skillStates": "skillStates.factory",
+    "serviceRequests": "serviceRequests.toFactory/fromFactory",
     "settings": [
       "factoryModels",
       "factoryVoice"

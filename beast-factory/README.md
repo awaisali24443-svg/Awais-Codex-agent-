@@ -6,7 +6,7 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 129 tests (109 + 20 factory-module): queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 137 tests (129 + 8 team-bus): queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
@@ -15,7 +15,8 @@ npm test    # 129 tests (109 + 20 factory-module): queue/lease/resume, quota cap
             # evidence reliability (test/evidence.test.js),
             # WhatsApp webhook/allowlist/commands/outbox (test/whatsapp.test.js) +
             # Personal Agent poll/dedupe/409/401/key-vault (test/whatsapp-agent.test.js),
-            # Helium findings: artifact-chaining pipeline/no-self-certify + defects (test/pipeline-helium.test.js)
+            # Helium findings: artifact-chaining pipeline/no-self-certify + defects (test/pipeline-helium.test.js),
+            # team bus: service catalogue/routing/lifecycle/deadlock/quota/timeline (modules/team-bus/test.js)
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop
@@ -91,6 +92,24 @@ run, stage is monotonic, `step:true` runs one mission per call with a
 fails closed without `WHATSAPP_APP_SECRET` (503; dev bypass
 `WHATSAPP_ALLOW_UNSIGNED_WEBHOOK=1`); Personal Agent poll unaffected.
 Deferred honestly: boilerplate production rewrite, whole-state jsonb redesign.
+
+## Team bus (workers helping workers, through Main Office)
+Every factory offers 2 services in its `modules/factories/<slug>/data.js`
+(e.g. research `verify-facts`, qa `test-plan`, security `security-review`;
+Main Office `triage-brief`/`collect-reports` are zero-model, quota 0).
+A worker that needs help files a service request — factories never import
+or call each other; Main Office routes (explicit service or deterministic
+keywords; ambiguous = `routing_ambiguous` 400, no hidden model call), the
+helper runs a child mission (1 request = 1 mission on the helper lane,
+repair exception recorded), and the completed response feeds the
+requester's next context pack. Deadlock protection: `self_loop`,
+`cycle_deadlock`, `max_depth` (4) all 409. API: `GET /api/team/services|
+status|requests`, `POST /api/team/requests[/:id/accept|complete|block|
+execute]`, `GET /api/missions/:id/timeline`, per-factory `GET
+/api/factories/:slug/services` + `POST .../request-service`; control room
+`#teamCard` shows working/waiting/blocked/idle. Honest limits: triggers
+are explicit (API/UI), not autonomous mid-mission; UI click-through not
+yet browser/phone verified.
 
 ## Deploy notes
 Any free Node host works (`npm start`, health `/healthz`). Render free tier

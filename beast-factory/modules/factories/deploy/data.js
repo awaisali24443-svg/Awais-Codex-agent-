@@ -35,9 +35,84 @@ export const FACTORY = {
     "hosting",
     "live"
   ],
+  "services": [
+    {
+      "id": "release-check",
+      "name": "Release check",
+      "description": "Pre-release checklist: env, migrations, rollback.",
+      "keywords": [
+        "release check",
+        "deploy checklist",
+        "go live",
+        "rollback plan"
+      ],
+      "input": {
+        "required": [
+          "release"
+        ],
+        "properties": {
+          "release": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "checklist",
+          "blockers"
+        ],
+        "properties": {
+          "checklist": {
+            "type": "string"
+          },
+          "blockers": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    },
+    {
+      "id": "hosting-verify",
+      "name": "Hosting verify",
+      "description": "Verify hosting, health endpoint and live surface.",
+      "keywords": [
+        "hosting verify",
+        "live check",
+        "health check",
+        "domain verify"
+      ],
+      "input": {
+        "required": [
+          "target"
+        ],
+        "properties": {
+          "target": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "verdict",
+          "evidence"
+        ],
+        "properties": {
+          "verdict": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    }
+  ],
   "stateShape": {
     "missions": "missions.factory",
     "skillStates": "skillStates.factory",
+    "serviceRequests": "serviceRequests.toFactory/fromFactory",
     "settings": [
       "factoryModels",
       "factoryVoice"

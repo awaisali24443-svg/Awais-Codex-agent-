@@ -28,9 +28,93 @@ export const FACTORY = {
     "designer plan",
     "naksha"
   ],
+  "services": [
+    {
+      "id": "clarify-spec",
+      "name": "Clarify spec",
+      "description": "Clarify architecture, scope, data model and acceptance criteria.",
+      "keywords": [
+        "spec",
+        "architecture",
+        "scope",
+        "data model",
+        "clarify design"
+      ],
+      "input": {
+        "required": [
+          "question"
+        ],
+        "properties": {
+          "question": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "spec",
+          "decisions",
+          "risks"
+        ],
+        "properties": {
+          "spec": {
+            "type": "string"
+          },
+          "decisions": {
+            "type": "string"
+          },
+          "risks": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    },
+    {
+      "id": "scope-change",
+      "name": "Scope change",
+      "description": "Assess impact of a scope change on plan and build order.",
+      "keywords": [
+        "scope change",
+        "change impact",
+        "new feature impact",
+        "plan change"
+      ],
+      "input": {
+        "required": [
+          "change"
+        ],
+        "properties": {
+          "change": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "impact",
+          "plan",
+          "risks"
+        ],
+        "properties": {
+          "impact": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "string"
+          },
+          "risks": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    }
+  ],
   "stateShape": {
     "missions": "missions.factory",
     "skillStates": "skillStates.factory",
+    "serviceRequests": "serviceRequests.toFactory/fromFactory",
     "settings": [
       "factoryModels",
       "factoryVoice"

@@ -36,7 +36,7 @@ export function createFactoryBackend(factory) {
 }
 
 // Route table for one factory. ctx injected by server composition root:
-// { engine, store, runNext, env, fetchImpl, skillsFor, collectReports }
+// { engine, store, runNext, runMission, env, fetchImpl, skillsFor, collectReports, team }
 // Handlers return { status, body } or null when the route does not match;
 // server.js owns auth, body parsing, flush and JSON writing.
 export function factoryRoutes(factory, ctx) {
@@ -61,6 +61,18 @@ export function factoryRoutes(factory, ctx) {
           projectId: typeof b?.projectId === "string" ? b.projectId : null, env: ctx.env, fetchImpl: ctx.fetchImpl });
         return { status: 200, body: { ok: r.ok, reason: r.reason || null, detail: r.detail || null,
           mission: r.mission || null, evidence: r.evidence || null } };
+      } },
+    { method: "GET", path: `${base}/services`, handler: async () => ({
+        status: 200, body: { factory: factory.slug, services: ctx.team.servicesForFactory(factory.slug) } }) },
+    { method: "POST", path: `${base}/request-service`, handler: async (b) => {
+        // This factory asks a teammate for help — through Main Office/team
+        // bus only, never a sibling import. Execute immediately unless the
+        // caller asks to only file the request (execute:false).
+        const { request } = ctx.team.createServiceRequest(ctx.engine, { ...b, fromFactory: factory.slug });
+        if (b?.execute === false) return { status: 201, body: { request } };
+        const r = await ctx.team.executeServiceRequest(ctx.engine, request.id,
+          { runMission: ctx.runMission, env: ctx.env, fetchImpl: ctx.fetchImpl });
+        return { status: 201, body: r };
       } },
     ...(factory.slug === "main-office" ? [
       { method: "GET", path: `${base}/reports`, handler: async () => ({

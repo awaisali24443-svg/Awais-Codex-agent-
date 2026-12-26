@@ -69,7 +69,7 @@ export class Engine {
   }
 
   // ---- missions ----------------------------------------------------------
-  createMission({ clientId = null, projectId = null, factory, title, objective, context = "", idempotencyKey = null, kind = "task", modelId = null }) {
+  createMission({ clientId = null, projectId = null, factory, title, objective, context = "", idempotencyKey = null, kind = "task", modelId = null, parentMissionId = null, rootMissionId = null, serviceRequestId = null, teamDepth = 0, teamService = null }) {
     const f = factoryBySlug(factory);
     if (!f) throw new Error(`unknown factory: ${factory}`);
     if (typeof title !== "string" || !title.trim()) throw new Error("title is required");
@@ -78,7 +78,7 @@ export class Engine {
     if (objective.trim().length > 4000) throw new Error("objective too long (max 4000 characters)");
     if (typeof context !== "string") throw new Error("context must be text");
     if (context.length > 20000) throw new Error("context too long (max 20000 characters)");
-    if (!["task", "change-request", "regression"].includes(kind)) throw new Error(`unknown mission kind: ${kind}`);
+    if (!["task", "change-request", "regression", "team-service"].includes(kind)) throw new Error(`unknown mission kind: ${kind}`);
     if (idempotencyKey != null && (typeof idempotencyKey !== "string" || idempotencyKey.length > 200)) throw new Error("bad idempotencyKey");
     // estimate is NOT client-controlled: one request = one quota unit.
     // (A client-sent estimate of 0/-50 previously bypassed quota entirely.)
@@ -103,6 +103,7 @@ export class Engine {
       status: "queued", lane: f.lane, estimate, idempotencyKey: key,
       lease: null, attempts: 0, checkpoint: null, evidence: null, result: null, blockedReason: null,
       requestCount: 0, requests: [], skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [], antigravity: null,
+      parentMissionId, rootMissionId: rootMissionId || parentMissionId || null, serviceRequestId, teamDepth, teamService,
     });
     this.store.log("mission.created", { missionId: mission.id, factory, lane: f.lane, estimate, modelId });
     return { mission, deduplicated: false };
@@ -142,6 +143,26 @@ export class Engine {
       return claimed;
     }
     return null;
+  }
+  // Claim one specific queued mission (team-bus child execution must run
+  // THAT mission, not whatever is next in the helper factory queue).
+  claimMission(missionId, workerId = "main-office", { leaseMs = 120000 } = {}) {
+    const now = Date.now();
+    const m = this.store.get("missions", missionId);
+    if (!m) throw new Error("mission not found");
+    if (this.inFlight.has(m.id)) return null;
+    if (!(m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now)))) return null;
+    if (m.factory === "code" && m.projectId) {
+      const other = this.store.all("missions", (x) => x.id !== m.id && x.factory === "code" && x.projectId === m.projectId && x.status === "running" && x.lease?.expiresAt >= now)[0];
+      if (other) return null;
+    }
+    const resumed = m.status === "running";
+    const claimed = this.store.update("missions", m.id, {
+      status: "running", attempts: m.attempts + 1,
+      lease: { owner: workerId, expiresAt: now + leaseMs, heartbeatAt: now },
+    });
+    this.store.log(resumed ? "mission.resumed" : "mission.claimed", { missionId: m.id, workerId, checkpointStage: m.checkpoint?.stage || null });
+    return claimed;
   }
   heartbeat(missionId, workerId, leaseMs = 120000) {
     const m = this.store.get("missions", missionId);

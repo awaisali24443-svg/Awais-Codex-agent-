@@ -28,9 +28,89 @@ export const FACTORY = {
     "khoj",
     "talash"
   ],
+  "services": [
+    {
+      "id": "verify-facts",
+      "name": "Verify facts",
+      "description": "Verify facts against sources and flag uncertainty.",
+      "keywords": [
+        "verify facts",
+        "fact check",
+        "sources",
+        "is this true",
+        "research"
+      ],
+      "input": {
+        "required": [
+          "claim"
+        ],
+        "properties": {
+          "claim": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "verdict",
+          "sources",
+          "uncertainty"
+        ],
+        "properties": {
+          "verdict": {
+            "type": "string"
+          },
+          "sources": {
+            "type": "string"
+          },
+          "uncertainty": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    },
+    {
+      "id": "compare-options",
+      "name": "Compare options",
+      "description": "Compare options with pros, cons and a recommendation.",
+      "keywords": [
+        "compare options",
+        "pros cons",
+        "which is better",
+        "alternatives"
+      ],
+      "input": {
+        "required": [
+          "options"
+        ],
+        "properties": {
+          "options": {
+            "type": "string"
+          }
+        }
+      },
+      "output": {
+        "required": [
+          "comparison",
+          "recommendation"
+        ],
+        "properties": {
+          "comparison": {
+            "type": "string"
+          },
+          "recommendation": {
+            "type": "string"
+          }
+        }
+      },
+      "handler": "model"
+    }
+  ],
   "stateShape": {
     "missions": "missions.factory",
     "skillStates": "skillStates.factory",
+    "serviceRequests": "serviceRequests.toFactory/fromFactory",
     "settings": [
       "factoryModels",
       "factoryVoice"
