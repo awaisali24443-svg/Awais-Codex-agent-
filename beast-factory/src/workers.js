@@ -8,16 +8,23 @@ import { resolveModel, autoRecoveryFallback } from "./models.js";
 import { selectSkills, skillsGuidanceBlock } from "./skills.js";
 
 // ---- vault (global key only; per-factory keys are an INACTIVE phase) -----
-function vaultKey(secret) { return scryptSync(secret, "beast-factory-vault", 32); }
+// Per-cipher random salt (Helium defect fix 2026-12-26: static salt).
+// New format v2.<salt>.<iv>.<tag>.<enc>; legacy 3-part ciphers (static
+// salt "beast-factory-vault") still decrypt so existing vault keys migrate
+// gracefully — they are re-encrypted in v2 format next time they are saved.
+function vaultKey(secret, salt) { return scryptSync(secret, salt, 32); }
 export function encryptSecret(plain, secret) {
-  const iv = randomBytes(12);
-  const c = createCipheriv("aes-256-gcm", vaultKey(secret), iv);
+  const salt = randomBytes(16), iv = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", vaultKey(secret, salt), iv);
   const enc = Buffer.concat([c.update(plain, "utf8"), c.final()]);
-  return [iv.toString("base64"), c.getAuthTag().toString("base64"), enc.toString("base64")].join(".");
+  return ["v2", salt.toString("base64"), iv.toString("base64"), c.getAuthTag().toString("base64"), enc.toString("base64")].join(".");
 }
 export function decryptSecret(cipher, secret) {
-  const [iv, tag, enc] = cipher.split(".").map((s) => Buffer.from(s, "base64"));
-  const d = createDecipheriv("aes-256-gcm", vaultKey(secret), iv);
+  const parts = String(cipher).split(".");
+  const [salt, iv, tag, enc] = parts[0] === "v2"
+    ? parts.slice(1).map((x) => Buffer.from(x, "base64"))
+    : ["beast-factory-vault", ...parts.map((x) => Buffer.from(x, "base64"))];
+  const d = createDecipheriv("aes-256-gcm", vaultKey(secret, salt), iv);
   d.setAuthTag(tag);
   return Buffer.concat([d.update(enc), d.final()]).toString("utf8");
 }
@@ -31,6 +38,31 @@ export function resolveApiKey(store, env = process.env) {
 }
 
 // ---- context pack + evidence contract ------------------------------------
+// Artifact chaining (Helium AI Studio finding 2026-12-26): a project
+// mission receives the REAL verified output of its upstream missions, not
+// a feature-name list. QA/Security stay fresh-context: upstream artifacts
+// arrive as checkTarget (the thing to check), never as writer reasoning.
+export const UPSTREAM_DEPENDENCIES = {
+  architect: [], code: ["architect"],
+  qa: ["architect", "code"], security: ["architect", "code"], video: ["architect", "code"],
+  deploy: ["architect", "code", "qa", "security", "video"],
+};
+export function buildUpstreamArtifacts(store, mission) {
+  if (!mission.projectId) return [];
+  const deps = UPSTREAM_DEPENDENCIES[mission.factory];
+  if (!deps) return [];
+  return store.all("missions", (m) => m.projectId === mission.projectId && m.id !== mission.id
+      && deps.includes(m.factory) && m.status === "done" && m.evidence)
+    .map((m) => ({ factory: m.factory, title: m.title, summary: m.evidence.summary || "",
+      artifacts: m.evidence.artifacts || [], evidence: m.evidence.evidence || [], risks: m.evidence.risks || [] }));
+}
+export function formatUpstreamContext(artifacts) {
+  if (!artifacts?.length) return "";
+  return artifacts.map((a) => `[${a.factory}] ${a.title}\nSummary: ${a.summary}` +
+    (a.artifacts.length ? `\nArtifacts: ${a.artifacts.join("; ")}` : "") +
+    (a.evidence.length ? `\nEvidence: ${a.evidence.join("; ")}` : "") +
+    (a.risks.length ? `\nRisks: ${a.risks.join("; ")}` : "")).join("\n---\n");
+}
 export function buildContextPack(store, mission, env = process.env) {
   const f = factoryBySlug(mission.factory);
   const project = mission.projectId ? store.get("projects", mission.projectId) : null;
@@ -39,13 +71,16 @@ export function buildContextPack(store, mission, env = process.env) {
   // reasoning — only the objective and the artifact summary to check.
   const fresh = ["qa", "security"].includes(mission.factory);
   const skills = selectSkills(store, mission.factory); // deterministic, no model call
+  const upstreamArtifacts = buildUpstreamArtifacts(store, mission);
+  const upstreamContext = formatUpstreamContext(upstreamArtifacts);
   return {
+    upstreamArtifacts, upstreamContext,
     skills, skillsGuidance: skillsGuidanceBlock(skills),
     factory: f.slug, contract: f.mission, rules: f.rules, lane: mission.lane,
     model: resolveModel(store, { factory: mission.factory, mission }, env),
     title: mission.title, objective: mission.objective,
     context: fresh ? "" : mission.context,
-    checkTarget: fresh ? mission.context : "",
+    checkTarget: fresh ? [mission.context, upstreamContext].filter(Boolean).join("\n\nVERIFIED UPSTREAM ARTIFACTS TO CHECK:\n") : "",
     client: client ? { name: client.name, business: client.business } : null,
     project: project ? { name: project.name, stage: project.stage } : null,
     checkpoint: mission.checkpoint,
@@ -167,7 +202,7 @@ export function rawReplySnippet(text, apiKey = "") {
 
 // ---- model call ------------------------------------------------------------
 export function buildPrompt(pack) {
-  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
+  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):\n${pack.upstreamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
 }
 export async function callGemini({ apiKey, model, pack, fetchImpl = fetch }) {
   const prompt = buildPrompt(pack);
@@ -301,20 +336,21 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     return { ok: false, reason: "key_not_configured" };
   }
   const selected = resolveModel(store, { factory: mission.factory, mission }, env);
-  if (!mission.resolvedModelId) {
-    mission = store.update("missions", mission.id, { resolvedModelId: selected.modelId, modelSource: selected.source });
-  }
   const pack = buildContextPack(store, mission, env);
   // Antigravity resume: an interaction already exists for this attempt.
   // Poll it — NO new quota reservation, NO new request record, NO second
   // interaction. This is how a minutes-long sandbox build survives the
   // 60s serverless window.
   if (!mock && selected.engine === "antigravity" && mission.antigravity?.interactionId) {
-    return pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack });
+    return pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, internal: true });
   }
   const isRepair = (mission.requestCount || 0) >= 1;
   const reserve = engine.reserveQuota(mission, { reason: isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission", lane: selected.lane, modelId: selected.modelId, model: selected.apiModel, modelRpd: selected.rpd });
   if (!reserve.ok) { engine.blockMission(mission.id, reserve.reason); return { ok: false, reason: "quota_cap", detail: reserve.reason }; }
+  // Snapshot the resolved model only AFTER quota is reserved, so a
+  // quota-blocked mission is not pinned to a model it never ran on.
+  if (!mission.resolvedModelId)
+    mission = store.update("missions", mission.id, { resolvedModelId: selected.modelId, modelSource: selected.source });
   store.update("missions", mission.id, { injectedSkills: pack.skills.map((x) => x.name) });
   engine.checkpoint(mission.id, "context-packed", { lane: selected.lane, mock, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber, modelId: selected.modelId, model: selected.apiModel, modelSource: selected.source });
   if (simulateCrashAfterCheckpoint) throw new Error("simulated crash after checkpoint");
@@ -334,7 +370,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     if (selected.engine === "antigravity") {
       let interaction;
       try { interaction = await createAntigravityInteraction({ apiKey: key, agent: model, pack, fetchImpl }); }
-      catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "Antigravity" }); }
+      catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "Antigravity", env }); }
       if (!interaction?.id) {
         engine.spendQuota(mission);
         engine.blockMission(mission.id, `Antigravity interaction create returned no id — raw reply start: ${rawReplySnippet(JSON.stringify(interaction || {}), key)}`);
@@ -352,7 +388,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     }
     let text;
     try { text = await callGemini({ apiKey: key, model, pack, fetchImpl }); }
-    catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model" }); }
+    catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model", env }); }
     const evidence = parseEvidence(text);
     if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, `model reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
     evidence.model = model; evidence.modelId = selected.modelId;
@@ -374,14 +410,14 @@ export function isAutoRecoverableError(e) {
   if (/Gemini API 503\b/.test(msg) || /high demand/i.test(msg) || /\bUNAVAILABLE\b/.test(msg)) return "503";
   return null;
 }
-async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error, what }) {
+async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error, what, env = process.env }) {
   const store = engine.store;
   const kind = isAutoRecoverableError(error);
   const fresh = store.get("missions", mission.id);
   // Only the FIRST request auto-recovers; a repair-round failure blocks
   // (the 2-request cap is absolute).
   if (!kind || (fresh.requestCount || 0) >= 2) return blockModelError(engine, mission, error, what);
-  const fallback = autoRecoveryFallback(selected);
+  const fallback = autoRecoveryFallback(selected, env);
   if (!fallback) return blockModelError(engine, mission, error, what);
   engine.spendQuota(mission); // the failed first request is spent, honestly
   const reason = `auto-recovery: ${selected.modelId} ${kind}`;
@@ -434,8 +470,13 @@ function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, ke
 // Poll an existing Antigravity interaction until it completes, fails, or
 // the poll window ends (mission stays running, resumable). Polling never
 // reserves quota and never increments requestCount.
-export async function pollAntigravityMission(engine, missionId, { workerId = "main-office", env = process.env, fetchImpl = fetch, pollWindowMs = 50000, pollIntervalMs = 5000, pack = null, firstInteraction = null } = {}) {
+export async function pollAntigravityMission(engine, missionId, { workerId = "main-office", env = process.env, fetchImpl = fetch, pollWindowMs = 50000, pollIntervalMs = 5000, pack = null, firstInteraction = null, internal = false } = {}) {
   const store = engine.store;
+  // Never steal the lease from a runner active in this process (Helium
+  // defect: poll overwrote lease without an inFlight check). The creating
+  // runMission already holds inFlight when it hands off with firstInteraction.
+  if (engine.inFlight.has(missionId) && !firstInteraction && !internal)
+    return { ok: false, reason: "already_running", detail: "mission is already running in this process — poll not started", mission: store.get("missions", missionId) };
   let mission = store.get("missions", missionId);
   if (!mission) throw new Error("mission not found");
   if (!mission.antigravity?.interactionId) throw new Error("mission has no Antigravity interaction to poll");
@@ -471,7 +512,7 @@ export async function pollAntigravityMission(engine, missionId, { workerId = "ma
       const text = interactionOutputText(interaction);
       const evidence = parseEvidence(text);
       if (!evidence) { engine.blockMission(missionId, `Antigravity reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
-      evidence.model = ANTIGRAVITY_AGENT_ID; evidence.modelId = "antigravity";
+      const resolved = resolveModel(store, { factory: mission.factory, mission }, env); evidence.model = resolved.apiModel; evidence.modelId = resolved.modelId;
       return finishEvidence(engine, mission, { workerId, pack, evidence, rawText: text, key, mock: false });
     }
     if (state === "failed") {

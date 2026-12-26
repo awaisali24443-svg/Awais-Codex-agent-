@@ -39,7 +39,11 @@ export function redactDbError(err, databaseUrl) {
 }
 
 const clone = (v) => JSON.parse(JSON.stringify(v));
-const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// Key-order-insensitive equality: jsonb does not preserve key order, so a
+// plain JSON.stringify compare reports false differences after a round-trip.
+const canonical = (v) => Array.isArray(v) ? v.map(canonical)
+  : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canonical(v[k])])) : v;
+const same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 
 // Merge local edits (vs base = state as loaded) onto the newer remote state.
 export function mergeStates(base, local, remote) {
@@ -53,6 +57,11 @@ export function mergeStates(base, local, remote) {
       else if (!same(rec, baseById.get(rec.id))) Object.assign(remoteRec, clone(rec)); // changed locally -> local wins
       // untouched locally -> remote version stands
     }
+    // Local deletions (WhatsApp log trim) win over an unchanged remote copy,
+    // else trimmed records resurrect on every merge. A remote record changed
+    // since base is kept — deletion never eats a concurrent edit.
+    const localIds = new Set((local[coll] || []).map((r) => r.id));
+    out[coll] = out[coll].filter((rec) => localIds.has(rec.id) || !baseById.has(rec.id) || !same(rec, baseById.get(rec.id)));
   }
   for (const k of Object.keys(local.settings || {})) {
     if (!same(local.settings[k], base.settings?.[k])) out.settings[k] = clone(local.settings[k]);

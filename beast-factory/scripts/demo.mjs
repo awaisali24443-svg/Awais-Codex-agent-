@@ -11,7 +11,7 @@ const { project } = createClientProject(store, {
   clientName: "Shabqadar Clinic", business: "clinic", projectName: "Clinic Manager",
   intake: { features: ["Patient records", "Appointments with double-booking guard", "Prescriptions"], users: ["admin", "doctor", "reception"], later: ["SMS reminders"] },
 });
-const report = await runProjectPipeline(engine, project.id, { env, autoApprove: true, approver: "Awais (demo)" });
+const report = await runProjectPipeline(engine, project.id, { env, autoApprove: true, autoVerify: true, approver: "Awais (demo)" });
 console.log("PIPELINE:", report.steps.join(" | "));
 console.log("MISSIONS:", report.missions.map((m) => `${m.factory}:${m.status}`).join(", "));
 const cr = createChangeRequest(engine, { projectId: project.id, kind: "bug", detail: "Appointment list slow on phone" });

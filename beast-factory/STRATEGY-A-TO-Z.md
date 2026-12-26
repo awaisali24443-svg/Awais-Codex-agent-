@@ -2,7 +2,7 @@
 
 Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
-Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified + Builder default, Fix 3 503 auto-recovery wired — deploy/live-test parent ke paas). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
+Last updated: 2026-12-26 (Fix 1-4 live/code, Helium AI Studio findings applied locally 104/104 — deploy parent ke paas; modules plan MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
 
 ---
 
@@ -28,6 +28,7 @@ Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified +
 8. **Deploy check + handover bundle**: client ko tayyar product + report. ✅
 9. **Maintenance**: change request → work mission + regression QA mission → progress report. ✅
 - Jhoota completion band hai: kaam adhoora ho to pipeline "waiting" dikhati hai, handover nahi banati. ✅
+- **Artifact chaining + no self-certify (Helium AI Studio 2026-12-26)** ✅ code+tests, 🔄 deploy baqi: pipeline khud verify nahi karti (autoVerify default OFF; explicit true bhi partial/empty-artifact refuse), har mission ko upstream ka asal verified output milta hai (QA/Security fresh-context checkTarget mein), build verified hue baghair QA/Security/Video gated, stage kabhi peeche nahi, step mode aik mission/call, handover GET read-only.
 
 ## D. One Request Rule (quota ki jaan)
 - **One request = one complete mission.** Context pehle se pack, sawaal batch mein, output contract fixed, self-check usi request ke andar. ✅
@@ -123,8 +124,9 @@ Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified +
 1. ✅ **Postgres database** — Neon live, `storage: postgres`, proof mission redeploy ke baad bhi zinda
 2. ✅ **Antigravity backend + frontend** — live DONE 2026-12-26 (1 request, 8 steps, 3 skills); Builder default Antigravity, Helium backup; files download variants wired, live re-test baqi
 3. 🔄 **503 auto-recovery** — code+tests done (72/72), busy model par khud switch + complete; deploy + live-test baqi
-4. 🔄 **WhatsApp front door** — code+tests done (91/91): Personal Agent route pehle (key paste/vault, poll endpoint, cron trigger parent ke paas) + Cloud API saath; deploy + Awais ki agent key paste + pehla live `status` baqi (`WHATSAPP-SETUP.md`)
+4. 🔄 **WhatsApp front door** — code+tests done (104/104 suite): Personal Agent route pehle (key paste/vault, poll endpoint, cron trigger parent ke paas) + Cloud API saath; deploy + Awais ki agent key paste + pehla live `status` baqi (`WHATSAPP-SETUP.md`)
 5. ⏳ **Voice phone test** — Awais ke phone par exact steps ke saath
+6. 🔄 **Helium findings** — code+tests done (104/104): artifact-chaining pipeline, webhook fail-closed (secret lazmi), vault per-cipher salt, quota lane fix, CSP, UI double-submit/prompt-hataya; deploy + live verify baqi. Deferred imaandari se: boilerplate production rewrite, whole-state jsonb redesign. Modules plan: `MODULES-A-TO-Z.md` (11 modules, plan only — rewrite abhi nahi).
 - Har fix: tests → deploy (Allow card Awais ka) → live verify → agli fix.
 
 ## P. Roz ka Kaam (operating rhythm)

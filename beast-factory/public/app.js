@@ -47,10 +47,27 @@ function toast(msg, isErr = false) {
   const t = $("#toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err-toast" : "");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 6000);
 }
-// Every user action goes through act(): errors are shown, never silent.
+// Every user action goes through act(): errors are shown, never silent,
+// and the clicked control is locked while in flight (double-submit guard,
+// Helium defect 2026-12-26).
 async function act(fn, okMsg) {
+  const btn = window.event?.currentTarget;
+  const lockable = btn && (btn.tagName === "BUTTON" || btn.tagName === "FORM");
+  if (lockable && btn.dataset.busy) return null;
+  if (lockable) { btn.dataset.busy = "1"; if (btn.tagName === "BUTTON") btn.disabled = true; }
   try { const r = await fn(); if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg); return r; }
   catch (e) { if (e.message !== "unauthorized") toast(e.message, true); return null; }
+  finally { if (lockable) { delete btn.dataset.busy; if (btn.tagName === "BUTTON") btn.disabled = false; } }
+}
+// Preserve open <details>/expanded cards across the 20s poll re-render.
+function captureOpen(root) {
+  if (!root) return [];
+  return [...root.querySelectorAll("details")].map((d, i) => d.open ? i : -1).filter((i) => i >= 0);
+}
+function restoreOpen(root, openIdx) {
+  if (!root) return;
+  const ds = root.querySelectorAll("details");
+  for (const i of openIdx) if (ds[i]) ds[i].open = true;
 }
 async function load() {
   state = await api("/api/state");
@@ -105,6 +122,7 @@ function render() {
   renderModelSelectors();
   $("#quotaBox").innerHTML = state.quota.map((q) => { const pct = q.budget ? Math.min(100, q.used / q.budget * 100) : 0; return `<div class="meter"><small><span><strong>${q.label}</strong> · ${esc(q.models.join(", "))}</span><span class="quota-num">${q.used}/${q.budget.toLocaleString()} today · ${q.remaining.toLocaleString()} left (${pct.toFixed(pct && pct < 1 ? 1 : 0)}%)</span></small><div class="bar" role="progressbar" aria-label="${q.label} quota" aria-valuenow="${q.used}" aria-valuemax="${q.budget}"><div class="fill" style="width:${pct}%"></div></div></div>`; }).join("");
   const cols = [["queued", "Queued"], ["running", "Running"], ["verify", "Verify"], ["done", "Done"]];
+  const boardOpen = captureOpen($("#board"));
   $("#board").innerHTML = cols.map(([s, label]) => {
     const all = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status))));
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
@@ -114,10 +132,20 @@ function render() {
   document.querySelectorAll("[data-note]").forEach((b) => b.onclick = () => toggleVoiceNote(b.dataset.note, b));
   document.querySelectorAll("[data-play]").forEach((b) => b.onclick = () => act(async () => { const [mid, nid] = b.dataset.play.split(":"); const r = await api(`/api/missions/${mid}/voice-notes/${nid}`); const slot = document.querySelector(`#audio-${CSS.escape(nid)}`); if (!slot) return; slot.innerHTML = ""; if (r.note.dataUrl && /^data:audio\//.test(r.note.dataUrl)) { const a = document.createElement("audio"); a.controls = true; a.autoplay = true; a.src = r.note.dataUrl; slot.appendChild(a); } else slot.textContent = " (audio no longer stored)"; }));
   document.querySelectorAll("[data-verify]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.verify}/verify`, { method: "POST", body: JSON.stringify({ pass: true, notes: "verified in control room" }) }); await load(); }, "Mission verified and closed."));
-  document.querySelectorAll("[data-reject]").forEach((b) => b.onclick = () => act(async () => {
-    const notes = prompt("What is wrong? This note goes into the one repair request:"); if (notes === null) return;
-    await api(`/api/missions/${b.dataset.reject}/verify`, { method: "POST", body: JSON.stringify({ pass: false, notes }) }); await load();
-  }, "Sent back for the repair round."));
+  document.querySelectorAll("[data-reject]").forEach((b) => b.onclick = () => {
+    // Inline repair-note input (no window.prompt — Helium defect).
+    const acts = b.parentElement;
+    if (acts.querySelector(".repair-note")) { acts.querySelector(".repair-note").focus(); return; }
+    const input = document.createElement("input");
+    input.className = "repair-note"; input.placeholder = "What is wrong? Goes into the one repair request";
+    input.setAttribute("aria-label", "Repair note");
+    const go = document.createElement("button"); go.textContent = "Send back"; go.className = "primary small";
+    go.onclick = () => act(async () => {
+      await api(`/api/missions/${b.dataset.reject}/verify`, { method: "POST", body: JSON.stringify({ pass: false, notes: input.value.trim() || "Sent back from control room" }) });
+      await load();
+    }, "Sent back for the repair round.");
+    acts.append(input, go); input.focus();
+  });
   document.querySelectorAll("[data-requeue]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.requeue}/requeue`, { method: "POST", body: "{}" }); await load(); }, "Mission requeued — Run next when ready."));
   document.querySelectorAll("[data-recover]").forEach((b) => b.onclick = () => act(async () => {
     await api(`/api/missions/${b.dataset.recover}/requeue`, { method: "POST", body: JSON.stringify({ modelId: "flash-lite-3-5" }) }); await load();
@@ -133,6 +161,7 @@ function render() {
     a.href = URL.createObjectURL(blob); a.download = `beast-${b.dataset.files.slice(0, 8)}-sandbox-files.tar`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast(`Sandbox files downloaded (${r.headers.get("x-beast-files-variant") || "variant unknown"}).`);
   }));
+  restoreOpen($("#board"), boardOpen);
   wireExpanders($("#board"));
   renderSkills();
   $("#globalKeyState").textContent = state.settings.keyConfigured
@@ -179,10 +208,12 @@ function renderWhatsApp() {
 let logShowAll = false;
 function renderLog() {
   const entries = logShowAll ? state.runLog : state.runLog.slice(-40);
+  const logOpen = captureOpen($("#log"));
   $("#log").innerHTML = entries.map((e) => {
     const line = `${e.at.slice(11, 19)} ${e.type}${e.factory ? " · " + e.factory : ""}${e.modelId ? " · " + e.modelId : ""}${e.reason ? " · " + e.reason : ""}`;
     return `<details class="log-entry"><summary>${esc(line)}</summary><pre>${esc(JSON.stringify(e, null, 1))}</pre></details>`;
   }).join("") || '<p class="muted">No log entries yet.</p>';
+  restoreOpen($("#log"), logOpen);
   const btn = $("#logToggle");
   if (btn) btn.textContent = logShowAll ? `Show latest 40 (of ${state.runLog.length})` : `Show all ${state.runLog.length} log entries`;
 }
@@ -375,6 +406,10 @@ $("#commandBtn").onclick = () => {
   if (!commandRec) $("#commandBtn").classList.remove("listening");
 };
 async function runVoiceCommand(text) {
+  try { await runVoiceCommandInner(text); }
+  catch (e) { $("#voiceState").textContent = `Voice command failed: ${e.message}`; toast(e.message, true); }
+}
+async function runVoiceCommandInner(text) {
   const { command } = await api("/api/voice/command", { method: "POST", body: JSON.stringify({ text }) });
   $("#voiceState").textContent = `“${text}” → ${command.message}`;
   if (!command.recognized) { speak(command.message); return; }
@@ -457,10 +492,12 @@ async function toggleVoiceNote(missionId, btn) {
     stream.getTracks().forEach((t) => t.stop()); noteRec = null; btn.textContent = "🎙 Voice note"; btn.classList.remove("listening");
     const blob = new Blob(chunks, { type: mr.mimeType || "audio/webm" });
     const dataUrl = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
-    const r = await api(`/api/missions/${missionId}/voice-notes`, { method: "POST", body: JSON.stringify({
-      mime: blob.type, durationSec: Math.round((Date.now() - started) / 1000), transcript, dataUrl }) });
-    if (r.storage?.includes("ephemeral")) $("#voiceState").textContent = "Voice note saved. Note: audio storage is ephemeral until DATABASE_URL (Postgres) is set.";
-    load();
+    try {
+      const r = await api(`/api/missions/${missionId}/voice-notes`, { method: "POST", body: JSON.stringify({
+        mime: blob.type, durationSec: Math.round((Date.now() - started) / 1000), transcript, dataUrl }) });
+      if (r.storage?.includes("ephemeral")) $("#voiceState").textContent = "Voice note saved. Note: audio storage is ephemeral until DATABASE_URL (Postgres) is set.";
+      await load();
+    } catch (e) { toast(`Voice note save failed: ${e.message}`, true); }
   };
   noteRec = mr; mr.start(); btn.textContent = "⏹ Stop & save note"; btn.classList.add("listening");
   if (canListen) listenOnce({ lang: $("#voiceLang").value, onText: (t) => transcript = t, onState: () => {} });
@@ -495,9 +532,9 @@ function renderProjects() {
   }).join("");
   const out = (obj) => { const o = $("#projectOut"); o.classList.remove("hidden"); o.textContent = JSON.stringify(obj, null, 1); o.scrollIntoView({ behavior: "smooth", block: "nearest" }); };
   el.querySelectorAll("[data-pipe]").forEach((b) => b.onclick = () => act(async () => {
-    toast("Pipeline running — one request per mission…");
-    const r = await api(`/api/projects/${b.dataset.pipe}/run-pipeline`, { method: "POST", body: "{}" });
-    await load(); out(r); toast(r.steps?.[r.steps.length - 1] || "Pipeline step done.");
+    toast("Pipeline step — one mission, phir verify tumhara…");
+    const r = await api(`/api/projects/${b.dataset.pipe}/run-pipeline`, { method: "POST", body: JSON.stringify({ step: true }) });
+    await load(); out(r); toast(r.nextAction || r.steps?.[r.steps.length - 1] || "Pipeline step done.");
   }));
   el.querySelectorAll("[data-gate]").forEach((b) => b.onclick = () => act(async () => {
     const [pid, gate] = b.dataset.gate.split(":");

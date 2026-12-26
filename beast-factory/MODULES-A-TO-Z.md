@@ -1,0 +1,160 @@
+# Beast Factory — Modules A to Z (chhote chhote modules)
+
+Source: Helium breakdown in Google AI Studio, 2026-12-26 (correct branch
+`beast-factory`, Awais ki order: har module ka apna UI, apna backend, sab
+kuch A to Z, small small modules). **Ye PLAN hai — full modular rewrite
+abhi nahi hua.** Har module ke saath: aaj ki asal files (current) aur
+target structure. Rule: aik module build/test/replace ho sake baghair
+dusron ko chhuye; modules sirf narrow interfaces se baat karte hain;
+shared core mein feature logic nahi.
+
+## Shared/Core (sab se pehle, sab se chhota)
+Zero-dependency, koi feature logic nahi:
+- `src/config.js` — LANES, FACTORIES, factoryBySlug, modelForLane
+  (+ factory aliases yahan move hon voice.js se, target)
+- `src/db.js` — COLLECTIONS, emptyState, Store, today() (Asia/Karachi)
+- `src/pg-store.js` — NeonStore, mergeStates (Postgres whole-document;
+  per-collection tables future design `schema.sql` mein)
+- `schema.sql`
+- `src/http-utils.js` (target, server.js se nikle): SEC headers + CSP,
+  json() flush barrier, body() 4.5MB cap, HMAC helpers
+- Current: config/db/pg-store/schema mojood; http-utils abhi server.js ke andar hai.
+
+## M1. Identity & Secrets Vault
+- Kaam: access-key auth, AES-256-GCM secret encryption (per-cipher random
+  salt v2 format, legacy static-salt cipher decrypt hota hai), key hints
+  (••••last4 only).
+- UI: `public/modules/vault.js` (target) — login, global key form,
+  WhatsApp agent key form. Current: public/app.js + index.html ke hisse.
+- Backend: `src/vault.js`, `src/auth.js`, `src/routes/auth-keys.js`
+  (target). Current: workers.js (encrypt/decrypt/resolveApiKey) +
+  server.js (authed, settings routes).
+- Data: settings.globalKeyCipher/Hint, whatsappAgentKeyCipher/Hint.
+- API: POST /api/settings/global-key[/clear],
+  POST /api/settings/whatsapp-agent-key[/clear].
+- Tests: vault roundtrip, legacy decrypt, hint masking, auth 401.
+
+## M2. Model Catalogue & Routing
+- Kaam: verified model catalogue, allowlists, selection precedence
+  (mission > factory > global > lane), lane defaults, 503 auto-recovery
+  fallback (mission ki lane par charge, per-model RPD cap).
+- UI: `public/modules/models.js` (target) — selectors, effective chip.
+  Current: app.js renderModelSelectors.
+- Backend: `src/models.js` (current, taqreeban module-ready).
+- Data: settings.globalModelId, factoryModels; quotaLedger modelId/model.
+- API: POST /api/settings/model; catalogue /api/state mein.
+- Tests: allowlist, precedence, env pins, fallback lane/env.
+
+## M3. Skills Shelf & Selection
+- Kaam: 118-skill catalogue, 17 mines, per-factory starter top-3,
+  adopted override, rejected kabhi inject nahi, skills_applied exact-match.
+- UI: `public/modules/skills.js` (target) — shelf, search, state buttons,
+  mines. Current: app.js renderSkills/renderMines.
+- Backend: `src/skills.js` + `data/skills.json` (current).
+- Data: skillStates collection.
+- API: POST /api/skills/state.
+- Tests: selection, cap 6, evidence skills match.
+
+## M4. Mission Queue & Quota Engine
+- Kaam: lifecycle state machine, leased claiming, sole-writer Code lock,
+  idempotency, checkpoint/resume, one-request quota ledger + repair cap,
+  per-model RPD, crash-resume bina double-spend.
+- UI: `public/modules/board.js` (target) — queued/running/verify/done
+  board, mission cards. Current: app.js render board hissa.
+- Backend: `src/engine.js` (current, module-ready).
+- Data: missions, quotaLedger, checkpoints, runLog.
+- API: POST /api/missions, /api/run-next, /:id/verify, /:id/requeue.
+- Tests: transitions, lease, quota caps, request cap.
+
+## M5. Evidence & Artifact Chaining
+- Kaam: context packs, upstream artifacts (verified output agle mission
+  ko), fresh-context QA/Security (checkTarget), evidence contract +
+  parser + validation, skills_applied enforcement.
+- UI: mission card evidence/details (board module ke saath).
+- Backend: `src/evidence.js`, `src/context-pack.js` (target).
+  Current: workers.js buildContextPack/buildUpstreamArtifacts/
+  validateEvidence/parseEvidence.
+- Data: mission.evidence, injectedSkills, skillsApplied, project.artifacts/spec.
+- API: koi direct nahi (engine/providers ke andar).
+- Tests: parser repair, validation, chaining pack, fresh-context.
+
+## M6. Execution Providers (Gemini, Antigravity, Mock)
+- Kaam: aik mission aik provider se, execute() interface ke peeche;
+  Antigravity background interaction + polling resume (poll = quota nahi),
+  sandbox files download variants, 503 auto-recovery.
+- UI: `public/modules/providers.js` (target) — Antigravity badge/poll/
+  files, auto-recovery line. Current: app.js card hisse.
+- Backend: `src/providers/gemini.js`, `src/providers/antigravity.js`,
+  `src/runner.js` (target). Current: workers.js callGemini/Antigravity/
+  runMission/pollAntigravityMission/mock.
+- Data: mission.antigravity, autoRecovery, requests[].
+- API: POST /api/run-next, /api/missions/:id/poll, GET /:id/files.
+- Tests: fake-fetch provider flows, poll resume, recovery accounting.
+
+## M7. Client Pipeline & Maintenance
+- Kaam: client projects, intake sanitization, spec/deploy approval gates,
+  staged artifact chaining (build gated QA se pehle), NO self-certify
+  (autoVerify default off, partial/empty refuse), step mode, monotonic
+  stage, handover read-only render + persist at stage, change requests.
+- UI: `public/modules/projects.js` (target). Current: app.js
+  renderProjects (Run pipeline = step:true, nextAction toast).
+- Backend: `src/pipeline.js` (current).
+- Data: clients, projects, approvals, changeRequests.
+- API: POST /api/projects, /:id/run-pipeline, /:id/approve,
+  /:id/change-requests, GET /:id/report, GET /:id/handover.
+- Tests: test/pipeline-helium.test.js (hold, chaining, gating, step).
+
+## M8. Voice Control & Voice Notes
+- Kaam: EN/Roman-Urdu command parser (zero quota), dictation, TTS
+  settings per factory, voice notes record/transcript (browser-only).
+- UI: `public/modules/voice.js` (target). Current: app.js voice hissa.
+- Backend: `src/voice.js` (current; aliases core mein move target).
+- Data: settings.voice/factoryVoice, mission.voiceNotes.
+- API: POST /api/voice/command, /api/settings/voice,
+  /api/missions/:id/voice-notes[/:noteId].
+- Tests: parser, matchFactory boundary, settings sanitize.
+
+## M9. WhatsApp Front Door (Personal Agent + Cloud API)
+- Kaam: Personal Agent long-poll (creator-only), Cloud webhook
+  (fail-closed signature), command router, outbox record-first,
+  mission notifications dedupe eventKey, panel state (names/masked only).
+- UI: `public/modules/whatsapp.js` (target). Current: app.js
+  renderWhatsApp + key/poll controls.
+- Backend: `src/whatsapp/{router,cloud,agent,panel}.js` (target).
+  Current: src/whatsapp.js aik file.
+- Data: whatsappMessages, whatsappOutbox, settings.whatsappAgentState.
+- API: GET/POST /api/whatsapp/webhook, POST /api/whatsapp/agent/poll.
+- Tests: webhook signature/503, allowlist, dedupe, 409/401, outbox.
+
+## M10. Control Room Shell & Live Log
+- Kaam: SPA frame, hash routing (#/factory/<slug>), drawer/sidebar,
+  toasts, double-submit locking, open-panel-preserving poll render,
+  SSE replay + state poll, quota meters.
+- UI: `public/modules/{router,ui,log}.js` + patla `public/app.js`
+  (target). Current: public/app.js (524 lines, sab UI) + index.html +
+  styles.css.
+- Backend: server.js static + state/events routes.
+- Data: runLog (log), /api/state aggregate.
+- API: GET /healthz, /api/state, /api/events.
+- Tests: ui-routing markers, state shape, CSP header.
+
+## M11. Hosting Adapters & Client Boilerplate
+- Kaam: local/Render/Vercel adapters, client SaaS starter.
+- UI: boilerplate apni PWA shell.
+- Backend: `api/index.js`, `vercel.json`, `render.yaml` (target check),
+  `boilerplate/` (current; production-safe rewrite DEFERRED — Helium ne
+  flag kiya, abhi imaandari se stub-level hai, billing stubbed).
+- Data: boilerplate apna store; Beast ka DATABASE_URL env.
+- API: Vercel handler = createApp().handler.
+- Tests: vercel.test.js, boilerplate boot.
+
+## Build Order (strict dependency)
+Shared/Core → M1 Vault → M2 Models ∥ M3 Skills (parallel) → M4 Engine →
+M5 Evidence/Chaining → M6 Providers → M7 Pipeline → M8 Voice ∥ M9
+WhatsApp (parallel front doors) → M10 Control Room Shell → M11
+Hosting/Boilerplate.
+
+## Rewrite rule
+Module aik aik karke nikle: pehle interface + tests, phir code move,
+phir purani jagah se delete — behavior change alag commit mein. Jab tak
+module na nikle, current file hi asal hai; ye file sirf naqsha hai.

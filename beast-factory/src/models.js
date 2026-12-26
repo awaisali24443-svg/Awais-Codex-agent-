@@ -94,7 +94,7 @@ export const RECOVERY_MODEL_ID = "flash-lite-3-5";
 // any output retries ONCE on a fallback model as the recorded repair
 // request. Antigravity create 503 -> Helium (still a strong builder);
 // brain/builder -> 3.5 Flash Lite; workhorse/bulk -> the other Flash Lite.
-export function autoRecoveryFallback(selected) {
+export function autoRecoveryFallback(selected, env = process.env) {
   if (!selected) return null;
   let id;
   if (selected.engine === "antigravity") id = "helium";
@@ -103,7 +103,13 @@ export function autoRecoveryFallback(selected) {
   else id = "flash-lite-3-5";
   if (id === selected.modelId) return null;
   const e = modelById(id);
-  return e && e.callable ? describe(e, "auto-recovery", process.env) : null;
+  if (!e || !e.callable) return null;
+  const d = describe(e, "auto-recovery", env);
+  // Quota honesty (Helium defect): the repair request belongs to the
+  // mission's lane — Antigravity(builder) recovering to Helium must not
+  // burn the Brain lane budget; per-model RPD still caps Helium itself.
+  if (selected.lane) d.lane = selected.lane;
+  return d;
 }
 
 // Allowlist validation: a client-supplied model id is only ever a catalogue

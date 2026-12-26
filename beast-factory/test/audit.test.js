@@ -91,7 +91,7 @@ test("audit: pipeline runs only its own project, no fake handover", async () => 
   assert.equal(store.all("missions", (m) => m.title === "Personal spec")[0].status, "queued",
     "pipeline must not run/verify a personal mission");
   // Cause fixed: pipeline retry requeues blocked missions and completes.
-  const done = await runProjectPipeline(engine, project.id, { env: mockEnv, autoApprove: true });
+  const done = await runProjectPipeline(engine, project.id, { env: mockEnv, autoApprove: true, autoVerify: true });
   assert.ok(done.handover);
   assert.equal(store.get("projects", project.id).stage, "handover");
   assert.equal(store.all("missions", (m) => m.title === "Personal spec")[0].status, "queued");

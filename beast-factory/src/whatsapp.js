@@ -7,7 +7,7 @@
 // in the outbox as "not-configured", never fake-sent. Commands are
 // deterministic code (zero model quota); only "run" spends a mission's
 // normal one request, exactly like the Run-next button.
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, createHash, timingSafeEqual } from "node:crypto";
 import { FACTORIES, factoryBySlug } from "./config.js";
 import { matchFactory } from "./voice.js";
 import { decryptSecret } from "./workers.js";
@@ -137,7 +137,7 @@ export async function handleCommand(engine, rawText, { env = process.env, runNex
     const r = await runNextImpl(engine, { factory, env });
     if (r.ok) return `◆ Mission verify mein hai [${r.mission.factory}] "${r.mission.title}"\n${r.evidence?.summary || ""}\nControl room mein Verify & close karna baqi hai.`;
     if (r.reason === "antigravity_running") return `◆ Antigravity sandbox chal raha hai [${r.mission?.factory || factory || ""}] — background polling jaari hai, quota sirf 1 request. Thodi dair baad: status`;
-    if (r.reason === "nothing_queued" || !r.mission) return `◆ ${factory ? factory + " mein " : ""}koi queued mission nahi. Pehle: task ${factory || "code"}: <kaam>`;
+    if (r.reason === "queue_empty" || !r.mission) return `◆ ${factory ? factory + " mein " : ""}koi queued mission nahi. Pehle: task ${factory || "code"}: <kaam>`;
     const m = engine.store.get("missions", r.mission.id);
     return `◆ Mission ${m?.status || "blocked"} [${r.mission.factory}] "${r.mission.title}"\n${m?.blockedReason || r.detail || r.reason || ""}`;
   }
@@ -151,10 +151,10 @@ const trimLog = (store, coll, keep = 300) => {
 // Outbound: record FIRST (outbox), then send. No token/phone-id ->
 // status "not-configured", visible in UI, never fake-sent. Graph errors
 // recorded exactly (token never in the error text).
-export async function sendWhatsAppText(store, { to, text, kind = "reply", missionId = null, env = process.env, fetchImpl = fetch }) {
+export async function sendWhatsAppText(store, { to, text, kind = "reply", missionId = null, eventKey = null, env = process.env, fetchImpl = fetch }) {
   const cfg = whatsappConfig(env);
   const rec = store.insert("whatsappOutbox", {
-    to: normalizeNumber(to), text: String(text).slice(0, 4096), kind, missionId,
+    to: normalizeNumber(to), text: String(text).slice(0, 4096), kind, missionId, eventKey,
     status: cfg.canSend ? "queued" : "not-configured",
     error: cfg.canSend ? null : `WhatsApp not configured: missing ${cfg.missing.join(", ")} — message recorded, NOT sent`,
     waMessageId: null,
@@ -192,8 +192,9 @@ export async function notifyMissionEvent(store, mission, event, { env = process.
   const out = [];
   for (const to of numbers) {
     if (store.all("whatsappOutbox", (o) => o.eventKey === eventKey && o.to === to).length) continue;
-    const rec = await sendWhatsAppText(store, { to, text, kind: `mission-${event}`, missionId: mission.id, env, fetchImpl });
-    out.push(store.update("whatsappOutbox", rec.id, { eventKey }));
+    // eventKey recorded at insert (Helium defect: dedupe checked a field
+    // that was only written after the send).
+    out.push(await sendWhatsAppText(store, { to, text, kind: `mission-${event}`, missionId: mission.id, eventKey, env, fetchImpl }));
   }
   return out;
 }
@@ -373,7 +374,10 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
   const updates = parseAgentUpdates(j);
   const results = [];
   for (const u of updates) {
-    const waId = u.id ? `agent:${u.id}` : null;
+    // Missing id: dedupe on content hash so a redelivered update (30-day
+    // retention) never runs its command twice (Helium defect).
+    const waId = u.id ? `agent:${u.id}`
+      : `agent:hash:${createHash("sha256").update(`${u.type}:${u.text || ""}`).digest("hex").slice(0, 24)}`;
     if (waId && store.all("whatsappMessages", (x) => x.waId === waId).length) {
       results.push({ id: u.id, duplicate: true }); continue; // updates kept 30d; never run twice
     }

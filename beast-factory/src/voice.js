@@ -35,10 +35,12 @@ const ALIASES = {
   study: ["study", "parhai", "parhaai", "tutor", "exam"],
 };
 export function matchFactory(text) {
-  const t = ` ${String(text).toLowerCase()} `;
+  // Whole-token matching with a trailing boundary: "testament"/"test-env"
+  // must not match QA's "test" alias (Helium defect 2026-12-26).
+  const t = ` ${String(text).toLowerCase().replace(/[^a-z0-9-]+/g, " ")} `; // hyphen joins: "test-env" is one token, not "test"
   for (const f of FACTORIES) {
-    const names = [f.slug.replace(/-/g, " "), f.name.toLowerCase(), ...(ALIASES[f.slug] || [])];
-    if (names.some((n) => t.includes(` ${n} `) || t.includes(` ${n}`))) return f.slug;
+    const names = [f.slug, f.slug.replace(/-/g, " "), f.name.toLowerCase(), ...(ALIASES[f.slug] || [])];
+    if (names.some((n) => t.includes(` ${n.replace(/[^a-z0-9-]+/g, " ")} `))) return f.slug;
   }
   return null;
 }

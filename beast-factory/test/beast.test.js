@@ -110,10 +110,10 @@ test("phase2: every factory runs a different task type in mock mode", async () =
 test("phase5: end-to-end clinic project in mock mode with gates", async () => {
   const { store, engine } = fresh();
   const { project } = createClientProject(store, { clientName: "Clinic", business: "clinic", projectName: "Clinic Manager", intake: { features: ["Patients", "Appointments"] } });
-  const waiting = await runProjectPipeline(engine, project.id, { env: mockEnv });
+  const waiting = await runProjectPipeline(engine, project.id, { env: mockEnv, autoVerify: true });
   assert.ok(waiting.steps.some((s) => s.includes("waiting: spec approval")), "spec gate must hold");
   approveGate(store, project.id, "spec"); approveGate(store, project.id, "deploy");
-  const report = await runProjectPipeline(engine, project.id, { env: mockEnv });
+  const report = await runProjectPipeline(engine, project.id, { env: mockEnv, autoVerify: true });
   assert.ok(report.handover, "handover bundle generated");
   assert.equal(store.get("projects", project.id).stage, "handover");
   assert.ok(report.missions.every((m) => m.status === "done"), JSON.stringify(report.missions));

@@ -6,7 +6,7 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 91 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 104 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
@@ -14,7 +14,8 @@ npm test    # 91 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pi
             # real-user audit regressions (test/audit.test.js),
             # evidence reliability (test/evidence.test.js),
             # WhatsApp webhook/allowlist/commands/outbox (test/whatsapp.test.js) +
-            # Personal Agent poll/dedupe/409/401/key-vault (test/whatsapp-agent.test.js)
+            # Personal Agent poll/dedupe/409/401/key-vault (test/whatsapp-agent.test.js),
+            # Helium findings: artifact-chaining pipeline/no-self-certify + defects (test/pipeline-helium.test.js)
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop
@@ -45,6 +46,8 @@ replies recorded not-configured, never fake-sent).
   evidence validation, Gemini call, vault, mock · `src/pipeline.js` client
   pipeline + maintenance loop · `src/whatsapp.js` WhatsApp front door
   (Personal Agents API poll + official Cloud API webhook) · `src/server.js` auth/API/SSE/static
+- `MODULES-A-TO-Z.md` Helium's 11-module breakdown (plan only, current vs
+  target files; full modular rewrite not done) · `STRATEGY-A-TO-Z.md` strategy
 - `public/` mobile-first control room · `data/skills.json` 118 curated GitHub
   skills + 17 mines · `src/skills.js` skills-applied selection/injection ·
   `boilerplate/` golden SaaS template · `test/` suite
@@ -75,6 +78,19 @@ control chars in strings) — missing/truncated fields are never invented,
 validation still rejects them. On invalid evidence the blocked reason
 carries the first ~300 chars of the raw reply, sanitized (API key and
 key-shaped strings redacted), so the mission card shows what came back.
+
+## Client pipeline (artifact chaining, Helium AI Studio 2026-12-26)
+The pipeline never self-certifies: `autoVerify` defaults OFF, so missions
+hold in Verify for Main Office; explicit `autoVerify:true` (demo/tests)
+still refuses partial status or empty artifacts/evidence. Each project
+mission receives the verified upstream output (Architect spec -> Code ->
+QA/Security/Video -> Deploy); QA/Security stay fresh-context with upstream
+artifacts as checkTarget. Build must be verified before QA/Security/Video
+run, stage is monotonic, `step:true` runs one mission per call with a
+`nextAction`, and GET handover/report are read-only. Cloud WhatsApp webhook
+fails closed without `WHATSAPP_APP_SECRET` (503; dev bypass
+`WHATSAPP_ALLOW_UNSIGNED_WEBHOOK=1`); Personal Agent poll unaffected.
+Deferred honestly: boilerplate production rewrite, whole-state jsonb redesign.
 
 ## Deploy notes
 Any free Node host works (`npm start`, health `/healthz`). Render free tier

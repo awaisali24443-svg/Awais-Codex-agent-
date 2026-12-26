@@ -39,11 +39,14 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // WhatsApp mission notifications: queued synchronously in the outbox by
   // notifyMissionEvent, sent async; json() awaits these before answering a
   // mutating request so the send + its status land before any freeze.
-  const pendingWhatsApp = new Set();
+  // Only sends triggered by THIS request block its response (Helium
+  // defect: a global pending set made unrelated mutations wait). The
+  // AsyncLocalStorage request context carries the per-request set.
   engine.onTransition = (mission, to) => {
     if (!["done", "blocked", "failed"].includes(to)) return;
     const p = notifyMissionEvent(store, mission, to, { env, fetchImpl }).catch(() => {});
-    pendingWhatsApp.add(p); p.finally(() => pendingWhatsApp.delete(p));
+    const ctx = reqCtx.getStore();
+    if (ctx?.pendingWhatsApp) { ctx.pendingWhatsApp.add(p); p.finally(() => ctx.pendingWhatsApp.delete(p)); }
   };
   const sseClients = new Set();
   const broadcast = (type, data) => { for (const res of sseClients) if (!res.writableEnded) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
@@ -57,13 +60,17 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     if (a.length !== b.length) return false; // byte length: timingSafeEqual throws on mismatch
     return timingSafeEqual(a, b);
   };
-  const SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY" };
+  const SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
+    // CSP (Helium defect): same-origin only; inline styles allowed for the
+    // control room's style attributes, no inline/eval scripts, no framing.
+    "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" };
   // Mutating responses wait for the Postgres write to land — success means
   // persisted. A failed flush is an honest 500, never a fake success.
-  const reqCtx = new AsyncLocalStorage();
+  const reqCtx = new AsyncLocalStorage(); // declared before onTransition uses it at runtime
   const json = async (res, code, obj) => {
-    if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && pendingWhatsApp.size)
-      await Promise.allSettled([...pendingWhatsApp]);
+    const pending = reqCtx.getStore()?.pendingWhatsApp;
+    if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && pending?.size)
+      await Promise.allSettled([...pending]);
     if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && code < 400) {
       try { await store.flush(); }
       catch (e) { code = 500; obj = { error: `storage write failed: ${redactDbError(e, env.DATABASE_URL)}` }; }
@@ -91,7 +98,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     req.on("error", reject);
   });
 
-  const handler = (req, res) => reqCtx.run(req, async () => {
+  const handler = (req, res) => reqCtx.run({ method: req.method, pendingWhatsApp: new Set() }, async () => {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
     try {
@@ -119,6 +126,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       if (path === WHATSAPP_WEBHOOK_PATH && req.method === "POST") {
         const raw = await rawBody(req);
+        // Fail closed (Helium defect): without WHATSAPP_APP_SECRET anyone
+        // could spoof webhook POSTs. Explicit dev flag is the only bypass.
+        if (!env.WHATSAPP_APP_SECRET && env.WHATSAPP_ALLOW_UNSIGNED_WEBHOOK !== "1")
+          return json(res, 503, { error: "WhatsApp Cloud webhook not configured: WHATSAPP_APP_SECRET is not set on the server (unsigned webhooks are rejected; Personal Agent poll is unaffected)" });
         const sig = verifySignature(raw, req.headers["x-hub-signature-256"], env.WHATSAPP_APP_SECRET);
         if (sig === false) return json(res, 401, { error: "invalid webhook signature" });
         let payload; try { payload = JSON.parse(raw.toString("utf8") || "{}"); } catch { return json(res, 400, { error: "webhook body must be JSON" }); }
@@ -227,7 +238,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       const pipeMatch = path.match(/^\/api\/projects\/([\w-]+)\/run-pipeline$/);
       if (pipeMatch && req.method === "POST") {
         const b = await body(req);
-        return json(res, 200, await runProjectPipeline(engine, pipeMatch[1], { env, autoApprove: Boolean(b.autoApprove) }));
+        return json(res, 200, await runProjectPipeline(engine, pipeMatch[1], { env, fetchImpl, autoApprove: Boolean(b.autoApprove), autoVerify: Boolean(b.autoVerify), step: Boolean(b.step) }));
       }
       const gateMatch = path.match(/^\/api\/projects\/([\w-]+)\/approve$/);
       if (gateMatch && req.method === "POST") {
@@ -240,9 +251,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return json(res, 201, createChangeRequest(engine, { projectId: crMatch[1], kind: b.kind, detail: b.detail }));
       }
       const reportMatch = path.match(/^\/api\/projects\/([\w-]+)\/report$/);
-      if (reportMatch) return json(res, 200, clientProgressReport(store, reportMatch[1]));
+      if (reportMatch && req.method === "GET") return json(res, 200, clientProgressReport(store, reportMatch[1]));
       const handoverMatch = path.match(/^\/api\/projects\/([\w-]+)\/handover$/);
-      if (handoverMatch) return json(res, 200, generateHandover(store, handoverMatch[1]));
+      if (handoverMatch && req.method === "GET") return json(res, 200, generateHandover(store, handoverMatch[1])); // read-only render
       if (path === "/api/settings/model" && req.method === "POST") {
         const b = await body(req);
         const modelId = validateModelChoice(b.modelId ?? null); // allowlist
