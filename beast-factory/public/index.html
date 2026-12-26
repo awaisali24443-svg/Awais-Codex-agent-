@@ -1,33 +1,39 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#0d0f12"><title>Beast Factory — Main Office</title>
+<meta name="theme-color" content="#0b0e13"><title>Beast Factory — Main Office</title>
+<meta name="description" content="Beast Factory control room — 10 factories, one Main Office. Missions, team, client pipeline, skills, models, quota, voice and WhatsApp in one place.">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="stylesheet" href="/styles.css"></head>
 <body>
 <header class="topbar">
-  <button id="drawerBtn" aria-label="Open factories menu" aria-expanded="false">☰</button>
-  <div class="brand"><span class="mark">◆</span><div><strong>BEAST FACTORY</strong><small id="crumb">Main Office</small></div></div>
+  <button id="drawerBtn" aria-label="Open factories menu" aria-expanded="false">
+    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <div class="brand"><span class="mark" aria-hidden="true">◆</span><div class="brand-text"><strong>BEAST FACTORY</strong><small id="crumb">Main Office</small></div></div>
   <span id="keyBadge" class="badge">◆ connecting…</span>
   <button id="logoutBtn" class="small-btn hidden" aria-label="Log out and forget access key on this device">Logout</button>
 </header>
 <div id="scrim"></div>
 <nav id="sidebar" aria-label="Factories">
-  <div class="side-head"><span class="mark">◆</span> BEAST FACTORY</div>
+  <div class="side-head"><span class="mark" aria-hidden="true">◆</span> BEAST FACTORY</div>
+  <p class="side-sub">10 factories · Main Office dispatches</p>
   <div id="factoryList"></div>
-  <div class="side-foot">One maidan · 10 factories<br>Main Office reports to Awais</div>
+  <div class="side-foot">One request = one complete mission.<br>Main Office reports to Awais.</div>
 </nav>
 <main id="main">
   <section id="skeleton" class="skeleton" aria-label="Loading Beast Factory" aria-busy="true">
-    <div class="sk-hero card"><span class="mark sk-mark">◆</span><div><strong>BEAST FACTORY</strong><p class="muted">Main Office khul raha hai — 10 factories, models aur quota load ho rahe hain…</p></div></div>
+    <div class="sk-hero card"><span class="mark sk-mark" aria-hidden="true">◆</span><div><strong>BEAST FACTORY</strong><p class="muted">Main Office khul raha hai — 10 factories, models aur quota load ho rahe hain…</p></div></div>
     <div class="card"><div class="sk-line w60"></div><div class="sk-line w90"></div><div class="sk-line w40"></div><div class="sk-bar"></div><div class="sk-bar"></div></div>
     <div class="card"><div class="sk-line w40"></div><div class="sk-cards"><div class="sk-card"></div><div class="sk-card"></div><div class="sk-card"></div></div></div>
   </section>
-  <section id="netError" class="card hidden" role="alert">
+  <section id="netError" class="card state-card hidden" role="alert">
+    <div class="state-icon warn-icon" aria-hidden="true">!</div>
     <h1>Connection problem</h1><p id="netErrorMsg">Server tak pohanch nahi ho rahi — ye access key ka masla nahi hai. Internet/server check karke dobara try karo.</p>
-    <button id="netRetryBtn" class="primary" type="button">↻ Retry connection</button>
+    <button id="netRetryBtn" class="primary" type="button">Retry connection</button>
   </section>
-  <section id="login" class="card hidden">
-    <h1>Main Office access</h1><p>Enter the factory access key. It stays on this device only.</p>
+  <section id="login" class="card state-card hidden">
+    <div class="state-icon" aria-hidden="true">◆</div>
+    <h1>Main Office access</h1><p class="muted">Enter the factory access key. It stays on this device only — nothing is sent anywhere else.</p>
     <form id="loginForm">
       <label class="field-label" for="accessKey">Access key</label>
       <div class="pw-row"><input id="accessKey" type="password" placeholder="Access key" autocomplete="current-password"><button type="button" class="small-btn" data-toggle-password="accessKey" aria-label="Show or hide access key">Show</button></div>
@@ -35,24 +41,33 @@
     </form>
     <p id="loginErr" class="err" role="alert"></p>
   </section>
+  <noscript><section class="card state-card"><h1>JavaScript required</h1><p>Beast Factory control room needs JavaScript for the live board. Enable it, then reload.</p></section></noscript>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <div id="app" class="hidden">
-    <p id="ephemeralBanner" class="banner hidden">⚠ Ephemeral storage: missions, settings and quota on this deployment reset when the server cold-starts. Set DATABASE_URL (Postgres) in server env to make data persistent. The API key in server env survives.</p>
+    <p id="ephemeralBanner" class="banner hidden" role="status">⚠ Ephemeral storage: missions, settings and quota on this deployment reset when the server cold-starts. Set DATABASE_URL (Postgres) in server env to make data persistent. The API key in server env survives.</p>
+    <section class="hero card">
+      <div class="hero-main">
+        <div class="hero-head">
+          <span id="factoryIcon" class="factory-tile" aria-hidden="true">◆</span>
+          <div class="hero-titles"><h1 id="factoryName">Main Office</h1><p id="factoryTitle" class="hero-title"></p></div>
+        </div>
+        <p id="factoryMission" class="muted hero-mission"></p>
+        <p id="modelChip" class="model-chip"></p>
+        <details id="factoryPanelWrap"><summary>Factory contract &amp; rules</summary><div id="factoryPanel"></div></details>
+      </div>
+      <div id="quotaBox" class="quota-box" aria-label="Daily quota by model lane"></div>
+    </section>
     <nav id="factoryStrip" class="factory-strip" aria-label="Factories quick switch"></nav>
     <nav id="mobileNav" class="tab-bar" aria-label="Sections">
-      <button type="button" data-tab="work" aria-selected="true">Work</button>
-      <button type="button" data-tab="team" aria-selected="false">Team</button>
-      <button type="button" data-tab="projects" aria-selected="false">Projects</button>
-      <button type="button" data-tab="skills" aria-selected="false">Skills</button>
-      <button type="button" data-tab="setup" aria-selected="false">Setup</button>
+      <button type="button" data-tab="work" aria-selected="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10"/></svg><span>Work</span></button>
+      <button type="button" data-tab="team" aria-selected="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.6-3 2.8-4.5 5.5-4.5s4.9 1.5 5.5 4.5"/><circle cx="17" cy="9" r="2.4"/><path d="M16.5 14.6c2.2.3 3.6 1.7 4 4.4"/></svg><span>Team</span></button>
+      <button type="button" data-tab="projects" aria-selected="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg><span>Projects</span></button>
+      <button type="button" data-tab="skills" aria-selected="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.2 4.9L19 9.3l-3.6 3.3.9 5L12 15.2 7.7 17.6l.9-5L5 9.3l4.8-1.4z"/></svg><span>Skills</span></button>
+      <button type="button" data-tab="setup" aria-selected="false"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Setup</span></button>
     </nav>
-    <section class="hero card">
-      <div><h1 id="factoryName">Main Office</h1><p id="factoryTitle"></p><p id="factoryMission" class="muted"></p><p id="modelChip" class="model-chip"></p><details id="factoryPanelWrap"><summary>Factory contract &amp; rules</summary><div id="factoryPanel"></div></details></div>
-      <div id="quotaBox"></div>
-    </section>
     <div data-panel="work">
     <section class="card">
-      <div class="row"><h2>Work board</h2><button id="runNext" class="primary small">▶ Run next mission</button></div>
+      <div class="row"><h2>Work board</h2><button id="runNext" class="primary small" type="button">▶ Run next mission</button></div>
       <form id="missionForm">
         <label class="field-label" for="missionTitle">Mission title</label>
         <input name="title" id="missionTitle" placeholder="Mission title" maxlength="200" required>
@@ -61,7 +76,7 @@
         <label class="field-label" for="missionModel">Model for this task</label>
         <select name="modelId" id="missionModel"></select>
         <div class="voice-row">
-          <button type="button" id="dictateBtn" class="mic-btn" aria-label="Dictate task by voice">🎙 Dictate task</button>
+          <button type="button" id="dictateBtn" class="mic-btn" aria-label="Dictate task by voice"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg><span>Dictate task</span></button>
           <label class="sr-only" for="voiceLang">Voice language</label>
           <select id="voiceLang" aria-label="Voice language"><option value="ur-PK">اردو (ur-PK)</option><option value="en-US">English (en-US)</option></select>
         </div>
@@ -98,9 +113,9 @@
       <h2>Voice control</h2>
       <p class="muted">Bolo: “open Code Factory” · “create task …” · “run task” · “status batao”. Commands are parsed in code — no model quota used.</p>
       <div class="voice-row">
-        <button type="button" id="commandBtn" class="mic-btn big" aria-label="Voice command">🎙 Voice command</button>
-        <button type="button" id="readStatusBtn">🔊 Read status</button>
-        <button type="button" id="stopReadBtn">⏹ Stop</button>
+        <button type="button" id="commandBtn" class="mic-btn big" aria-label="Voice command"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg><span>Voice command</span></button>
+        <button type="button" id="readStatusBtn">Read status</button>
+        <button type="button" id="stopReadBtn">Stop</button>
       </div>
       <p id="voiceState" class="muted" role="status"></p>
       <p id="voiceSupport" class="muted"></p>
@@ -171,7 +186,7 @@
       <input type="range" id="ttsPitch" min="0" max="2" step="0.1">
       <label class="check-row"><input type="checkbox" id="autoRead"> Auto-read mission result when a run finishes (default off)</label>
       <div class="voice-row"><button type="button" id="saveVoice" class="primary small">Save voice settings</button>
-      <button type="button" id="testVoice">🔊 Test voice</button></div>
+      <button type="button" id="testVoice">Test voice</button></div>
       <p class="muted" id="voiceSettingsState"></p>
       <h3>WhatsApp front door</h3>
       <h4>Personal Agent (Settings → Agents) — pehla route</h4>
@@ -189,6 +204,7 @@
     </section>
     <section class="card" id="logCard"><div class="row"><h2>Live log</h2><button type="button" id="logToggle" class="small-btn">Show all log entries</button></div><p class="muted">Tap any entry to expand its full record — nothing is truncated silently.</p><div id="log" class="log"></div></section>
     </div>
+    <footer class="app-foot">Beast Factory · one request = one mission · evidence over claims</footer>
   </div>
 </main>
 <script src="/app.js"></script>

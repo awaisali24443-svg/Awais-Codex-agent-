@@ -116,9 +116,10 @@ export function autoRecoveryFallback(selected, env = process.env) {
 // key. Anything else is rejected in code, never passed to the API blindly.
 export function validateModelChoice(modelId) {
   if (modelId == null || modelId === "") return null; // auto / clear
+  const bad = (msg) => { const e = new Error(msg); e.statusCode = 400; return e; };
   const m = modelById(modelId);
-  if (!m) throw new Error(`unknown model: ${modelId} (not in the Beast Factory catalogue)`);
-  if (!m.callable) throw new Error(`model ${m.name} cannot run a text mission: ${m.note}`);
+  if (!m) throw bad(`unknown model: ${modelId} (not in the Beast Factory catalogue)`);
+  if (!m.callable) throw bad(`model ${m.name} cannot run a text mission: ${m.note}`);
   return m.id;
 }
 

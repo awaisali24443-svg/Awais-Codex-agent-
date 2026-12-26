@@ -209,9 +209,10 @@ export async function pollAntigravityMission(engine, missionId, { workerId = nul
   if (engine.inFlight.has(missionId) && !firstInteraction && !internal)
     return { ok: false, reason: "already_running", detail: "mission is already running in this process — poll not started", mission: store.get("missions", missionId) };
   let mission = store.get("missions", missionId);
-  if (!mission) throw new Error("mission not found");
-  if (!mission.antigravity?.interactionId) throw new Error("mission has no Antigravity interaction to poll");
-  if (mission.status !== "running") throw new Error(`mission is ${mission.status}, not running — nothing to poll`);
+  const pollErr = (statusCode, msg) => { const e = new Error(msg); e.statusCode = statusCode; return e; };
+  if (!mission) throw pollErr(404, "mission not found");
+  if (!mission.antigravity?.interactionId) throw pollErr(409, "mission has no Antigravity interaction to poll");
+  if (mission.status !== "running") throw pollErr(409, `mission is ${mission.status}, not running — nothing to poll`);
   const { key } = resolveApiKey(store, env);
   if (!key) { engine.blockMission(missionId, "key not configured: set GEMINI_API_KEY on the server (one global key for all factories)"); return { ok: false, reason: "key_not_configured" }; }
   // Take/refresh the lease so completeToVerify's owner check passes and no

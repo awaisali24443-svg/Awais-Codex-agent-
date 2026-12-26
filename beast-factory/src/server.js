@@ -27,10 +27,10 @@ export function httpStatusForError(e) {
   const m = String(e?.message || "");
   if (/not found/.test(m)) return 404;
   if (/tenancy violation|not allowlisted|forbidden/.test(m)) return 403;
-  if (/illegal transition|not in verify|already|conflict|lease|claim/.test(m)) return 409;
-  if (/quota cap|rate limit|too many/.test(m)) return 429;
+  if (/illegal transition|not in verify|not running|nothing to poll|no Antigravity interaction|already|conflict|lease|claim/.test(m)) return 409;
+  if (/quota cap|request cap|rate limit|too many/.test(m)) return 429;
   if (/Postgres|storage|unreachable|not configured|key not configured/.test(m)) return 503;
-  if (/required|must be|unknown|bad |too long|too large|invalid|looks too/.test(m)) return 400;
+  if (/required|must be|unknown|bad |too long|too large|invalid|looks too|cannot run a text mission/.test(m)) return 400;
   return 500;
 }
 
@@ -72,7 +72,13 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     if (ctx?.pendingWhatsApp) { ctx.pendingWhatsApp.add(p); p.finally(() => ctx.pendingWhatsApp.delete(p)); }
   };
   const sseClients = new Set();
-  const broadcast = (type, data) => { for (const res of sseClients) if (!res.writableEnded) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
+  const broadcast = (type, data) => {
+    for (const res of [...sseClients]) {
+      if (res.writableEnded || res.destroyed) { sseClients.delete(res); continue; }
+      try { res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); }
+      catch { sseClients.delete(res); } // dead client must never break the mutation that triggered the broadcast
+    }
+  };
 
   // BF-07: per-IP failed-auth rate limiting (10 fails / 5 min -> 5 min lock)
   const authFails = new Map();
@@ -115,15 +121,26 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     res.end(JSON.stringify(obj));
   };
   const body = (req) => new Promise((resolve, reject) => {
-    let b = "", size = 0;
-    req.on("data", (c) => { size += c.length; if (size > 4_500_000) { const e = new Error("request body too large"); e.statusCode = 413; reject(e); req.destroy(); return; } b += c; });
-    req.on("end", () => {
-      if (!b) return resolve({});
-      let parsed; try { parsed = JSON.parse(b); } catch { const e = new Error("request body must be valid JSON"); e.statusCode = 400; return reject(e); }
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { const e = new Error("request body must be a JSON object"); e.statusCode = 400; return reject(e); }
-      resolve(parsed);
+    // Collect Buffers and decode ONCE: string-concatenating chunks corrupts
+    // multi-byte UTF-8 (Urdu objectives) split across a chunk boundary into
+    // U+FFFD replacement characters — silent data damage on exactly the
+    // text this app is used with.
+    const chunks = []; let size = 0, settled = false;
+    const fail = (e) => { if (!settled) { settled = true; reject(e); } };
+    req.on("data", (c) => {
+      size += c.length;
+      if (size > 4_500_000) { const e = new Error("request body too large"); e.statusCode = 413; fail(e); req.destroy(); return; }
+      chunks.push(c);
     });
-    req.on("error", reject);
+    req.on("end", () => {
+      if (settled) return;
+      const text = Buffer.concat(chunks).toString("utf8");
+      if (!text) { settled = true; return resolve({}); }
+      let parsed; try { parsed = JSON.parse(text); } catch { const e = new Error("request body must be valid JSON"); e.statusCode = 400; return fail(e); }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { const e = new Error("request body must be a JSON object"); e.statusCode = 400; return fail(e); }
+      settled = true; resolve(parsed);
+    });
+    req.on("error", fail);
   });
   // Raw body for the WhatsApp webhook: Meta's HMAC signature is over the
   // exact bytes, so JSON parsing happens after verification.
@@ -251,7 +268,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         });
       }
       if (path === "/api/events") { // SSE live log, replay from run_log offset
-        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", ...SEC });
         const offset = Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0));
         const entries = store.all("runLog").slice(offset);
         for (const e of entries) res.write(`event: log\ndata: ${JSON.stringify(e)}\n\n`);

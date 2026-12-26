@@ -106,8 +106,13 @@ export function createServiceRequest(engine, input = {}) {
   if (parent && ancestorFactories(store, parent).includes(toFactory))
     throw err(409, "cycle_deadlock", `${toFactory} is already waiting upstream in this chain — asking it again would deadlock the team`);
   const rootMissionId = parent ? (parent.rootMissionId || parent.id) : null;
-  const active = store.all("serviceRequests", (r) => ["requested", "accepted"].includes(r.status)
-    && (!rootMissionId || r.rootMissionId === rootMissionId));
+  // Cycle scope = ONE mission chain (same root). Parentless requests are
+  // independent filings — their children run standalone, so applying the
+  // cycle check globally (the old behaviour) false-blocked unrelated pairs
+  // like main-office→code followed by an unrelated code→main-office ask.
+  const active = rootMissionId
+    ? store.all("serviceRequests", (r) => ["requested", "accepted"].includes(r.status) && r.rootMissionId === rootMissionId)
+    : [];
   // Active edge to->from plus new from->to in the same root = cycle.
   if (active.some((r) => r.fromFactory === toFactory && r.toFactory === fromFactory))
     throw err(409, "cycle_deadlock", `${toFactory} already has an open request to ${fromFactory} in this chain — completing that first avoids deadlock`);
@@ -225,6 +230,24 @@ export async function executeServiceRequest(engine, id, { runMission, env = proc
     child = created.mission;
     req = store.update("serviceRequests", id, { childMissionId: child.id });
     store.log("team.childMission", { requestId: id, childMissionId: child.id, toFactory: req.toFactory, lane: child.lane });
+  }
+  // Crash-window heal: if a previous execute finished the child mission but
+  // the process froze before transitioning THIS request, re-executing must
+  // finalize from the child's evidence instead of claiming a finished
+  // mission (409 / "not claimable" forever). Applies to both handlers.
+  if (["verify", "done"].includes(child.status) && child.evidence && req.status !== "done") {
+    const ledger = engine.quotaEntriesFor(child.id);
+    const quota = (service.handler || req.handler) === "zero-model"
+      ? { lane: child.lane, requests: 0, units: 0, repairException: false, zeroModel: true }
+      : { lane: child.lane, requests: child.requestCount || 0, units: ledger.length,
+          repairException: (child.requestCount || 0) > 1,
+          ...(child.autoRecovery ? { autoRecovery: child.autoRecovery } : {}) };
+    const response = { summary: child.evidence.summary || "", artifacts: child.evidence.artifacts || [],
+      evidence: child.evidence.evidence || [], risks: child.evidence.risks || [],
+      output: null, childStatus: child.status, completedAt: now(), via: "child-mission (finalized on re-execute)" };
+    const done = transitionRequest(store, id, "done", { response, quota },
+      `${req.toFactory} helped ${req.fromFactory}: ${response.summary.slice(0, 160)}`);
+    return { request: done, mission: child, quota };
   }
   if ((service.handler || req.handler) === "zero-model") {
     const workerId = `main-office:${Math.random().toString(36).slice(2, 10)}`;
