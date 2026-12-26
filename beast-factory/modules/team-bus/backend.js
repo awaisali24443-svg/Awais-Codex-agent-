@@ -227,12 +227,13 @@ export async function executeServiceRequest(engine, id, { runMission, env = proc
     store.log("team.childMission", { requestId: id, childMissionId: child.id, toFactory: req.toFactory, lane: child.lane });
   }
   if ((service.handler || req.handler) === "zero-model") {
-    const claimed = engine.claimMission(child.id, "main-office");
+    const workerId = `main-office:${Math.random().toString(36).slice(2, 10)}`;
+    const claimed = engine.claimMission(child.id, workerId);
     if (!claimed) throw err(409, "child_not_claimable", `child mission is ${child.status} — cannot execute now`);
     const response = { ...zeroModelResponse(engine, req), completedAt: now(), via: "zero-model-handler" };
     const evidence = { status: "done", mock: false, zeroModel: true, summary: response.summary,
       artifacts: response.artifacts, evidence: response.evidence, risks: [], next: "none", skills_applied: [] };
-    engine.completeToVerify(child.id, "main-office", evidence);
+    engine.completeToVerify(child.id, workerId, evidence, claimed.lease?.token);
     engine.verifyMission(child.id, { pass: true, notes: "zero-model deterministic handler — verified by code, quota 0" });
     const done = transitionRequest(store, id, "done",
       { response, quota: { lane: child.lane, requests: 0, units: 0, repairException: false, zeroModel: true } },
@@ -241,12 +242,13 @@ export async function executeServiceRequest(engine, id, { runMission, env = proc
   }
   if (typeof runMission !== "function")
     throw err(500, "runner_not_injected", "execute requires injected runMission from the composition root");
-  const claimed = engine.claimMission(child.id, "main-office");
+  const workerId = `main-office:${Math.random().toString(36).slice(2, 10)}`;
+  const claimed = engine.claimMission(child.id, workerId);
   if (!claimed) {
     const cur = store.get("missions", child.id);
     return { request: req, mission: cur, note: `child mission is ${cur.status} — not claimable right now (sole-writer lock or already running)` };
   }
-  const r = await runMission(engine, claimed, { workerId: "main-office", env, fetchImpl });
+  const r = await runMission(engine, claimed, { workerId, env, fetchImpl });
   const after = store.get("missions", child.id);
   const ledger = engine.quotaEntriesFor(child.id);
   const quota = { lane: child.lane, requests: after.requestCount || 0, units: ledger.length,

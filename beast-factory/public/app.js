@@ -108,6 +108,16 @@ async function load() {
 const fmtRpd = (rpd) => rpd == null ? "RPD not in study" : `${rpd.toLocaleString()}/day`;
 const tierTag = (m) => m.modelId === "antigravity" || m.id === "antigravity" ? " · sandbox agent: code+files+web · verified live on free key 2026-12-26" : m.liveVerifiedFree ? " · verified live on free key 2026-12-24" : m.pickerTier === "paid" ? " · picker: Paid tier — free quota unconfirmed" : m.pickerTier === "free" ? " · picker: Free" : m.freeQuotaUnconfirmed ? " · free quota unconfirmed" : "";
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+const safeUrl = (u) => /^https:\/\//i.test(String(u || "")) ? esc(u) : "#"; // URL scheme validation: https only
+const factoryPanelCache = {};
+async function loadFactoryPanel(slug) {
+  const el = document.querySelector("#factoryPanel");
+  if (!el) return;
+  try {
+    if (!factoryPanelCache[slug]) factoryPanelCache[slug] = await import(`/modules/factories/${slug}/ui.js`);
+    if (current === slug) el.innerHTML = factoryPanelCache[slug].renderPanel();
+  } catch { if (current === slug) el.innerHTML = '<p class="muted">Factory panel load nahi hua.</p>'; }
+}
 // Long card text is clamped with an explicit Show more/less — never
 // silently truncated.
 function expandable(text, cls = "") {
@@ -156,6 +166,7 @@ function render() {
   $("#factoryName").textContent = f.name;
   $("#factoryTitle").textContent = f.title;
   $("#factoryMission").textContent = f.mission;
+  loadFactoryPanel(f.slug); // BF-13: factory ui.js descriptor, actually used
   const kb = $("#keyBadge");
   kb.textContent = state.settings.mock ? "MOCK MODE" : state.settings.keyConfigured ? `Key ${state.settings.globalKeyHint || "configured"}` : "No API key";
   kb.className = "badge " + (state.settings.keyConfigured || state.settings.mock ? "ok" : "warn");
@@ -312,7 +323,7 @@ function renderSkills() {
   $("#skillCount").textContent = `${skills.length} skills`;
   $("#skills").innerHTML = skills.map((s) => {
     const st = state.skillStates[`${current}:${s.name}`] || "shelf";
-    return `<div class="skill"><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>${s.starter ? ' <span class="badge ok">starter · auto-applied</span>' : ""}${st === "adopted" ? ' <span class="badge ok">adopted · applied</span>' : ""}<p>${esc(s.what)}</p><p>${esc(s.why)}</p>
+    return `<div class="skill"><a href="${safeUrl(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>${s.starter ? ' <span class="badge ok">starter · auto-applied</span>' : ""}${st === "adopted" ? ' <span class="badge ok">adopted · applied</span>' : ""}<p>${esc(s.what)}</p><p>${esc(s.why)}</p>
     <div class="acts skill-states" role="group" aria-label="Skill state for ${esc(s.name)}">${["shelf", "vetting", "adopted", "rejected"].map((x) => `<button data-skill="${esc(s.name)}" data-state="${x}" class="${st === x ? "on" : ""}" aria-pressed="${st === x}">${st === x ? "✓ " : ""}${x}</button>`).join("")}</div></div>`;
   }).join("") || '<p class="muted">No skills match.</p>';
   document.querySelectorAll("[data-skill]").forEach((b) => b.onclick = () => act(async () => {
@@ -634,7 +645,7 @@ async function toggleVoiceNote(missionId, btn) {
 // ---- Client projects (Phase 5/6 UI) ---------------------------------------
 function renderMines() {
   const el = $("#mines"); if (!el || !state.mines) return;
-  el.innerHTML = state.mines.map((m) => `<div class="skill"><a href="${esc(m.url)}" target="_blank" rel="noopener">${esc(m.name)}</a><p>${esc(m.what)}</p><p>${esc(m.why)}</p></div>`).join("");
+  el.innerHTML = state.mines.map((m) => `<div class="skill"><a href="${safeUrl(m.url)}" target="_blank" rel="noopener">${esc(m.name)}</a><p>${esc(m.what)}</p><p>${esc(m.why)}</p></div>`).join("");
 }
 const crDrafts = {}; // change-request drafts survive the 20s poll re-render
 function renderProjects() {

@@ -235,6 +235,18 @@ Main Office ke through collaborate karti hain — 0 cross-factory imports
   copy webhook, listenOnce settled-once, voiceLang preserve.
 - public/styles.css: mobile bottom nav + safe-area, toast above nav,
   44px/16px/tabular-nums, quota warn/danger, strip chips, team nodes.
-- Tests: test/ui-audit-mobile.test.js (4) — suite 141/141.
+- Tests: test/ui-audit-mobile.test.js (4) — suite 148/148.
 - Deferred imaandari se: ES-module UI cutover (app.js controller rehta
   hai), real browser/phone click-through verify baqi.
+
+## Fix-all audit modules (2026-12-26)
+- storage: collections artifacts + whatsappDedupe, COLLECTION_CAPS,
+  field-level mergeRecord + dedupeCollection in mergeStates.
+- missions: uniqueWorkerId, lease token/fence/claimedAt, confirmClaim,
+  quota phases + dispatchQuota, completeToVerify fence check.
+- evidence: registerArtifact/registerEvidenceArtifacts/publicArtifact.
+- whatsapp: claimDedupe (durable, cap 5000).
+- server: httpStatusForError, prod auth guard, auth rate limit, minimal
+  public healthz, /api/artifacts endpoints, request ids.
+- UI: factory descriptor panel integrated, safeUrl https-only.
+- Tests: test/fix-all-audit.test.js (7) — suite 148/148.

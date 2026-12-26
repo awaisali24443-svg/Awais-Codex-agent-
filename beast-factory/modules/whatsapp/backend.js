@@ -144,6 +144,16 @@ export async function handleCommand(engine, rawText, { env = process.env, runNex
   return `Command samajh nahi aaya.\n\n${helpText()}`;
 }
 
+// BF-04: dedupe lives in its own collection (cap 5000, merge-union by
+// key), separate from the 300-entry display history — an old signed
+// webhook replay can never become processable again after trimming.
+// Check+insert is one synchronous mutation; cross-instance merge unions.
+export function claimDedupe(store, key) {
+  if (!key) return true;
+  if (store.all("whatsappDedupe", (d) => d.key === key).length) return false;
+  store.insert("whatsappDedupe", { key });
+  return true;
+}
 const trimLog = (store, coll, keep = 300) => {
   if (store.data[coll].length > keep) { store.data[coll] = store.data[coll].slice(-keep); store.save(); }
 };
@@ -191,7 +201,7 @@ export async function notifyMissionEvent(store, mission, event, { env = process.
     (event !== "done" && mission.blockedReason ? `\n${String(mission.blockedReason).slice(0, 500)}` : "");
   const out = [];
   for (const to of numbers) {
-    if (store.all("whatsappOutbox", (o) => o.eventKey === eventKey && o.to === to).length) continue;
+    if (!claimDedupe(store, `notify:${eventKey}:${to}`)) continue;
     // eventKey recorded at insert (Helium defect: dedupe checked a field
     // that was only written after the send).
     out.push(await sendWhatsAppText(store, { to, text, kind: `mission-${event}`, missionId: mission.id, eventKey, env, fetchImpl }));
@@ -206,7 +216,7 @@ export async function processInbound(engine, payload, { env = process.env, fetch
   const { messages, ignored } = parseWebhook(payload);
   const results = [];
   for (const m of messages) {
-    if (m.id && store.all("whatsappMessages", (x) => x.waId === m.id).length) {
+    if (m.id && !claimDedupe(store, `cloud:${m.id}`)) {
       results.push({ id: m.id, duplicate: true }); // Meta retries webhooks; never run a command twice
       continue;
     }
@@ -378,7 +388,7 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
     // retention) never runs its command twice (Helium defect).
     const waId = u.id ? `agent:${u.id}`
       : `agent:hash:${createHash("sha256").update(`${u.type}:${u.text || ""}`).digest("hex").slice(0, 24)}`;
-    if (waId && store.all("whatsappMessages", (x) => x.waId === waId).length) {
+    if (!claimDedupe(store, waId)) {
       results.push({ id: u.id, duplicate: true }); continue; // updates kept 30d; never run twice
     }
     const isText = u.type === "text" && typeof u.text === "string" && u.text.trim();

@@ -6,7 +6,10 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
-export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests"];
+export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe"];
+// Growth caps (BF-14/audit): bounded collections trim oldest; missions/
+// projects/quota are never auto-deleted (data loss worse than growth).
+export const COLLECTION_CAPS = { checkpoints: 1000, artifacts: 1000, whatsappDedupe: 5000, serviceRequests: 1000 };
 export const emptyState = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {}, whatsappAgentKeyHint: null, whatsappAgentKeyCipher: null, whatsappAgentState: null } });
 const empty = emptyState;
 // Coerce any loaded document (JSON file or Postgres jsonb) into full shape.
@@ -47,7 +50,9 @@ export class Store {
     writeFileSync(tmp, JSON.stringify(this.data, null, 1));
     renameSync(tmp, this.path); // atomic: suspension mid-write cannot corrupt
   }
-  insert(coll, rec) { const r = { id: randomUUID(), createdAt: new Date().toISOString(), ...rec }; this.data[coll].push(r); this.save(); return r; }
+  insert(coll, rec) { const r = { id: randomUUID(), createdAt: new Date().toISOString(), ...rec }; this.data[coll].push(r);
+    const cap = COLLECTION_CAPS[coll]; if (cap && this.data[coll].length > cap) this.data[coll] = this.data[coll].slice(-cap);
+    this.save(); return r; }
   get(coll, id) { return this.data[coll].find((r) => r.id === id) || null; }
   all(coll, filter = () => true) { return this.data[coll].filter(filter); }
   update(coll, id, patch) { const r = this.get(coll, id); if (!r) return null; Object.assign(r, patch, { updatedAt: new Date().toISOString() }); this.save(); return r; }
@@ -108,6 +113,59 @@ const canonical = (v) => Array.isArray(v) ? v.map(canonical)
 const same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 
 // Merge local edits (vs base = state as loaded) onto the newer remote state.
+// BF-03: same-record concurrent edits merge FIELD by field, not whole
+// record last-writer-wins. Arrays union, status is monotonic, counters
+// take max, checkpoint/lease take the newer, quota dedupes by
+// idempotencyKey (BF-02), WhatsApp dedupe by key (BF-04). Two claims on
+// one mission: earlier claimedAt wins, loser sees token mismatch (BF-01).
+const STATUS_RANK = { queued: 0, running: 1, blocked: 2, failed: 2, verify: 3, done: 4 };
+const PHASE_RANK = { released: 0, reserved: 1, dispatched: 2, spent: 3, failed: 3 };
+function unionArrays(a, b) {
+  const seen = new Set(), out = [];
+  for (const x of [...(a || []), ...(b || [])]) {
+    const k = x && typeof x === "object" && x.id ? `id:${x.id}` : JSON.stringify(canonical(x));
+    if (!seen.has(k)) { seen.add(k); out.push(clone(x)); }
+  }
+  return out;
+}
+function mergeRecord(baseRec, localRec, remoteRec) {
+  if (!baseRec) return clone(localRec);
+  const out = clone(remoteRec);
+  const keys = new Set([...Object.keys(baseRec), ...Object.keys(localRec), ...Object.keys(remoteRec)]);
+  for (const k of keys) {
+    const b = baseRec[k], l = localRec[k], r = remoteRec[k];
+    const localChanged = !same(l, b), remoteChanged = !same(r, b);
+    if (!localChanged) continue;              // remote stands
+    if (!remoteChanged) { out[k] = clone(l); continue; }
+    if (same(l, r)) { out[k] = clone(l); continue; }
+    // Both changed the same field differently:
+    if (Array.isArray(l) && Array.isArray(r)) out[k] = unionArrays(r, l);
+    else if (k === "status") out[k] = (STATUS_RANK[l] ?? 0) >= (STATUS_RANK[r] ?? 0) ? l : r;
+    else if (["requestCount", "attempts"].includes(k)) out[k] = Math.max(l || 0, r || 0);
+    else if (k === "checkpoint") out[k] = clone(String(l?.at || "") >= String(r?.at || "") ? l : r);
+    else if (k === "lease") {
+      if (!l || !r) out[k] = clone(l && r ? l : (STATUS_RANK[out.status] >= 3 ? null : (l || r)));
+      else out[k] = clone((l.claimedAt || l.heartbeatAt || 0) <= (r.claimedAt || r.heartbeatAt || 0) ? l : r); // first claim wins
+    }
+    else if (k === "updatedAt") out[k] = String(l) >= String(r) ? l : r;
+    else out[k] = clone(String(localRec.updatedAt || "") >= String(remoteRec.updatedAt || "") ? l : r);
+  }
+  return out;
+}
+function dedupeCollection(coll, rows) {
+  const keyOf = coll === "quotaLedger" ? (r) => r.idempotencyKey
+    : coll === "whatsappDedupe" ? (r) => r.key : null;
+  if (!keyOf) return rows;
+  const byKey = new Map(), out = [];
+  for (const r of rows) {
+    const k = keyOf(r);
+    if (!k) { out.push(r); continue; }
+    const prev = byKey.get(k);
+    if (!prev) { byKey.set(k, r); out.push(r); }
+    else if ((PHASE_RANK[r.status] ?? 0) > (PHASE_RANK[prev.status] ?? 0)) Object.assign(prev, clone(r), { id: prev.id });
+  }
+  return out;
+}
 export function mergeStates(base, local, remote) {
   const out = normalizeState(clone(remote));
   for (const coll of COLLECTIONS) {
@@ -115,15 +173,14 @@ export function mergeStates(base, local, remote) {
     const outById = new Map(out[coll].map((r) => [r.id, r]));
     for (const rec of local[coll] || []) {
       const remoteRec = outById.get(rec.id);
-      if (!remoteRec) { out[coll].push(clone(rec)); outById.set(rec.id, rec); }
-      else if (!same(rec, baseById.get(rec.id))) Object.assign(remoteRec, clone(rec)); // changed locally -> local wins
-      // untouched locally -> remote version stands
+      if (!remoteRec) { const c = clone(rec); out[coll].push(c); outById.set(rec.id, c); }
+      else if (!same(rec, baseById.get(rec.id))) Object.assign(remoteRec, mergeRecord(baseById.get(rec.id), rec, remoteRec));
     }
-    // Local deletions (WhatsApp log trim) win over an unchanged remote copy,
-    // else trimmed records resurrect on every merge. A remote record changed
-    // since base is kept — deletion never eats a concurrent edit.
     const localIds = new Set((local[coll] || []).map((r) => r.id));
     out[coll] = out[coll].filter((rec) => localIds.has(rec.id) || !baseById.has(rec.id) || !same(rec, baseById.get(rec.id)));
+    out[coll] = dedupeCollection(coll, out[coll]);
+    const cap = COLLECTION_CAPS[coll];
+    if (cap && out[coll].length > cap) out[coll] = out[coll].slice(-cap);
   }
   for (const k of Object.keys(local.settings || {})) {
     if (!same(local.settings[k], base.settings?.[k])) out.settings[k] = clone(local.settings[k]);

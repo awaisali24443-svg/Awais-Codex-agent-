@@ -4,6 +4,7 @@
 // BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path),
 // DATABASE_URL (Postgres via Neon HTTP; persistent — preferred on Vercel).
 import { createServer } from "node:http";
+import { randomUUID } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -18,6 +19,20 @@ import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "
 import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "../modules/pipeline/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent } from "../modules/whatsapp/backend.js";
+import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
+// BF-05: proper HTTP error classes — client errors 4xx, storage/provider
+// 503, unexpected 500 (never masquerade as 400), every error a request id.
+export function httpStatusForError(e) {
+  if (Number.isInteger(e?.statusCode)) return e.statusCode;
+  const m = String(e?.message || "");
+  if (/not found/.test(m)) return 404;
+  if (/tenancy violation|not allowlisted|forbidden/.test(m)) return 403;
+  if (/illegal transition|not in verify|already|conflict|lease|claim/.test(m)) return 409;
+  if (/quota cap|rate limit|too many/.test(m)) return 429;
+  if (/Postgres|storage|unreachable|not configured|key not configured/.test(m)) return 503;
+  if (/required|must be|unknown|bad |too long|too large|invalid|looks too/.test(m)) return 400;
+  return 500;
+}
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 import { SKILLS_DATA, isStarter, skillsForFactory } from "../modules/skills/backend.js";
@@ -33,6 +48,10 @@ export const isServerless = (env = process.env) => env.VERCEL === "1" || env.BEA
 export const defaultDataPath = (env = process.env) =>
   env.BEAST_DATA || (isServerless(env) ? "/tmp/beast-factory-store.json" : join(root, "data/store.json"));
 export function createApp({ store, env = process.env, fetchImpl } = {}) {
+  // BF-06: production refuses to run unauthenticated, whatever flags say.
+  const isProd = env.VERCEL === "1" || env.NODE_ENV === "production";
+  if (isProd && !env.BEAST_ACCESS_KEY)
+    throw new Error("BEAST_ACCESS_KEY is required in production (BEAST_ALLOW_NO_AUTH is ignored there)");
   store = store || (env.DATABASE_URL
     ? new NeonStore(env.DATABASE_URL, fetchImpl ? { fetchImpl } : {})
     : new Store(defaultDataPath(env)));
@@ -55,9 +74,22 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   const sseClients = new Set();
   const broadcast = (type, data) => { for (const res of sseClients) if (!res.writableEnded) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
 
+  // BF-07: per-IP failed-auth rate limiting (10 fails / 5 min -> 5 min lock)
+  const authFails = new Map();
+  const clientIp = (req) => String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+  const authLocked = (req) => (authFails.get(clientIp(req))?.lockedUntil || 0) > Date.now();
+  const noteAuthFail = (req) => {
+    const ip = clientIp(req), now = Date.now();
+    const rec = authFails.get(ip) || { count: 0, windowStart: now, lockedUntil: 0 };
+    if (now - rec.windowStart > 300_000) { rec.count = 0; rec.windowStart = now; }
+    rec.count++;
+    if (rec.count >= 10) rec.lockedUntil = now + 300_000;
+    authFails.set(ip, rec);
+    if (authFails.size > 1000) authFails.delete(authFails.keys().next().value);
+  };
   const authed = (req) => {
     const required = env.BEAST_ACCESS_KEY;
-    if (!required) return env.BEAST_ALLOW_NO_AUTH === "1"; // explicit local dev only
+    if (!required) return !isProd && env.BEAST_ALLOW_NO_AUTH === "1"; // explicit local dev only
     const given = req.headers["x-access-key"] || (req.headers.authorization || "").replace(/^Bearer /, "");
     if (!given) return false;
     const a = Buffer.from(String(given)), b = Buffer.from(String(required));
@@ -79,7 +111,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       try { await store.flush(); }
       catch (e) { code = 500; obj = { error: `storage write failed: ${redactDbError(e, env.DATABASE_URL)}` }; }
     }
-    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...SEC });
+    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...SEC });
     res.end(JSON.stringify(obj));
   };
   const body = (req) => new Promise((resolve, reject) => {
@@ -102,13 +134,15 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     req.on("error", reject);
   });
 
-  const handler = (req, res) => reqCtx.run({ method: req.method, pendingWhatsApp: new Set() }, async () => {
+  const handler = (req, res) => reqCtx.run({ method: req.method, pendingWhatsApp: new Set(), requestId: randomUUID() }, async () => {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
     try {
       if (path === "/healthz") {
         try { await store.ready(); }
         catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+        // BF-09: public liveness is minimal; diagnostics need the key.
+        if (!authed(req)) return json(res, 200, { ok: true, service: "beast-factory" });
         return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
@@ -147,7 +181,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           runNextImpl: (eng, opts) => runNext(eng, { ...opts, fetchImpl }) });
         return json(res, 200, { ok: true, ...r });
       }
-      if (!authed(req)) return json(res, 401, { error: "access key required (x-access-key header)" });
+      if (authLocked(req)) return json(res, 429, { error: "too many failed access-key attempts — locked for 5 minutes" });
+      if (!authed(req)) { noteAuthFail(req); return json(res, 401, { error: "access key required (x-access-key header)" }); }
+      authFails.delete(clientIp(req));
       try { await store.refresh(); } // latest Postgres document, every request
       catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
 
@@ -210,6 +246,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           whatsapp: whatsappPanelState(store, env),
           teamStatus: teamBus.teamStatus(store), teamServices: teamBus.teamServices(),
           serviceRequests: teamBus.listServiceRequests(store).slice(-100),
+          artifacts: store.all("artifacts").slice(-100).map(publicArtifact),
           runLog: store.all("runLog").slice(-100),
         });
       }
@@ -225,6 +262,30 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           return res.end();
         }
         sseClients.add(res); req.on("close", () => sseClients.delete(res)); return;
+      }
+      if (path === "/api/artifacts" && req.method === "GET")
+        return json(res, 200, { artifacts: store.all("artifacts").map(publicArtifact) });
+      if (path === "/api/artifacts" && req.method === "POST") {
+        const b = await body(req);
+        if (typeof b.name !== "string" || !b.name.trim()) return json(res, 400, { error: "artifact name is required" });
+        if (b.content != null && typeof b.content !== "string") return json(res, 400, { error: "artifact content must be text" });
+        const a = registerArtifact(store, { name: b.name, content: b.content || "",
+          missionId: typeof b.missionId === "string" ? b.missionId : null,
+          projectId: typeof b.projectId === "string" ? b.projectId : null,
+          factory: typeof b.factory === "string" ? b.factory : null, producer: "manual", status: "verify" });
+        return json(res, 201, { artifact: publicArtifact(a) });
+      }
+      const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/download)?$/);
+      if (artMatch && req.method === "GET") {
+        const a = store.get("artifacts", artMatch[1]);
+        if (!a) return json(res, 404, { error: "artifact not found" });
+        if (artMatch[2]) {
+          res.writeHead(200, { "content-type": "text/plain; charset=utf-8",
+            "content-disposition": `attachment; filename="${a.name.replace(/[^\w.-]+/g, "_").slice(0, 80)}-v${a.version}.txt"`,
+            "cache-control": "no-store", "x-artifact-sha256": a.sha256, ...SEC });
+          return res.end(a.content || "");
+        }
+        return json(res, 200, { artifact: a });
       }
       if (path === "/api/missions" && req.method === "POST") {
         const b = await body(req);
@@ -419,7 +480,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       return json(res, 404, { error: "not found" });
     } catch (e) {
-      return json(res, e.statusCode || (/not found/.test(e.message) ? 404 : 400), { error: redactDbError(e, env.DATABASE_URL), ...(e.code ? { code: e.code } : {}), ...(e.candidates ? { candidates: e.candidates } : {}), ...(e.missing ? { missing: e.missing } : {}), ...(e.modelFallback ? { modelFallback: e.modelFallback } : {}) });
+      const status = httpStatusForError(e);
+      if (status >= 500) console.error(`[${reqCtx.getStore()?.requestId}]`, redactDbError(e, env.DATABASE_URL));
+      return json(res, status, { error: status >= 500 && !/Postgres|storage|not configured/.test(e.message) ? "internal error" : redactDbError(e, env.DATABASE_URL), requestId: reqCtx.getStore()?.requestId, ...(e.code ? { code: e.code } : {}), ...(e.candidates ? { candidates: e.candidates } : {}), ...(e.missing ? { missing: e.missing } : {}), ...(e.modelFallback ? { modelFallback: e.modelFallback } : {}) });
     }
   });
   const server = createServer(handler);

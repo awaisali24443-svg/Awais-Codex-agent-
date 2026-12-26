@@ -2,7 +2,7 @@
 
 Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
-Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory modules + team bus + Hydrogen UI overhaul adopted locally 141/141 — deploy parent ke paas; MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
+Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory modules + team bus + Hydrogen UI overhaul adopted locally 148/148 — deploy parent ke paas; MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
 
 ---
 
@@ -152,7 +152,7 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
 ---
 *Ye file strategy ka asal record hai. Jab koi step badle, pehle ye file update hogi, phir kaam hoga — taake plan aur asal hamesha aik hon.*
 
-## UI overhaul (Hydrogen audit, adopted 2026-12-26, 141/141 local)
+## UI overhaul (Hydrogen audit, adopted 2026-12-26, 148/148 local)
 - 4500px scroll wall khatam: tab panels work|team|projects|skills|setup,
   sticky bottom mobileNav (safe-area), factoryStrip 1-tap factory bar.
 - Network error alag #netError + retry; sirf 401 login par le jata hai.
@@ -169,3 +169,29 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
 - ESM UI cutover abhi bhi deferred (public/app.js live controller;
   vercel includeFiles modules/** pehle se hai). UI click-through
   browser/phone par verify baqi hai.
+
+## Fix-all round (ChatGPT real-code audit BF-01..BF-14, 2026-12-26, 148/148 local)
+- BF-01 atomic claim: unique worker ids, lease token+fence+claimedAt,
+  first claim wins merge, confirmClaim flush+refresh+token check before
+  any model call (claim_lost = no spend).
+- BF-02 quota: unique mission+requestNumber, merge dedupe by
+  idempotencyKey, phases reserved->dispatched->spent/confirmed,
+  dispatched crash-resume reuses same entry.
+- BF-03 field-level merge: arrays union, status monotonic, counters max,
+  checkpoint newer, lease first-claim — same-record edits survive.
+- BF-04 WhatsApp dedupe apni collection (cap 5000, merge-union), display
+  history trim se alag; notify/cloud/agent teeno isi se.
+- BF-05 HTTP error classes 400/401/403/404/409/429/503/500 + request id;
+  BF-06 production auth guard (no key = refuse start); BF-07 per-IP
+  failed-auth rate limit (10/5min -> 5min lock, 429); BF-09 public
+  /healthz minimal, diagnostics key ke peeche.
+- BF-11 artifact registry: versioned records hash/parent/producer/status,
+  capped content, GET /api/artifacts + /:id/download, evidence se auto.
+- BF-13 factory ui.js descriptors live UI mein integrated (contract &
+  rules panel, dynamic import); safeUrl https-only.
+- BF-14 concurrency tests (test/fix-all-audit.test.js, 7); caps:
+  checkpoints/artifacts 1000, dedupe 5000, serviceRequests 1000.
+- Deferred imaandari se: normalized per-table Postgres (whole-doc +
+  field-merge abhi), object storage for voice audio/artifacts, multi-user
+  resource authz (single-owner design), ESM UI cutover, browser/phone
+  click-through. Deploy parent ke paas.

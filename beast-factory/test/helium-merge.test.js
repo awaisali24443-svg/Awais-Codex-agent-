@@ -54,7 +54,7 @@ test("server: module ui descriptor served, app.js controller intact", async () =
     assert.equal(ui.status, 200); assert.match(await ui.text(), /whatsapp/);
     assert.equal((await fetch(base + "/modules/nope/ui.js")).status, 404);
     assert.equal((await fetch(base + "/api/state")).status, 401);
-    const health = await (await fetch(base + "/healthz")).json();
+    const health = await (await fetch(base + "/healthz", { headers: { "x-access-key": "k" } })).json();
     assert.equal(health.ok, true); assert.equal(health.whatsappAgentConfigured, false);
   });
 });

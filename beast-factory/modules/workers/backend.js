@@ -1,7 +1,8 @@
 // M6a Workers / execution providers (Gemini + mission runner)
 import { resolveModel, autoRecoveryFallback } from "../models/backend.js";
 import { resolveApiKey } from "../auth-vault/backend.js";
-import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, buildPrompt } from "../evidence/backend.js";
+import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, buildPrompt, registerEvidenceArtifacts } from "../evidence/backend.js";
+import { uniqueWorkerId } from "../missions/backend.js";
 import { createAntigravityInteraction, pollAntigravityInteraction, summarizeSteps, interactionOutputText, interactionState, ANTIGRAVITY_AGENT_ID } from "../antigravity/backend.js";
 export { encryptSecret, decryptSecret, resolveApiKey } from "../auth-vault/backend.js";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -42,7 +43,8 @@ export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always 
 }
 
 // ---- run one mission end to end -------------------------------------------
-export async function runMission(engine, mission, { workerId = "main-office", env = process.env, fetchImpl = fetch, simulateCrashAfterCheckpoint = false, pollWindowMs, pollIntervalMs } = {}) {
+export async function runMission(engine, mission, { workerId = null, env = process.env, fetchImpl = fetch, simulateCrashAfterCheckpoint = false, pollWindowMs, pollIntervalMs } = {}) {
+  workerId = workerId || mission.lease?.owner || uniqueWorkerId();
   const store = engine.store;
   engine.inFlight.add(mission.id);
   try { return await runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs, pollIntervalMs }); }
@@ -56,6 +58,10 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     engine.blockMission(mission.id, "key not configured: set GEMINI_API_KEY on the server (one global key for all factories)");
     return { ok: false, reason: "key_not_configured" };
   }
+  // BF-01: cross-instance claim gate before spending anything.
+  const confirmed = await engine.confirmClaim(mission.id, mission.lease?.token);
+  if (!confirmed) return { ok: false, reason: "claim_lost", detail: "another instance won this mission claim — no model call made" };
+  mission = confirmed;
   const selected = resolveModel(store, { factory: mission.factory, mission }, env);
   const pack = buildContextPack(store, mission, env);
   // Antigravity resume: an interaction already exists for this attempt.
@@ -86,6 +92,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   // Exactly ONE model request for the complete task. Recorded before the
   // call so even a failed call is counted honestly; no follow-up calls.
   engine.recordRequest(mission.id, { mock: false, model, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
+  engine.dispatchQuota(mission); // reserved -> dispatched before the call goes out
   const beat = setInterval(() => { try { engine.heartbeat(mission.id, workerId); } catch {} }, 30000);
   try {
     if (selected.engine === "antigravity") {
@@ -148,6 +155,7 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
     return { ok: false, reason: "quota_cap", detail: reserve.reason, autoRecovery: { from: selected.modelId, to: fallback.modelId, blocked: reserve.reason } };
   }
   engine.recordRequest(mission.id, { mock: false, model: fallback.apiModel, modelId: fallback.modelId, lane: fallback.lane, reason, skills: pack.skills.map((x) => x.name) });
+  engine.dispatchQuota(mission);
   const autoRecovery = { fromModelId: selected.modelId, fromModel: selected.apiModel, toModelId: fallback.modelId, toModel: fallback.apiModel, cause: kind, reason, at: new Date().toISOString() };
   store.update("missions", mission.id, { autoRecovery, resolvedModelId: fallback.modelId, modelSource: "auto-recovery" });
   store.log("mission.autoRecovery", { missionId: mission.id, ...autoRecovery });
@@ -185,13 +193,15 @@ function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, ke
     return { ok: false, reason: "model_blocked", evidence };
   }
   engine.checkpoint(mission.id, "evidence-validated", { status: evidence.status, mock });
-  const m = engine.completeToVerify(mission.id, workerId, evidence);
+  const artifacts = registerEvidenceArtifacts(engine.store, mission, evidence);
+  const m = engine.completeToVerify(mission.id, workerId, evidence, mission.lease?.token || engine.store.get("missions", mission.id)?.lease?.token || null);
+  if (artifacts.length) engine.store.log("artifact.registered", { missionId: mission.id, count: artifacts.length });
   return { ok: true, mission: m, evidence };
 }
 // Poll an existing Antigravity interaction until it completes, fails, or
 // the poll window ends (mission stays running, resumable). Polling never
 // reserves quota and never increments requestCount.
-export async function pollAntigravityMission(engine, missionId, { workerId = "main-office", env = process.env, fetchImpl = fetch, pollWindowMs = 50000, pollIntervalMs = 5000, pack = null, firstInteraction = null, internal = false } = {}) {
+export async function pollAntigravityMission(engine, missionId, { workerId = null, env = process.env, fetchImpl = fetch, pollWindowMs = 50000, pollIntervalMs = 5000, pack = null, firstInteraction = null, internal = false } = {}) {
   const store = engine.store;
   // Never steal the lease from a runner active in this process (Helium
   // defect: poll overwrote lease without an inFlight check). The creating
@@ -206,7 +216,8 @@ export async function pollAntigravityMission(engine, missionId, { workerId = "ma
   if (!key) { engine.blockMission(missionId, "key not configured: set GEMINI_API_KEY on the server (one global key for all factories)"); return { ok: false, reason: "key_not_configured" }; }
   // Take/refresh the lease so completeToVerify's owner check passes and no
   // second runner claims it mid-poll.
-  mission = store.update("missions", missionId, { lease: { owner: workerId, expiresAt: Date.now() + 120000, heartbeatAt: Date.now() } });
+  workerId = workerId || mission.lease?.owner || uniqueWorkerId();
+  mission = store.update("missions", missionId, { lease: { ...(mission.lease || {}), owner: workerId, expiresAt: Date.now() + 120000, heartbeatAt: Date.now() } });
   pack = pack || buildContextPack(store, mission, env);
   const deadline = Date.now() + Math.max(0, pollWindowMs);
   let interaction = firstInteraction;
@@ -244,7 +255,7 @@ export async function pollAntigravityMission(engine, missionId, { workerId = "ma
     if (Date.now() >= deadline) {
       // Still building in the sandbox. Stay running with an expired lease
       // so run-next / UI auto-poll resumes polling — no new request.
-      mission = store.update("missions", missionId, { lease: { owner: workerId, expiresAt: Date.now() - 1, heartbeatAt: Date.now() } });
+      mission = store.update("missions", missionId, { lease: { ...(mission.lease || {}), owner: workerId, expiresAt: Date.now() - 1, heartbeatAt: Date.now() } });
       engine.checkpoint(missionId, "antigravity-running", { interactionId: mission.antigravity.interactionId, environmentId: mission.antigravity.environmentId, polls: mission.antigravity.polls || 0 });
       return { ok: false, reason: "antigravity_running", detail: "Antigravity sandbox still working — polling resumes automatically, no extra request spent", mission };
     }
@@ -255,7 +266,7 @@ export async function pollAntigravityMission(engine, missionId, { workerId = "ma
 }
 
 export async function runNext(engine, opts = {}) {
-  const mission = engine.claimNext(opts.workerId || "main-office", { factory: opts.factory || null, projectId: opts.projectId || null });
+  const mission = engine.claimNext(opts.workerId || uniqueWorkerId(), { factory: opts.factory || null, projectId: opts.projectId || null });
   if (!mission) return { ok: false, reason: "queue_empty" };
   return runMission(engine, mission, opts);
 }

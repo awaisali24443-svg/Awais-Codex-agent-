@@ -39,7 +39,7 @@ test("vercel: rewrite __path normalization preserves other query params", () => 
 });
 
 test("vercel: handler /healthz + /api/state auth behaviour in-process", async () => {
-  const health = await invoke("/api/index.js?__path=/healthz");
+  const health = await invoke("/api/index.js?__path=/healthz", { headers: { "x-access-key": "test-access" } });
   assert.equal(health.status, 200);
   const h = JSON.parse(health.body);
   assert.equal(h.ok, true); assert.equal(h.factories, 10); assert.equal(h.serverless, true);

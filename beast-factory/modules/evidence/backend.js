@@ -2,6 +2,31 @@
 import { factoryBySlug, UPSTREAM_DEPENDENCIES, FRESH_CONTEXT_FACTORIES } from "../factories/registry.js";
 export { UPSTREAM_DEPENDENCIES };
 import { resolveModel } from "../models/backend.js";
+import { createHash } from "node:crypto";
+// BF-11 artifact registry: real versioned records (hash, parent, producer,
+// status, capped content) instead of bare strings in evidence.
+export const ARTIFACT_CONTENT_CAP = 200_000;
+export function registerArtifact(store, { name, content = "", missionId = null, projectId = null, factory = null, producer = null, status = "verify" }) {
+  const cleanName = String(name || "artifact").slice(0, 200);
+  const cleanContent = String(content ?? "").slice(0, ARTIFACT_CONTENT_CAP);
+  const prior = store.all("artifacts", (a) => a.name === cleanName && (a.missionId || null) === missionId)
+    .sort((a, b) => (a.version || 1) - (b.version || 1));
+  const parent = prior[prior.length - 1] || null;
+  return store.insert("artifacts", {
+    name: cleanName, content: cleanContent, missionId, projectId, factory, producer, status,
+    version: (parent?.version || 0) + 1, parentId: parent?.id || null,
+    sha256: createHash("sha256").update(cleanContent).digest("hex"),
+    bytes: Buffer.byteLength(cleanContent),
+  });
+}
+export function registerEvidenceArtifacts(store, mission, evidence) {
+  return (evidence.artifacts || []).slice(0, 20).map((a) => registerArtifact(store, {
+    name: String(a).slice(0, 200), missionId: mission.id, projectId: mission.projectId || null,
+    factory: mission.factory, producer: evidence.modelId || evidence.model || mission.factory,
+    content: `${a}\n\nSummary: ${evidence.summary || ""}\nEvidence: ${(evidence.evidence || []).join("; ")}`,
+  }));
+}
+export const publicArtifact = ({ content, ...a }) => ({ ...a, hasContent: Boolean(content) });
 import { selectSkills, skillsGuidanceBlock } from "../skills/backend.js";
 // ---- context pack + evidence contract ------------------------------------
 // Artifact chaining (Helium AI Studio finding 2026-12-26): a project

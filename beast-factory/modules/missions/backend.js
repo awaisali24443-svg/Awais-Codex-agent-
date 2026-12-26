@@ -3,6 +3,12 @@
 import { LANES, factoryBySlug } from "../../src/config.js";
 import { validateModelChoice } from "../models/backend.js";
 import { today } from "../storage/backend.js";
+import { randomUUID } from "node:crypto";
+// BF-01: every runner gets a unique worker id by default; a claim carries
+// a random token + fence (attempt number). After flush+refresh the token
+// is re-checked before any model call — a lost cross-instance claim
+// aborts instead of double-spending.
+export const uniqueWorkerId = (base = "main-office") => `${base}:${randomUUID().slice(0, 8)}`;
 
 export const STATUSES = ["queued", "running", "verify", "done", "blocked", "failed"];
 const TRANSITIONS = { queued: ["running", "blocked"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed"], blocked: ["queued"], failed: ["queued"], done: [] };
@@ -30,8 +36,13 @@ export class Engine {
   // Crash-resume reuses the still-unspent reservation, so a crash before the
   // model call never double-spends.
   reserveQuota(mission, { reason = "mission", lane = mission.lane, modelId = null, model = null, modelRpd = null } = {}) {
-    const entries = this.store.all("quotaLedger", (q) => q.missionId === mission.id && q.status !== "released");
-    const unspent = entries.find((q) => q.status === "reserved");
+    // BF-02: unique (mission, requestNumber) — duplicate rows from a
+    // concurrent merge count once; cap check + insert are one synchronous
+    // mutation, and merge dedupes by idempotencyKey across instances.
+    const seen = new Set();
+    const entries = this.store.all("quotaLedger", (q) => q.missionId === mission.id && q.status !== "released")
+      .filter((q) => { const k = q.idempotencyKey || `req${q.requestNumber}`; if (seen.has(k)) return false; seen.add(k); return true; });
+    const unspent = entries.find((q) => ["reserved", "dispatched"].includes(q.status));
     if (unspent) return { ok: true, entry: unspent, reused: true, requestNumber: unspent.requestNumber };
     const requestNumber = entries.length + 1;
     if (requestNumber > 2) return { ok: false, reason: "request cap: a mission gets 1 request + 1 repair request, no more" };
@@ -45,14 +56,21 @@ export class Engine {
     }
     const entry = this.store.insert("quotaLedger", {
       missionId: mission.id, lane, modelId, model, units: 1, day: today(),
-      status: "reserved", requestNumber, reason: requestNumber === 1 ? "mission" : reason,
+      status: "reserved", phase: "reserved", requestNumber, reason: requestNumber === 1 ? "mission" : reason,
       idempotencyKey: `quota:${mission.id}:req${requestNumber}`,
     });
     return { ok: true, entry, reused: false, requestNumber };
   }
-  spendQuota(mission) {
+  // reserved -> dispatched (call about to go out) -> spent/confirmed.
+  // A crash in dispatched reuses the same entry, never a second request.
+  dispatchQuota(mission) {
     const e = this.store.all("quotaLedger", (q) => q.missionId === mission.id && q.status === "reserved")[0];
-    if (e) this.store.update("quotaLedger", e.id, { status: "spent" });
+    if (e) this.store.update("quotaLedger", e.id, { status: "dispatched", phase: "dispatched", dispatchedAt: new Date().toISOString() });
+    return e;
+  }
+  spendQuota(mission, phase = "confirmed") {
+    const e = this.store.all("quotaLedger", (q) => q.missionId === mission.id && ["reserved", "dispatched"].includes(q.status))[0];
+    if (e) this.store.update("quotaLedger", e.id, { status: "spent", phase });
     return e;
   }
   // Called exactly once per model request actually made (mock = simulated).
@@ -137,7 +155,7 @@ export class Engine {
       const resumed = m.status === "running";
       const claimed = this.store.update("missions", m.id, {
         status: "running", attempts: m.attempts + 1,
-        lease: { owner: workerId, expiresAt: now + leaseMs, heartbeatAt: now },
+        lease: { owner: workerId, token: randomUUID(), fence: m.attempts + 1, claimedAt: now, expiresAt: now + leaseMs, heartbeatAt: now },
       });
       this.store.log(resumed ? "mission.resumed" : "mission.claimed", { missionId: m.id, workerId, checkpointStage: m.checkpoint?.stage || null });
       return claimed;
@@ -159,7 +177,7 @@ export class Engine {
     const resumed = m.status === "running";
     const claimed = this.store.update("missions", m.id, {
       status: "running", attempts: m.attempts + 1,
-      lease: { owner: workerId, expiresAt: now + leaseMs, heartbeatAt: now },
+      lease: { owner: workerId, token: randomUUID(), fence: m.attempts + 1, claimedAt: now, expiresAt: now + leaseMs, heartbeatAt: now },
     });
     this.store.log(resumed ? "mission.resumed" : "mission.claimed", { missionId: m.id, workerId, checkpointStage: m.checkpoint?.stage || null });
     return claimed;
@@ -167,7 +185,16 @@ export class Engine {
   heartbeat(missionId, workerId, leaseMs = 120000) {
     const m = this.store.get("missions", missionId);
     if (!m || m.lease?.owner !== workerId) throw new Error("lease not held by this worker");
-    return this.store.update("missions", missionId, { lease: { owner: workerId, expiresAt: Date.now() + leaseMs, heartbeatAt: Date.now() } });
+    return this.store.update("missions", missionId, { lease: { ...m.lease, expiresAt: Date.now() + leaseMs, heartbeatAt: Date.now() } });
+  }
+  // BF-01 gate: persist our claim, reload latest, verify token still ours.
+  // Returns fresh mission, or null if another instance won the claim.
+  async confirmClaim(missionId, token) {
+    if (!token) return this.store.get("missions", missionId);
+    await this.store.flush();
+    await this.store.refresh();
+    const m = this.store.get("missions", missionId);
+    return m && m.status === "running" && m.lease?.token === token ? m : null;
   }
   checkpoint(missionId, stage, data = {}) {
     const cp = this.store.insert("checkpoints", { missionId, stage, data });
@@ -175,10 +202,11 @@ export class Engine {
     this.store.log("mission.checkpoint", { missionId, stage });
     return cp;
   }
-  completeToVerify(missionId, workerId, evidence) {
+  completeToVerify(missionId, workerId, evidence, token = null) {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (m.lease?.owner !== workerId) throw new Error("lease not held by this worker");
+    if (token && m.lease?.token !== token) throw new Error("lease fence mismatch: claim was taken over");
     const done = this.transition(m, "verify", { evidence, lease: null, skillsApplied: evidence.skills_applied || null });
     this.store.log("mission.skills_applied", { missionId, skills: (evidence.skills_applied || []).map((x) => x.skill), requestCount: m.requestCount || 0 });
     return done;

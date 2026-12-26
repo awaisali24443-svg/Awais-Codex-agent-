@@ -67,7 +67,7 @@ test("ui-audit: boot smoke — HTML markers served, state still auth-gated", asy
     assert.equal(cssRes.status, 200);
     assert.ok((await cssRes.text()).includes("safe-area-inset-bottom"));
     assert.equal((await fetch(base + "/api/state")).status, 401, "auth gate intact");
-    const health = await (await fetch(base + "/healthz")).json();
+    const health = await (await fetch(base + "/healthz", { headers: { "x-access-key": "k" } })).json();
     assert.equal(health.ok, true); assert.equal(health.factories, 10);
   } finally { server.close(); }
 });

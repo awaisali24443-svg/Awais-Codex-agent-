@@ -122,7 +122,7 @@ test("server: DATABASE_URL -> storage postgres in health/state, banner off, muta
   const { db, fetchImpl } = fakeNeon();
   const env = { DATABASE_URL: URL_, BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1", VERCEL: "1" };
   const app = createApp({ env, fetchImpl });
-  const health = await invoke(app, "/healthz");
+  const health = await invoke(app, "/healthz", { headers: { "x-access-key": "k" } });
   assert.equal(health.status, 200);
   const h = JSON.parse(health.body);
   assert.equal(h.storage, "postgres"); assert.equal(h.storeEphemeral, false);
@@ -149,10 +149,10 @@ test("server: bad DATABASE_URL -> health 503 honest, api 503, no fake ok", async
 
 test("server: no DATABASE_URL -> JSON fallback unchanged (ephemeral on Vercel)", async () => {
   const app = createApp({ store: new Store(null), env: { VERCEL: "1", BEAST_ACCESS_KEY: "k" } });
-  const health = await invoke(app, "/healthz");
+  const health = await invoke(app, "/healthz", { headers: { "x-access-key": "k" } });
   const h = JSON.parse(health.body);
   assert.equal(h.storage, "json-ephemeral"); assert.equal(h.storeEphemeral, true);
   const local = createApp({ store: new Store(null), env: { BEAST_ACCESS_KEY: "k" } });
-  const lh = JSON.parse((await invoke(local, "/healthz")).body);
+  const lh = JSON.parse((await invoke(local, "/healthz", { headers: { "x-access-key": "k" } })).body);
   assert.equal(lh.storage, "json-file"); assert.equal(lh.storeEphemeral, false);
 });
