@@ -11,8 +11,8 @@ const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf
 const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
 
-test("ui-audit: tabs, factory strip, net-error, filters, labels, no dead controls", () => {
-  for (const m of ["netError", "netRetryBtn", "factoryStrip", "mobileNav",
+test("ui-audit: simple main UI, menu tabs, net-error, filters, labels, no dead controls", () => {
+  for (const m of ["netError", "netRetryBtn", "mobileNav",
     'data-tab="work"', 'data-tab="team"', 'data-tab="projects"', 'data-tab="skills"', 'data-tab="setup"',
     'data-panel="work"', 'data-panel="team"', 'data-panel="projects"', 'data-panel="skills"', 'data-panel="setup"',
     "boardFilter", "boardFilterClear", "skillSearchClear", "skillStateFilter",
@@ -59,7 +59,7 @@ test("ui-audit: boot smoke — HTML markers served, state still auth-gated", asy
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const page = await (await fetch(base + "/")).text();
-    for (const m of ["mobileNav", "factoryStrip", "netError", "boardFilter", "teamCard"])
+    for (const m of ["mobileNav", "netError", "boardFilter", "teamCard"])
       assert.ok(page.includes(m), `served marker ${m}`);
     const appJs = await (await fetch(base + "/app.js")).text();
     assert.ok(appJs.includes("setActiveTab") && appJs.includes("showNetError"));

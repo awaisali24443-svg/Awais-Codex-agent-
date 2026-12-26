@@ -166,7 +166,7 @@ function render() {
     strip.innerHTML = state.factories.map((x) => `<button type="button" class="strip-chip ${x.slug === current ? "active" : ""}" data-strip="${esc(x.slug)}" aria-label="Open ${esc(x.name)}">${esc(x.icon)} ${esc(x.name.replace(" Factory", ""))}</button>`).join("");
     strip.querySelectorAll("[data-strip]").forEach((b) => b.onclick = () => goFactory(b.dataset.strip));
   }
-  $("#factoryName").textContent = f.name.replace(" Factory","");
+  $("#factoryName").textContent = "What should Beast do?";
   $("#factoryTitle").textContent = f.title;
   $("#factoryMission").textContent = f.mission;
   loadFactoryPanel(f.slug);
@@ -365,10 +365,10 @@ $("#loginForm").onsubmit = async (e) => {
 $("#missionForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
   act(async () => {
-    const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: fd.get("title"), objective: fd.get("objective"), modelId: fd.get("modelId") || null }) });
+    const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: String(fd.get("objective")||"Task").slice(0,80), objective: fd.get("objective"), modelId: fd.get("modelId") || null }) });
     const keepLang = $("#voiceLang").value, keepModel = $("#missionModel").value;
     e.target.reset(); $("#voiceLang").value = keepLang; $("#missionModel").value = keepModel; await load();
-    toast(r.deduplicated ? "Same task already on the board — not added twice." : "Mission added to the board.");
+    if (!r.deduplicated) { const rr = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: current }) }); await load(); toast(rr.ok ? "Done — result below." : "Task saved — see result below."); } else toast("Same task already exists.");
   });
 };
 $("#teamRequestForm").onsubmit = (e) => {
