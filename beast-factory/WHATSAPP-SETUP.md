@@ -1,11 +1,11 @@
 # WhatsApp Front Door — Setup (fix #4, 2026-12-26)
 
-Beast Factory ko WhatsApp se chalana: `status`, `quota`, `task code: …`,
+WAIS Studio ko WhatsApp se chalana: `status`, `quota`, `task code: …`,
 `run code`, `madad`.
 
 ## Route 1 (pehla, Awais ka chuna hua): Personal Agent — Settings → Agents
 WhatsApp ne late 2026 mein third-party **Personal Agents** launch kiye:
-tum apne WhatsApp account par agent banate ho, Beast us agent ki API se
+tum apne WhatsApp account par agent banate ho, WAIS Studio us agent ki API se
 tumhare commands parhta aur jawab deta hai. Koi Meta app, koi alag
 business number, koi webhook nahi chahiye.
 
@@ -13,18 +13,18 @@ business number, koi webhook nahi chahiye.
 1. WhatsApp kholo → **Settings → Agents**. (Rollout limited countries
    mein hai, Pakistan rolling out hai — Agents na dikhe to WhatsApp
    update karke dobara dekho; phir bhi na ho to Route 2 hai.)
-2. **Add agent** → naam **Beast** rakho.
+2. **Add agent** → naam **WAIS Studio** rakho.
 3. Agent kholo → **View API key** → key copy karo.
-4. Beast Factory kholo → Settings → WhatsApp → **Agent API key paste**
+4. WAIS Studio kholo → Settings → WhatsApp → **Agent API key paste**
    karo → Save. Key server par AES-256-GCM encrypted save hoti hai,
    sirf aakhri 4 digits (••••last4) dikhte hain. **Key chat/git mein
    kabhi mat bhejna.** (Chaho to Vercel env `WHATSAPP_AGENT_API_KEY`
    mein bhi dal sakte ho — env wali key paste wali par bhaari hai.)
-5. **Poll now** dabao, phir WhatsApp mein Beast agent ko `status`
+5. **Poll now** dabao, phir WhatsApp mein WAIS Studio agent ko `status`
    bhejo. Jawab aana hi live saboot hai.
 
 ### Kaise chalta hai
-- Beast `POST /api/whatsapp/agent/poll` par aik long-poll cycle chalata
+- WAIS Studio `POST /api/whatsapp/agent/poll` par aik long-poll cycle chalata
   hai (reported API: `api.whatsapp.com/agent/v1`, Bearer key,
   `GET /updates` ≤25s, `POST /messages` quoted reply, typing status).
   **Official public dev docs nahi hain** — ye shape do integrators ki
@@ -64,7 +64,7 @@ version setup ke waqt check kar lena).
 
 ## Meta side steps (aik dafa)
 1. **developers.facebook.com** par login → **My Apps → Create App** →
-   type **Business** → naam misal "Beast Factory".
+   type **Business** → naam misal "WAIS Studio".
 2. App mein **WhatsApp** product add karo. Meta aik **test number** deta
    hai — pehle usi par test karo, asal number baad mein.
 3. **WhatsApp → API Setup**: wahan **Phone number ID** milega

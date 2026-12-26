@@ -1,4 +1,4 @@
-// Beast Factory server — thin composition root over modules/* (Helium layout) — stateless HTTP, access-key auth, SSE live log.
+// WAIS Studio server — thin composition root over modules/* (Helium layout) — stateless HTTP, access-key auth, SSE live log.
 // Env: PORT, BEAST_ACCESS_KEY (required in production), GEMINI_API_KEY
 // (ONE global key), BEAST_VAULT_SECRET (encrypts key set via settings),
 // BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path),
@@ -179,7 +179,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (facUi && isFactoryUiSlug(facUi[1]) && existsSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`), "utf8")); }
       if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
       if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...SEC }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
-      if (path === "/manifest.webmanifest") return json(res, 200, { name: "Beast Factory", short_name: "Beast", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
+      if (path === "/manifest.webmanifest") return json(res, 200, { name: "WAIS Studio", short_name: "WAIS Studio", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
       if (!path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       // WhatsApp webhook: Meta cannot send our access key. GET = hub
       // challenge against WHATSAPP_VERIFY_TOKEN; POST = HMAC signature
@@ -479,7 +479,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return json(res, 200, { ok: true, hint: store.data.settings.whatsappAgentKeyHint,
           note: env.WHATSAPP_AGENT_API_KEY
             ? "Saved encrypted, BUT WHATSAPP_AGENT_API_KEY in server env overrides it — the env key is the one being used."
-            : "Agent key saved encrypted. Poll now dabao, phir WhatsApp mein Beast ko 'status' bhejo." });
+            : "Agent key saved encrypted. Poll now dabao, phir WhatsApp mein WAIS Studio ko 'status' bhejo." });
       }
       if (path === "/api/settings/whatsapp-agent-key/clear" && req.method === "POST") {
         await body(req);
@@ -521,5 +521,5 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.env.PORT || 4173);
   const { server } = createApp();
-  server.listen(port, () => console.log(`Beast Factory listening on :${port} (mock=${process.env.BEAST_MOCK === "1"})`));
+  server.listen(port, () => console.log(`WAIS Studio listening on :${port} (mock=${process.env.BEAST_MOCK === "1"})`));
 }

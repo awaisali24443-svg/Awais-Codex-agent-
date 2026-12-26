@@ -81,7 +81,7 @@ test("whatsapp: allowlist empty = nobody; stranger gets refusal, no data", async
 test("whatsapp: commands status/quota/factories/task (EN + Roman Urdu), zero quota", async () => {
   const { store, engine } = fresh();
   const env = { WHATSAPP_ALLOWED_NUMBERS: AWAIS };
-  assert.match(await handleCommand(engine, "hal", { env }), /Beast Factory: 0 missions/);
+  assert.match(await handleCommand(engine, "hal", { env }), /WAIS Studio: 0 missions/);
   assert.match(await handleCommand(engine, "quota", { env }), /Brain: 0\/100/);
   assert.match(await handleCommand(engine, "factories", { env }), /code — Code Factory/);
   const reply = await handleCommand(engine, "task code: clinic app ka login banao", { env });

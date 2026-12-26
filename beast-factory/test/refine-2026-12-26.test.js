@@ -158,7 +158,7 @@ test("refine whatsapp agent: one throwing update does not abort the poll batch",
   assert.equal(r.updates, 2);
   const texts = store.all("whatsappOutbox").map((o) => o.text);
   assert.ok(texts.some((t) => /command run nahi ho saka/.test(t) && /boom-runner/.test(t)), "first update error-replied");
-  assert.ok(texts.some((t) => /Beast Factory: 0 missions/.test(t)), "second update still processed");
+  assert.ok(texts.some((t) => /WAIS Studio: 0 missions/.test(t)), "second update still processed");
 });
 
 test("refine team-bus: parentless requests in opposite directions are independent (no false cycle)", () => {

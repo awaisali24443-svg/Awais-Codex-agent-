@@ -1,4 +1,4 @@
-# Beast Factory — Modules A to Z (chhote chhote modules)
+# WAIS Studio — Modules A to Z (chhote chhote modules)
 
 Source: Helium breakdown in Google AI Studio, 2026-12-26 (correct branch
 `beast-factory`, Awais ki order: har module ka apna UI, apna backend, sab
@@ -142,7 +142,7 @@ Zero-dependency, koi feature logic nahi:
 - UI: boilerplate apni PWA shell.
 - Backend: `api/index.js`, `vercel.json`, `render.yaml` (target check),
   `boilerplate/` (hardened 2026-12-26: timing-safe auth, 1MB cap, JSON validation, security headers, tenant records; billing stubbed).
-- Data: boilerplate apna store; Beast ka DATABASE_URL env.
+- Data: boilerplate apna store; WAIS Studio ka DATABASE_URL env.
 - API: Vercel handler = createApp().handler.
 - Tests: vercel.test.js, boilerplate boot.
 

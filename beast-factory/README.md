@@ -1,4 +1,4 @@
-# Beast Factory — the building (engine + control room)
+# WAIS Studio — the building (engine + control room)
 10 factories, one Main Office, one maidan (website). Deterministic pipeline,
 probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 

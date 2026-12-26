@@ -1,4 +1,4 @@
-# Beast Factory — Strategy A to Z (har step)
+# WAIS Studio — Strategy A to Z (har step)
 
 Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
@@ -7,7 +7,7 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
 ---
 
 ## A. Maqsad (Purpose)
-- Beast Awais ki **apni factory** hai jis ke zariye wo **clients ke liye SaaS/projects** banata hai. Beast khud bikne wali product nahi hai. ✅
+- WAIS Studio Awais ki **apni factory** hai jis ke zariye wo **clients ke liye SaaS/projects** banata hai. WAIS Studio khud bikne wali product nahi hai. ✅
 - WAIS = bhai/PA/commander: brief lena, kaam baantna, evidence check, report. Hard specialist kaam (coding waghera) expert worker factories ka hai. ✅
 - Client ko tayyar product milta hai; client kabhi Awais ki model quota ko haath nahi lagata. ✅
 
@@ -146,7 +146,7 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
 ## R. Agle Bade Faisle (Awais ke)
 - Pehla asal client project kab aur kaun sa?
 - Boilerplate TypeScript mein banana hai ya zero-dep hi rakhen?
-- WhatsApp Personal Agent: Settings → Agents mein Beast agent bana kar key Beast Settings mein paste karna (`WHATSAPP-SETUP.md`); Cloud API route chahiye to Meta app + alag business number baad mein.
+- WhatsApp Personal Agent: Settings → Agents mein WAIS Studio agent bana kar key WAIS Studio Settings mein paste karna (`WHATSAPP-SETUP.md`); Cloud API route chahiye to Meta app + alag business number baad mein.
 - Voice phone test ka result.
 
 ---

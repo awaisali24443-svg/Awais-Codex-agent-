@@ -1,4 +1,4 @@
-// Beast Factory control room — mobile-first UI controller (2026-12-26 redesign).
+// WAIS Studio control room — mobile-first UI controller (2026-12-26 redesign).
 // Preserves every API contract, hash-routing rule and behaviour guard from
 // the previous controller; only presentation/rendering changed.
 // Hash routing: #/factory/<slug> — back/forward/deep-link/refresh keep the
@@ -51,7 +51,7 @@ async function api(path, opts = {}) {
   if (!r.ok) { const e = new Error(j.error || `Server error (${r.status})`); e.status = r.status; throw e; }
   return j;
 }
-function showLogin() { $("#skeleton")?.classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); document.title = "Beast — Sign in"; }
+function showLogin() { $("#skeleton")?.classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); document.title = "WAIS Studio — Sign in"; }
 function showNetError(msg) {
   $("#skeleton")?.classList.add("hidden"); $("#login").classList.add("hidden");
   if (!state) { $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); }
@@ -153,7 +153,7 @@ function render() {
   lastRenderedFactory = f.slug;
   current = f.slug;
   canonicalizeHash(current); // URL + title + content always agree (unknown slug -> Main Office)
-  document.title = `${f.name.replace(" Factory","")} · Beast`;
+  document.title = `${f.name.replace(" Factory","")} · WAIS Studio`;
   $("#crumb").textContent = f.name;
   const fIcon = $("#factoryIcon"); if (fIcon) fIcon.textContent = f.icon;
   $("#factoryList").innerHTML = state.factories.map((x) => {
@@ -166,7 +166,7 @@ function render() {
     strip.innerHTML = state.factories.map((x) => `<button type="button" class="strip-chip ${x.slug === current ? "active" : ""}" data-strip="${esc(x.slug)}" aria-label="Open ${esc(x.name)}">${esc(x.icon)} ${esc(x.name.replace(" Factory", ""))}</button>`).join("");
     strip.querySelectorAll("[data-strip]").forEach((b) => b.onclick = () => goFactory(b.dataset.strip));
   }
-  $("#factoryName").textContent = "What should Beast do?";
+  $("#factoryName").textContent = "What should WAIS Studio do?";
   $("#factoryTitle").textContent = f.title;
   $("#factoryMission").textContent = f.mission;
   loadFactoryPanel(f.slug);
@@ -615,7 +615,7 @@ $("#saveVoice").onclick = () => act(async () => {
   $("#voiceSettingsState").textContent = `Saved for ${scope === "factory" ? current.replace(/-/g, " ") : "all factories"}.`;
   await load();
 });
-$("#testVoice").onclick = () => speak($("#voiceLang").value === "ur-PK" ? "Beast Factory tayyar hai. Main Office se report." : "Beast Factory is ready. Reporting from Main Office.",
+$("#testVoice").onclick = () => speak($("#voiceLang").value === "ur-PK" ? "WAIS Studio tayyar hai. Main Office se report." : "WAIS Studio is ready. Reporting from Main Office.",
   { lang: $("#voiceLang").value, voiceURI: $("#ttsVoice").value, rate: Number($("#ttsRate").value), pitch: Number($("#ttsPitch").value) });
 // Voice notes: MediaRecorder audio + browser-recognition transcript.
 // Transcription is browser-only by design — no model quota is ever spent.

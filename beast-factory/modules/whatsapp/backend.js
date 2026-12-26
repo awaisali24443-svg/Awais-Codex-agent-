@@ -77,7 +77,7 @@ export function parseWebhook(payload) {
 }
 
 export const helpText = () => [
-  "◆ Beast Factory — Main Office",
+  "◆ WAIS Studio — Main Office",
   "Commands (quota-free, sirf run mission ki 1 request leta hai):",
   "• status / hal — sab factories ka haal",
   "• status code — aik factory ka haal",
@@ -97,7 +97,7 @@ export function statusText(engine, factory = null) {
   const active = all.filter((m) => ["queued", "running", "verify", "blocked", "failed"].includes(m.status)).slice(-10);
   const head = factory
     ? `◆ ${factoryBySlug(factory)?.name || factory}: ${all.length} missions (${Object.entries(counts).map(([s, n]) => `${s} ${n}`).join(", ") || "none"})`
-    : `◆ Beast Factory: ${all.length} missions (${Object.entries(counts).map(([s, n]) => `${s} ${n}`).join(", ") || "none"})`;
+    : `◆ WAIS Studio: ${all.length} missions (${Object.entries(counts).map(([s, n]) => `${s} ${n}`).join(", ") || "none"})`;
   return [head, ...(active.length ? active.map(statusLine) : ["Koi active mission nahi."])].join("\n");
 }
 
@@ -280,13 +280,13 @@ export async function processInbound(engine, payload, { env = process.env, fetch
     try {
       reply = allowed
         ? await handleCommand(engine, m.text, { env, runNextImpl })
-        : "◆ Beast Factory: ye number allowlist mein nahi hai. Owner se rabta karein.";
+        : "◆ WAIS Studio: ye number allowlist mein nahi hai. Owner se rabta karein.";
     } catch (e) {
       // A throwing command (e.g. runNext blowing up) must NEVER lose the
       // inbound message: its dedupe key is already claimed, so a webhook
       // 500 + Meta retry would be swallowed as "duplicate" and the command
       // would vanish silently. Reply with the honest error instead.
-      reply = `◆ Beast Factory: command run nahi ho saka — ${String(e?.message || e).slice(0, 300)}`;
+      reply = `◆ WAIS Studio: command run nahi ho saka — ${String(e?.message || e).slice(0, 300)}`;
       store.log("whatsapp.commandError", { from: maskNumber(m.from), error: String(e?.message || e).slice(0, 300) });
     }
     const out = await sendWhatsAppText(store, { to: m.from, text: reply, kind: "reply", env, fetchImpl });
@@ -353,10 +353,10 @@ export function agentPanelState(store, env = process.env) {
     lastPollResult: st.lastPollResult || null,
     setupSteps: [
       "WhatsApp kholo → Settings → Agents (rollout limited countries mein hai; Pakistan rolling out)",
-      "Add agent → naam 'Beast' rakho",
+      "Add agent → naam 'WAIS Studio' rakho",
       "Agent kholo → View API key → key copy karo",
       "Yahan Settings mein key paste karo (encrypted save hogi, sirf aakhri 4 digits dikhenge) — chat mein kabhi mat bhejna",
-      "Poll now dabao, phir WhatsApp mein Beast agent ko 'status' bhejo — jawab aana live saboot hai",
+      "Poll now dabao, phir WhatsApp mein WAIS Studio agent ko 'status' bhejo — jawab aana live saboot hai",
       "Background ke liye parent Muse cron har minute poll endpoint call karega; page khula ho to auto-poll toggle bhi hai",
     ],
   };
@@ -485,13 +485,13 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
         }
         reply = await handleCommand(engine, u.text, { env, runNextImpl });
       } else {
-        reply = "◆ Beast Factory: abhi sirf text commands chalte hain (status, quota, task code: …, run code, madad). Voice/photo baad mein.";
+        reply = "◆ WAIS Studio: abhi sirf text commands chalte hain (status, quota, task code: …, run code, madad). Voice/photo baad mein.";
       }
     } catch (e) {
       // Per-update isolation: one bad command must not abort the whole poll
       // (remaining updates would be stranded and this update's dedupe key
       // already claimed). Reply honestly and keep processing the batch.
-      reply = `◆ Beast Factory: command run nahi ho saka — ${String(e?.message || e).slice(0, 300)}`;
+      reply = `◆ WAIS Studio: command run nahi ho saka — ${String(e?.message || e).slice(0, 300)}`;
       store.log("whatsapp.agent.commandError", { error: String(e?.message || e).slice(0, 300) });
     }
     const out = await agentSend(store, { key, text: reply, quotedId: u.id, fetchImpl, base });
