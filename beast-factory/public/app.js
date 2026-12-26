@@ -281,13 +281,16 @@ $("#waAgentPollBtn").onclick = () => act(async () => {
   const r = await waAgentPollOnce(); await load();
   toast(r.ok ? `Agent poll ok — ${r.updates} update(s).` : r.reason === "already-polling" ? "Ek poll pehle se chal raha hai." : `Agent poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "already-polling");
 });
+let waAutoPollLoop = false;
 $("#waAgentAutoPoll").onchange = async (e) => {
-  while (e.target.checked && state) {
+  if (waAutoPollLoop) return; // one loop only (Helium autopoll defect)
+  waAutoPollLoop = true;
+  try { while (e.target.checked && state) {
     const r = await waAgentPollOnce().catch(() => null);
     if (r && (r.updates > 0 || !r.ok)) await load().catch(() => {});
     if (r && r.reason === "agent_key_not_configured") { e.target.checked = false; toast(r.detail, true); break; }
     await new Promise((res) => setTimeout(res, r && r.ok ? 1000 : 15000));
-  }
+  } } finally { waAutoPollLoop = false; }
 };
 $("#clearKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
 load().catch(showLogin);

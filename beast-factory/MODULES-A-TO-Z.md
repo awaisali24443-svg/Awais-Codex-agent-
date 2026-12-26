@@ -2,8 +2,7 @@
 
 Source: Helium breakdown in Google AI Studio, 2026-12-26 (correct branch
 `beast-factory`, Awais ki order: har module ka apna UI, apna backend, sab
-kuch A to Z, small small modules). **Ye PLAN hai — full modular rewrite
-abhi nahi hua.** Har module ke saath: aaj ki asal files (current) aur
+kuch A to Z, small small modules). **ADOPTED 2026-12-26 owner-review merge:** asal code `modules/<storage,auth-vault,models,skills,missions,evidence,workers,antigravity,pipeline,voice,whatsapp>/{data,backend,api,ui,test}.js` mein hai, `src/*.js` shims hain, `src/server.js` thin composition root hai. Naam mapping: M1=auth-vault, M2=models, M3=skills, M4=missions, M5=evidence, M6=workers+antigravity, M7=pipeline, M8=voice, M9=whatsapp, M10=public/app.js (live controller, ESM cutover deferred), M11=hosting/boilerplate, Shared=storage+src/config.js. UI descriptors `/modules/<slug>/ui.js` par served hain. Har module ke saath: aaj ki asal files (current) aur
 target structure. Rule: aik module build/test/replace ho sake baghair
 dusron ko chhuye; modules sirf narrow interfaces se baat karte hain;
 shared core mein feature logic nahi.
@@ -142,8 +141,7 @@ Zero-dependency, koi feature logic nahi:
 - Kaam: local/Render/Vercel adapters, client SaaS starter.
 - UI: boilerplate apni PWA shell.
 - Backend: `api/index.js`, `vercel.json`, `render.yaml` (target check),
-  `boilerplate/` (current; production-safe rewrite DEFERRED — Helium ne
-  flag kiya, abhi imaandari se stub-level hai, billing stubbed).
+  `boilerplate/` (hardened 2026-12-26: timing-safe auth, 1MB cap, JSON validation, security headers, tenant records; billing stubbed).
 - Data: boilerplate apna store; Beast ka DATABASE_URL env.
 - API: Vercel handler = createApp().handler.
 - Tests: vercel.test.js, boilerplate boot.
@@ -156,5 +154,4 @@ Hosting/Boilerplate.
 
 ## Rewrite rule
 Module aik aik karke nikle: pehle interface + tests, phir code move,
-phir purani jagah se delete — behavior change alag commit mein. Jab tak
-module na nikle, current file hi asal hai; ye file sirf naqsha hai.
+phir purani jagah se delete — behavior change alag commit mein. Modules nikal chuke hain; naya code module ke andar jaye, src shim sirf compatibility hai.

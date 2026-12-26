@@ -1,4 +1,4 @@
-// Beast Factory server — stateless HTTP, access-key auth, SSE live log.
+// Beast Factory server — thin composition root over modules/* (Helium layout) — stateless HTTP, access-key auth, SSE live log.
 // Env: PORT, BEAST_ACCESS_KEY (required in production), GEMINI_API_KEY
 // (ONE global key), BEAST_VAULT_SECRET (encrypts key set via settings),
 // BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path),
@@ -9,18 +9,18 @@ import { timingSafeEqual } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { Store, today } from "./db.js";
-import { NeonStore, redactDbError } from "./pg-store.js";
-import { Engine } from "./engine.js";
+import { Store, today } from "../modules/storage/backend.js";
+import { NeonStore, redactDbError } from "../modules/storage/backend.js";
+import { Engine } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
-import { catalogueForClient, resolveModel, validateModelChoice } from "./models.js";
-import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "./voice.js";
-import { runNext, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "./workers.js";
-import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "./pipeline.js";
-import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent } from "./whatsapp.js";
+import { catalogueForClient, resolveModel, validateModelChoice } from "../modules/models/backend.js";
+import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "../modules/voice/backend.js";
+import { runNext, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
+import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "../modules/pipeline/backend.js";
+import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent } from "../modules/whatsapp/backend.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-import { SKILLS_DATA, isStarter } from "./skills.js";
+import { SKILLS_DATA, isStarter } from "../modules/skills/backend.js";
 const skillsData = SKILLS_DATA;
 // Storage: DATABASE_URL set -> Postgres via Neon HTTP (persistent across
 // Vercel cold starts). Unset -> JSON file: /tmp on serverless (EPHEMERAL,
@@ -109,6 +109,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
+      const modUi = path.match(/^\/modules\/([a-z-]+)\/ui\.js$/);
+      if (modUi && existsSync(join(root, "modules", modUi[1], "ui.js"))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "modules", modUi[1], "ui.js"), "utf8")); }
       if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
       if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...SEC }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "Beast Factory", short_name: "Beast", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });

@@ -2,7 +2,7 @@
 
 Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
-Last updated: 2026-12-26 (Fix 1-4 live/code, Helium AI Studio findings applied locally 104/104 — deploy parent ke paas; modules plan MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
+Last updated: 2026-12-26 (Fix 1-4 live/code, Helium AI Studio findings applied locally 109/109 — deploy parent ke paas; modules plan MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
 
 ---
 
@@ -124,9 +124,9 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium AI Studio findings applied l
 1. ✅ **Postgres database** — Neon live, `storage: postgres`, proof mission redeploy ke baad bhi zinda
 2. ✅ **Antigravity backend + frontend** — live DONE 2026-12-26 (1 request, 8 steps, 3 skills); Builder default Antigravity, Helium backup; files download variants wired, live re-test baqi
 3. 🔄 **503 auto-recovery** — code+tests done (72/72), busy model par khud switch + complete; deploy + live-test baqi
-4. 🔄 **WhatsApp front door** — code+tests done (104/104 suite): Personal Agent route pehle (key paste/vault, poll endpoint, cron trigger parent ke paas) + Cloud API saath; deploy + Awais ki agent key paste + pehla live `status` baqi (`WHATSAPP-SETUP.md`)
+4. 🔄 **WhatsApp front door** — code+tests done (109/109 suite): Personal Agent route pehle (key paste/vault, poll endpoint, cron trigger parent ke paas) + Cloud API saath; deploy + Awais ki agent key paste + pehla live `status` baqi (`WHATSAPP-SETUP.md`)
 5. ⏳ **Voice phone test** — Awais ke phone par exact steps ke saath
-6. 🔄 **Helium findings** — code+tests done (104/104): artifact-chaining pipeline, webhook fail-closed (secret lazmi), vault per-cipher salt, quota lane fix, CSP, UI double-submit/prompt-hataya; deploy + live verify baqi. Deferred imaandari se: boilerplate production rewrite, whole-state jsonb redesign. Modules plan: `MODULES-A-TO-Z.md` (11 modules, plan only — rewrite abhi nahi).
+6. 🔄 **Helium findings** — code+tests done (109/109): artifact-chaining pipeline, webhook fail-closed (secret lazmi), vault per-cipher salt, quota lane fix, CSP, UI double-submit/prompt-hataya; deploy + live verify baqi. Boilerplate hardened; deferred imaandari se: whole-state jsonb redesign, UI ESM cutover. Modules adopted: `modules/*` layout live in code (owner-review merge, Helium project-head phase), plan `MODULES-A-TO-Z.md`.
 - Har fix: tests → deploy (Allow card Awais ka) → live verify → agli fix.
 
 ## P. Roz ka Kaam (operating rhythm)

@@ -1,0 +1,274 @@
+// Phase 5 client pipeline + Phase 6 maintenance loop.
+// Stages: intake -> spec -> spec-approval -> build -> qa -> deploy-approval
+//         -> handover -> maintenance. Gates need recorded approvals.
+import { runNext } from "../workers/backend.js";
+
+export const STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
+
+const cleanText = (v, name, max) => {
+  if (v == null) return "";
+  if (typeof v !== "string") throw new Error(`${name} must be text`);
+  if (v.trim().length > max) throw new Error(`${name} too long (max ${max} characters)`);
+  return v.trim();
+};
+export function sanitizeIntake(intake) {
+  const raw = intake && typeof intake === "object" && !Array.isArray(intake) ? intake : {};
+  let features = raw.features;
+  if (typeof features === "string") features = features.split(/[,\n]/); // "Billing, Reports" from a form
+  if (!Array.isArray(features)) features = [];
+  features = features.filter((x) => typeof x === "string").map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 20);
+  const later = Array.isArray(raw.later) ? raw.later.filter((x) => typeof x === "string").map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 20) : [];
+  return { ...raw, features, later };
+}
+export function createClientProject(store, { clientName, business, contact = "", projectName, intake }) {
+  clientName = cleanText(clientName, "clientName", 120);
+  projectName = cleanText(projectName, "projectName", 160);
+  if (!clientName || !projectName) throw new Error("clientName and projectName required");
+  const client = store.insert("clients", { name: clientName, business: cleanText(business, "business", 160), contact: cleanText(contact, "contact", 160) });
+  const project = store.insert("projects", { clientId: client.id, name: projectName, stage: "intake", intake: sanitizeIntake(intake), spec: null, handover: null });
+  store.log("project.created", { projectId: project.id, clientId: client.id });
+  return { client, project };
+}
+
+export function approveGate(store, projectId, gate, byWhom = "Awais") {
+  const p = store.get("projects", projectId);
+  if (!p) throw new Error("project not found");
+  if (!["spec", "deploy"].includes(gate)) throw new Error(`unknown gate: ${gate} (gates are spec and deploy)`);
+  byWhom = cleanText(byWhom, "byWhom", 80) || "Awais";
+  const a = store.insert("approvals", { projectId, gate, decision: "approved", byWhom });
+  store.log("gate.approved", { projectId, gate, byWhom });
+  return a;
+}
+export const hasApproval = (store, projectId, gate) =>
+  store.all("approvals", (a) => a.projectId === projectId && a.gate === gate && a.decision === "approved").length > 0;
+
+function setStage(store, project, stage) {
+  if (!STAGES.includes(stage)) throw new Error(`unknown stage ${stage}`);
+  const p = store.update("projects", project.id, { stage });
+  store.log("project.stage", { projectId: project.id, stage });
+  return p;
+}
+
+// Deterministic mission list from intake features (one feature = one mission).
+// Objectives reference the verified upstream artifacts that buildContextPack
+// injects at run time (artifact chaining) — QA/Security/Video/Deploy never
+// get only a feature-name list again.
+export function planMissions(engine, project) {
+  const features = project.intake?.features?.length ? project.intake.features : ["Core dashboard"];
+  const created = [];
+  const add = (factory, title, objective, context = "") =>
+    created.push(engine.createMission({ projectId: project.id, factory, title, objective, context }).mission);
+  add("architect", `Spec: ${project.name}`, `Complete architecture for ${project.name}: data model, tenancy, auth, screens, build order, risks.`, JSON.stringify(project.intake));
+  for (const f of features) add("code", `Build: ${f}`, `Build feature "${f}" for ${project.name} from the golden boilerplate, following the verified Architect spec in the upstream artifacts. Observable outcome + tests.`, `Feature of ${project.name}. Features: ${features.join(", ")}`);
+  add("qa", `QA: ${project.name}`, `Walk every claimed feature as a first-time user, second tenant, phone layout, negative cases. Check against the verified upstream artifacts (spec + build evidence), not feature names.`, `Features to walk: ${features.join(", ")}`);
+  add("security", `Security: ${project.name}`, `Audit auth, tenant isolation, secrets, RLS defaults and public claims for ${project.name} against the verified upstream artifacts.`, `Features in scope: ${features.join(", ")}`);
+  add("deploy", `Deploy check: ${project.name}`, `Prepare deploy checklist and smoke test for ${project.name} from the verified upstream artifacts (spec, build, QA, security, video). Deploy itself needs Awais approval.`, `Features shipping: ${features.join(", ")}`);
+  add("video", `Handover video: ${project.name}`, `Training video script + captions plan for ${project.name} client handover, based on the verified build artifacts.`, `Features to show: ${features.join(", ")}`);
+  return created;
+}
+
+// Stage only ever moves forward (Helium defect: re-running the pipeline
+// reset an advanced project back to "spec").
+export function advanceStage(store, project, stage) {
+  if (!STAGES.includes(stage)) throw new Error(`unknown stage ${stage}`);
+  if (STAGES.indexOf(stage) <= STAGES.indexOf(project.stage)) return project;
+  return setStage(store, project, stage);
+}
+
+// Auto-verify is OFF by default: a mission's evidence is checked by a
+// human (Main Office) in the Verify column. Explicit autoVerify:true
+// (demo/tests) still refuses partial status or empty artifacts/evidence —
+// the pipeline never self-certifies thin output.
+export function shouldAutoVerify(mission, opts = {}) {
+  if (!opts.autoVerify) return false;
+  const ev = mission?.evidence;
+  return Boolean(ev && ev.status === "done"
+    && Array.isArray(ev.artifacts) && ev.artifacts.some((a) => String(a).trim())
+    && Array.isArray(ev.evidence) && ev.evidence.some((a) => String(a).trim()));
+}
+
+// Snapshot verified upstream output onto the project (spec + artifacts),
+// so handover/report/UI read real results, not mission titles.
+export function syncProjectArtifacts(store, projectId) {
+  const done = store.all("missions", (m) => m.projectId === projectId && m.status === "done" && m.evidence);
+  const arch = done.find((m) => m.factory === "architect");
+  const artifacts = done.map((m) => ({ factory: m.factory, title: m.title,
+    summary: m.evidence.summary || "", artifacts: m.evidence.artifacts || [] }));
+  return store.update("projects", projectId, {
+    artifacts, spec: arch ? { summary: arch.evidence.summary || "", artifacts: arch.evidence.artifacts || [] } : store.get("projects", projectId)?.spec || null,
+  });
+}
+
+export async function runProjectPipeline(engine, projectId, opts = {}) {
+  const store = engine.store;
+  let project = store.get("projects", projectId);
+  if (!project) throw new Error("project not found");
+  const report = { projectId, steps: [], nextAction: null };
+  const missions = planMissions(engine, project);
+  report.steps.push(`planned ${missions.length} missions`);
+  // Explicit pipeline run = retry: requeue this project's blocked/failed
+  // missions (cause may be fixed: key added, quota reset). Request cap
+  // inside requeueMission still protects one-request-per-task.
+  for (const m of store.all("missions", (x) => x.projectId === projectId && ["blocked", "failed"].includes(x.status))) {
+    try { engine.requeueMission(m.id); report.steps.push(`requeued ${m.factory}: ${m.title}`); } catch {}
+  }
+  const projectMissions = () => store.all("missions", (m) => m.projectId === projectId);
+  const finish = () => {
+    syncProjectArtifacts(store, projectId);
+    report.missions = projectMissions().map((m) => ({ factory: m.factory, title: m.title, status: m.status }));
+    report.stage = store.get("projects", projectId).stage;
+    return report;
+  };
+  let stepBudget = opts.step ? 1 : Infinity; // step:true = one mission per call
+  // Run one factory's queued missions in order. Holds (returns "held") on
+  // verify/running/blocked — downstream factories never run on unverified
+  // or unfinished upstream work.
+  const runFactory = async (factory) => {
+    let guard = 0;
+    while (guard++ < 50) {
+      const held = projectMissions().find((m) => m.factory === factory && m.status === "verify");
+      if (held) {
+        report.steps.push(`waiting: verify ${factory} mission "${held.title}" (evidence in Verify column — pipeline does not self-certify)`);
+        report.nextAction = `Verify & close [${factory}] "${held.title}", then Run pipeline again`;
+        return "held";
+      }
+      const running = projectMissions().find((m) => m.factory === factory && m.status === "running");
+      if (running) {
+        report.steps.push(`waiting: ${factory} mission "${running.title}" is running`);
+        report.nextAction = `Wait for [${factory}] "${running.title}", then Run pipeline again`;
+        return "held";
+      }
+      if (stepBudget <= 0) { report.nextAction = "Run pipeline again for the next mission (step mode)"; return "step"; }
+      const r = await runNext(engine, { ...opts, factory, projectId }); // ONLY this project's missions
+      if (!r.ok && r.reason === "queue_empty") return null;
+      stepBudget--;
+      if (!r.ok) {
+        report.steps.push(`${factory}: ${r.reason}${r.detail ? " — " + r.detail : ""}`);
+        report.nextAction = r.reason === "antigravity_running"
+          ? `Antigravity sandbox chal raha hai [${factory}] — thodi dair baad Run pipeline again`
+          : `Fix [${factory}] blocked mission, then Run pipeline again`;
+        return "held";
+      }
+      const fresh = store.get("missions", r.mission.id);
+      if (shouldAutoVerify(fresh, opts)) {
+        engine.verifyMission(fresh.id, { pass: true, notes: "auto-verified (explicit autoVerify): done + artifacts + evidence present" });
+        report.steps.push(`${factory}: "${fresh.title}" done (auto-verified)`);
+        syncProjectArtifacts(store, projectId);
+        continue;
+      }
+      report.steps.push(`waiting: verify ${factory} mission "${fresh.title}"${fresh.evidence?.status === "partial" ? " (partial — auto-verify refused)" : ""}`);
+      report.nextAction = `Verify & close [${factory}] "${fresh.title}", then Run pipeline again`;
+      return "held";
+    }
+    return null;
+  };
+  const unfinished = (factories) => projectMissions().filter((m) => factories.includes(m.factory) && m.status !== "done");
+  const waiting = (msg, next) => { report.steps.push(msg); if (next) report.nextAction = next; return finish(); };
+
+  project = advanceStage(store, project, "spec");
+  if (await runFactory("architect") === "step") return finish();
+  const arch = projectMissions().find((m) => m.factory === "architect");
+  if (arch?.status !== "done")
+    return waiting(`waiting: spec mission is ${arch?.status || "missing"}${arch?.blockedReason ? " — " + arch.blockedReason : ""}`,
+      report.nextAction || "Complete the spec mission, then Run pipeline again");
+  project = advanceStage(store, project, "spec-approval");
+  if (!hasApproval(store, projectId, "spec")) {
+    if (opts.autoApprove) approveGate(store, projectId, "spec", opts.approver || "Awais (demo)");
+    else return waiting("waiting: spec approval", "Approve spec gate, then Run pipeline again");
+  }
+  project = advanceStage(store, project, "build");
+  // Build first, alone: QA/Security/Video are gated until ALL code is done,
+  // so they check real verified build artifacts.
+  if (await runFactory("code") === "step") return finish();
+  const codePending = unfinished(["code"]);
+  if (codePending.length)
+    return waiting(`waiting: ${codePending.length} build mission(s) not done (${codePending.map((m) => `${m.factory}:${m.status}`).join(", ")}) — QA/Security/Video gated until build is verified`,
+      report.nextAction || "Verify build missions, then Run pipeline again");
+  project = advanceStage(store, project, "qa");
+  for (const factory of ["qa", "security", "video"]) {
+    if (await runFactory(factory) === "step") return finish();
+  }
+  const pending = unfinished(["qa", "security", "video"]);
+  if (pending.length)
+    return waiting(`waiting: ${pending.length} QA/security/video mission(s) not done (${pending.map((m) => `${m.factory}:${m.status}`).join(", ")})`,
+      report.nextAction || "Verify QA/security/video missions, then Run pipeline again");
+  project = advanceStage(store, project, "deploy-approval");
+  if (!hasApproval(store, projectId, "deploy")) {
+    if (opts.autoApprove) approveGate(store, projectId, "deploy", opts.approver || "Awais (demo)");
+    else return waiting("waiting: deploy approval", "Approve deploy gate, then Run pipeline again");
+  }
+  if (await runFactory("deploy") === "step") return finish();
+  const dep = projectMissions().find((m) => m.factory === "deploy");
+  if (dep?.status !== "done")
+    return waiting(`waiting: deploy check is ${dep?.status || "missing"}${dep?.blockedReason ? " — " + dep.blockedReason : ""}`,
+      report.nextAction || "Complete the deploy check, then Run pipeline again");
+  syncProjectArtifacts(store, projectId);
+  const handover = generateHandover(store, projectId, { persist: true });
+  project = advanceStage(store, project, "handover");
+  report.steps.push("handover bundle generated");
+  report.handover = handover;
+  report.nextAction = "Handover bundle tayyar hai — client ko do, phir maintenance change requests yahin se";
+  return finish();
+}
+
+// Read-only by default (GET must not mutate — Helium defect): the pipeline
+// passes {persist:true} at the handover stage; the HTTP GET just renders.
+export function generateHandover(store, projectId, { persist = false } = {}) {
+  const p = store.get("projects", projectId);
+  if (!p) throw new Error("project not found");
+  const client = store.get("clients", p.clientId);
+  const missions = store.all("missions", (m) => m.projectId === projectId);
+  const bundle = {
+    project: p.name, client: client?.name, generatedAt: new Date().toISOString(),
+    features: p.intake?.features || [],
+    evidence: missions.filter((m) => m.status === "done").map((m) => ({ factory: m.factory, title: m.title, summary: m.evidence?.summary, artifacts: m.evidence?.artifacts || [] })),
+    envInventory: ["GEMINI_API_KEY (server env only)", "BEAST_ACCESS_KEY", "BEAST_VAULT_SECRET", "PORT"],
+    runbook: ["Start: npm start", "Health: GET /healthz", "Missions resume from checkpoint after restart; quota never double-spends."],
+    notIncluded: p.intake?.later || [],
+    adminLogin: "handed over securely, never in plain files",
+  };
+  if (persist) {
+    store.update("projects", projectId, { handover: bundle });
+    store.log("handover.generated", { projectId });
+  }
+  return bundle;
+}
+
+// Phase 6 — maintenance loop
+export function createChangeRequest(engine, { projectId, kind = "feature", detail }) {
+  const store = engine.store;
+  const p = store.get("projects", projectId);
+  if (!p) throw new Error("project not found");
+  if (!["bug", "feature", "improvement"].includes(kind)) throw new Error(`unknown change-request kind: ${kind}`);
+  detail = cleanText(detail, "detail", 2000);
+  if (!detail) throw new Error("detail required");
+  const cr = store.insert("changeRequests", { projectId, kind, detail, status: "open" });
+  const { mission } = engine.createMission({
+    projectId, factory: kind === "bug" ? "code" : "architect", kind: "change-request",
+    title: `Change (${kind}): ${detail.slice(0, 60)}`,
+    objective: `Handle change request for ${p.name}: ${detail}. Regression QA required after.`,
+    idempotencyKey: `cr:${cr.id}`,
+  });
+  const { mission: regression } = engine.createMission({
+    projectId, factory: "qa", kind: "regression",
+    title: `Regression QA: ${p.name}`,
+    objective: `Regression checklist for ${p.name} after change: ${detail}`,
+    idempotencyKey: `cr-qa:${cr.id}`,
+  });
+  store.log("changeRequest.created", { projectId, changeRequestId: cr.id });
+  return { changeRequest: cr, missions: [mission, regression] };
+}
+
+export function clientProgressReport(store, projectId) {
+  const p = store.get("projects", projectId);
+  if (!p) throw new Error("project not found");
+  const missions = store.all("missions", (m) => m.projectId === projectId);
+  const by = (s) => missions.filter((m) => m.status === s).length;
+  return {
+    project: p.name, stage: p.stage, generatedAt: new Date().toISOString(),
+    shipped: missions.filter((m) => m.status === "done").map((m) => m.title),
+    inProgress: by("running") + by("verify"), queued: by("queued"),
+    blocked: missions.filter((m) => m.status === "blocked").map((m) => ({ title: m.title, reason: m.blockedReason })),
+    failed: missions.filter((m) => m.status === "failed").map((m) => ({ title: m.title, reason: m.blockedReason })),
+  };
+}
