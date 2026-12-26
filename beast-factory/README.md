@@ -25,14 +25,15 @@ a ••••last4 hint is ever shown).
 ## Env vars (names only)
 `PORT` · `BEAST_ACCESS_KEY` (required; without it API refuses unless
 `BEAST_ALLOW_NO_AUTH=1` local dev) · `GEMINI_API_KEY` · `BEAST_VAULT_SECRET` ·
-`BEAST_MOCK` · `BEAST_DATA` (JSON store path) ·
+`BEAST_MOCK` · `BEAST_DATA` (JSON store path) · `DATABASE_URL`
+(Postgres — see Persistent storage below) ·
 `GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY` (optional lane
 model pins — catalogue IDs verified in AI Studio 2026-12-24, lane budgets
 from MODEL-LANES.md checked 2026-12-24).
 
 ## Layout
-- `src/config.js` lanes + 10 factory contracts · `src/db.js` store (Postgres
-  mirror in `schema.sql`) · `src/engine.js` state machine, leased idempotent
+- `src/config.js` lanes + 10 factory contracts · `src/db.js` JSON store + `src/pg-store.js` Postgres store
+  (Neon HTTP, zero deps) · `src/engine.js` state machine, leased idempotent
   queue, checkpoint/resume, quota scheduler · `src/workers.js` context packs,
   evidence validation, Gemini call, vault, mock · `src/pipeline.js` client
   pipeline + maintenance loop · `src/server.js` auth/API/SSE/static
@@ -89,11 +90,11 @@ will be pasted in Settings instead of env), optional
 `GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY`, `BEAST_DATA`
 (optional store path override). Do not set `BEAST_MOCK` in production.
 Honest serverless limits:
-- **State is ephemeral:** the JSON store defaults to `/tmp` on Vercel and
-  resets on cold start / redeploy — missions, quota ledger, skill markings
-  and a Settings-pasted key do not survive. Durable state needs Postgres
-  wired via `schema.sql` (not done yet). Setting `GEMINI_API_KEY` in env
-  (not Settings paste) keeps the key across cold starts.
+- **State persistence depends on `DATABASE_URL`:** set it (Postgres) and
+  state survives cold starts/redeploys. Unset, the JSON store defaults to
+  `/tmp` on Vercel and resets on cold start — missions, quota ledger, skill
+  markings and a Settings-pasted key do not survive; the UI banner and
+  `/healthz` (`storage: json-ephemeral`) say so honestly.
 - **SSE degrades gracefully:** `/api/events` replays the run log from the
   offset, sends `event: done` with `nextOffset`, and closes instead of
   hanging the function; the UI polls `/api/state` every 20s as the live
@@ -169,7 +170,7 @@ Honest limits: speech recognition availability varies by browser (best in
 Chrome/Edge; unsupported browsers get a disabled button with the reason,
 typing always works), mic permission denial is messaged plainly, and on
 Vercel voice-note audio lives in the ephemeral store until
-Postgres/object storage is wired.
+`DATABASE_URL` (Postgres) is set.
 
 ## Real-user audit + fix loop (2026-12-24)
 Walked like a real user (mock + no-key, HTTP + UI files) until clean;
@@ -198,4 +199,30 @@ fake features. Live-verified 2026-12-24: Helium + 3.5 Flash Lite work on
 the free key; Hydrogen 503/timeout and Gemma 4 31B 503x2 observed (defaults
 moved, both still selectable). Still honestly untestable locally: real
 microphone/speech in Awais's browser, free-quota behaviour of 3.8/3.6
-Flash, Vercel cold-start state reset (Postgres not wired).
+Flash, Vercel cold-start state reset when `DATABASE_URL` is unset.
+
+## Persistent storage — Postgres via DATABASE_URL (2026-12-26)
+Set `DATABASE_URL` and the whole state document (missions, quota ledger,
+settings, skill markings, voice notes) lives in Postgres, surviving Vercel
+cold starts and redeploys. Zero npm dependencies: `src/pg-store.js` talks to
+Neon's serverless HTTP API (`https://<host>/sql`, connection string in the
+`Neon-Connection-String` header, never logged — errors are redacted).
+- **Setup (Neon free):** create a project at neon.tech, copy its connection
+  string (`postgresql://user:pass@ep-….neon.tech/db?sslmode=require`), set
+  it as `DATABASE_URL` in Vercel env (Production), redeploy. The
+  `beast_store(key, value jsonb, version, updated_at)` table is auto-created
+  on first request; `/healthz` then reports `storage: "postgres"`.
+- **Migration:** none needed for a fresh start — first boot seeds an empty
+  state. Existing ephemeral `/tmp` state is NOT auto-imported (it resets on
+  cold start anyway); export/recreate anything that matters before switching.
+- **Concurrency:** optimistic version check on every write; on conflict
+  (another instance wrote first) the store reloads and merges — collections
+  union by id, locally-changed records win — then retries, so missions are
+  not silently lost. Same-record simultaneous edits: last writer wins.
+  Mutating API responses wait for the write to land; a failed write is an
+  honest 500, an unreachable database an honest 503 (`ok:false` on
+  `/healthz`) — never a fake success.
+- **Limits:** whole-document writes (voice-note audio included) — right for
+  this scale, not a big-data design. Proper per-collection tables remain in
+  `schema.sql` if/when state outgrows one jsonb row. Unset `DATABASE_URL`
+  to fall back to the JSON store (local dev unchanged).

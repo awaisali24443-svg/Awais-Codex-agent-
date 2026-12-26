@@ -381,7 +381,7 @@ async function toggleVoiceNote(missionId, btn) {
     const dataUrl = await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
     const r = await api(`/api/missions/${missionId}/voice-notes`, { method: "POST", body: JSON.stringify({
       mime: blob.type, durationSec: Math.round((Date.now() - started) / 1000), transcript, dataUrl }) });
-    if (r.storage?.includes("ephemeral")) $("#voiceState").textContent = "Voice note saved. Note: on Vercel audio storage is ephemeral until Postgres/object storage is wired.";
+    if (r.storage?.includes("ephemeral")) $("#voiceState").textContent = "Voice note saved. Note: audio storage is ephemeral until DATABASE_URL (Postgres) is set.";
     load();
   };
   noteRec = mr; mr.start(); btn.textContent = "⏹ Stop & save note"; btn.classList.add("listening");

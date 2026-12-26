@@ -6,18 +6,26 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates"];
-const empty = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {} } });
+export const emptyState = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {} } });
+const empty = emptyState;
+// Coerce any loaded document (JSON file or Postgres jsonb) into full shape.
+export function normalizeState(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty();
+  const data = { ...empty(), ...raw, settings: { ...empty().settings, ...(raw.settings || {}) } };
+  for (const c of COLLECTIONS) if (!Array.isArray(data[c])) data[c] = [];
+  return data;
+}
 
 export class Store {
   constructor(path) {
+    this.kind = "json"; // NeonStore overrides to "postgres"
     this.path = path || null; // null = in-memory (tests)
     this.data = empty();
     if (this.path && existsSync(this.path)) {
       try {
         const raw = JSON.parse(readFileSync(this.path, "utf8"));
         if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("store is not an object");
-        this.data = { ...empty(), ...raw, settings: { ...empty().settings, ...(raw.settings || {}) } };
-        for (const c of COLLECTIONS) if (!Array.isArray(this.data[c])) this.data[c] = [];
+        this.data = normalizeState(raw);
       } catch {
         // Corrupt store (crash mid-write on ephemeral /tmp, truncated file):
         // quarantine it and start empty instead of 500-ing every request
@@ -27,6 +35,10 @@ export class Store {
       }
     }
   }
+  // Async lifecycle hooks — no-ops for JSON, real work in NeonStore.
+  async ready() {}
+  async refresh() {}
+  async flush() {}
   save() {
     if (!this.path) return;
     mkdirSync(dirname(this.path), { recursive: true });

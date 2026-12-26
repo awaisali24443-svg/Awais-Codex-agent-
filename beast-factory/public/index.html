@@ -33,7 +33,7 @@
   </section>
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
   <div id="app" class="hidden">
-    <p id="ephemeralBanner" class="banner hidden">⚠ Serverless storage: missions, settings and quota on this deployment reset when the server cold-starts (until Postgres is wired). The API key in server env survives.</p>
+    <p id="ephemeralBanner" class="banner hidden">⚠ Ephemeral storage: missions, settings and quota on this deployment reset when the server cold-starts. Set DATABASE_URL (Postgres) in server env to make data persistent. The API key in server env survives.</p>
     <section class="hero card">
       <div><h1 id="factoryName">Main Office</h1><p id="factoryTitle"></p><p id="factoryMission" class="muted"></p><p id="modelChip" class="model-chip"></p></div>
       <div id="quotaBox"></div>

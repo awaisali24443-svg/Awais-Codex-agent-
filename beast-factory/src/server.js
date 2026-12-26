@@ -1,13 +1,16 @@
 // Beast Factory server — stateless HTTP, access-key auth, SSE live log.
 // Env: PORT, BEAST_ACCESS_KEY (required in production), GEMINI_API_KEY
 // (ONE global key), BEAST_VAULT_SECRET (encrypts key set via settings),
-// BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path).
+// BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path),
+// DATABASE_URL (Postgres via Neon HTTP; persistent — preferred on Vercel).
 import { createServer } from "node:http";
 import { readFileSync, existsSync } from "node:fs";
 import { timingSafeEqual } from "node:crypto";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { Store, today } from "./db.js";
+import { NeonStore, redactDbError } from "./pg-store.js";
 import { Engine } from "./engine.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice } from "./models.js";
@@ -18,14 +21,19 @@ import { createClientProject, runProjectPipeline, approveGate, createChangeReque
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 import { SKILLS_DATA, isStarter } from "./skills.js";
 const skillsData = SKILLS_DATA;
-// Serverless (Vercel): filesystem is read-only except /tmp, and /tmp is
-// EPHEMERAL — state resets on cold start until Postgres (schema.sql) is
-// wired. BEAST_DATA always overrides. Local/Render keep data/store.json.
+// Storage: DATABASE_URL set -> Postgres via Neon HTTP (persistent across
+// Vercel cold starts). Unset -> JSON file: /tmp on serverless (EPHEMERAL,
+// resets on cold start), data/store.json locally. BEAST_DATA overrides path.
 export const isServerless = (env = process.env) => env.VERCEL === "1" || env.BEAST_SERVERLESS === "1";
 export const defaultDataPath = (env = process.env) =>
   env.BEAST_DATA || (isServerless(env) ? "/tmp/beast-factory-store.json" : join(root, "data/store.json"));
-export function createApp({ store, env = process.env } = {}) {
-  store = store || new Store(defaultDataPath(env));
+export function createApp({ store, env = process.env, fetchImpl } = {}) {
+  store = store || (env.DATABASE_URL
+    ? new NeonStore(env.DATABASE_URL, fetchImpl ? { fetchImpl } : {})
+    : new Store(defaultDataPath(env)));
+  const storageKind = () => store.kind === "postgres" ? "postgres"
+    : (isServerless(env) && !env.BEAST_DATA ? "json-ephemeral" : "json-file");
+  const storeEphemeral = () => storageKind() === "json-ephemeral";
   const engine = new Engine(store);
   const sseClients = new Set();
   const broadcast = (type, data) => { for (const res of sseClients) if (!res.writableEnded) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
@@ -40,7 +48,17 @@ export function createApp({ store, env = process.env } = {}) {
     return timingSafeEqual(a, b);
   };
   const SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY" };
-  const json = (res, code, obj) => { res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...SEC }); res.end(JSON.stringify(obj)); };
+  // Mutating responses wait for the Postgres write to land — success means
+  // persisted. A failed flush is an honest 500, never a fake success.
+  const reqCtx = new AsyncLocalStorage();
+  const json = async (res, code, obj) => {
+    if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && code < 400) {
+      try { await store.flush(); }
+      catch (e) { code = 500; obj = { error: `storage write failed: ${redactDbError(e, env.DATABASE_URL)}` }; }
+    }
+    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", ...SEC });
+    res.end(JSON.stringify(obj));
+  };
   const body = (req) => new Promise((resolve, reject) => {
     let b = "", size = 0;
     req.on("data", (c) => { size += c.length; if (size > 4_500_000) { const e = new Error("request body too large"); e.statusCode = 413; reject(e); req.destroy(); return; } b += c; });
@@ -53,11 +71,15 @@ export function createApp({ store, env = process.env } = {}) {
     req.on("error", reject);
   });
 
-  const handler = async (req, res) => {
+  const handler = (req, res) => reqCtx.run(req, async () => {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
     try {
-      if (path === "/healthz") return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storeEphemeral: isServerless(env) && !env.BEAST_DATA });
+      if (path === "/healthz") {
+        try { await store.ready(); }
+        catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral() });
+      }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
       if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
@@ -65,6 +87,8 @@ export function createApp({ store, env = process.env } = {}) {
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "Beast Factory", short_name: "Beast", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
       if (!path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       if (!authed(req)) return json(res, 401, { error: "access key required (x-access-key header)" });
+      try { await store.refresh(); } // latest Postgres document, every request
+      catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
 
       if (path === "/api/state" && req.method === "GET") {
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
@@ -75,7 +99,7 @@ export function createApp({ store, env = process.env } = {}) {
         return json(res, 200, {
           factories: FACTORIES, lanes: LANES, quota: engine.quotaMeters(),
           approvals: store.all("approvals"),
-          server: { serverless: isServerless(env), storeEphemeral: isServerless(env) && !env.BEAST_DATA },
+          server: { serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral() },
           models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
           effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])),
           missions: store.all("missions").map(stripNotes), clients: store.all("clients"), projects: store.all("projects"),
@@ -200,7 +224,7 @@ export function createApp({ store, env = process.env } = {}) {
         store.log("mission.voiceNote", { missionId: m.id, noteId: note.id, hasAudio: Boolean(note.dataUrl), hasTranscript: Boolean(note.transcript) });
         const { dataUrl, ...pub } = note;
         return json(res, 201, { note: { ...pub, hasAudio: Boolean(dataUrl) },
-          storage: isServerless(env) ? "ephemeral-serverless: audio may reset on cold start until Postgres/object storage is wired" : "local store" });
+          storage: store.kind === "postgres" ? "postgres: audio persists in the state document" : storeEphemeral() ? "ephemeral-serverless: audio may reset on cold start until DATABASE_URL (Postgres) is set" : "local store" });
       }
       if (noteMatch && req.method === "GET" && noteMatch[2]) {
         const m = store.get("missions", noteMatch[1]);
@@ -239,9 +263,9 @@ export function createApp({ store, env = process.env } = {}) {
       }
       return json(res, 404, { error: "not found" });
     } catch (e) {
-      return json(res, e.statusCode || (/not found/.test(e.message) ? 404 : 400), { error: e.message });
+      return json(res, e.statusCode || (/not found/.test(e.message) ? 404 : 400), { error: redactDbError(e, env.DATABASE_URL) });
     }
-  };
+  });
   const server = createServer(handler);
   return { server, handler, store, engine };
 }

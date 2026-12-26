@@ -2,8 +2,8 @@
 // (`npm start` -> src/server.js). vercel.json rewrites /, /api/*, /healthz
 // and static assets here, passing the original path as ?__path= so the
 // handler sees the real URL. One global GEMINI_API_KEY from env; per-factory
-// key UI stays inactive. Data store defaults to /tmp on Vercel (ephemeral —
-// resets on cold start until Postgres via schema.sql is wired).
+// key UI stays inactive. DATABASE_URL set -> Postgres (persistent);
+// unset -> /tmp JSON store (ephemeral, resets on cold start).
 import { createApp } from "../src/server.js";
 
 // One app per warm function instance; state lives in the store file.

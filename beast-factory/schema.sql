@@ -21,3 +21,11 @@ CREATE INDEX ON quota_ledger (lane, day);
 -- resolved_model_id, model_source, voice_notes (jsonb);
 -- quota_ledger gains model_id + model; settings gain global_model_id,
 -- factory_models (jsonb), voice (jsonb), factory_voice (jsonb).
+
+-- Persistent store actually wired (2026-12-26, src/pg-store.js): the whole
+-- state document in one jsonb row via Neon HTTP, optimistic version check.
+-- Auto-created on first request when DATABASE_URL is set; the per-collection
+-- tables above remain the future design if state outgrows one document.
+CREATE TABLE IF NOT EXISTS beast_store (
+  key text PRIMARY KEY, value jsonb NOT NULL,
+  version bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now());
