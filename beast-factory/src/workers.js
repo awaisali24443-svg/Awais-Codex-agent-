@@ -4,7 +4,7 @@
 // No key + no mock = honest "key not configured" block, never fake output.
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 import { factoryBySlug } from "./config.js";
-import { resolveModel } from "./models.js";
+import { resolveModel, autoRecoveryFallback } from "./models.js";
 import { selectSkills, skillsGuidanceBlock } from "./skills.js";
 
 // ---- vault (global key only; per-factory keys are an INACTIVE phase) -----
@@ -241,15 +241,35 @@ export async function createAntigravityInteraction({ apiKey, agent = ANTIGRAVITY
 export async function pollAntigravityInteraction({ apiKey, interactionId, fetchImpl = fetch }) {
   return antigravityFetch({ apiKey, fetchImpl, path: `/${encodeURIComponent(interactionId)}` });
 }
-// Sandbox files download (best-effort per docs; shape unverified live).
-// Key stays server-side; caller is the authed server route only.
+// Sandbox files download. Live 2026-12-26: plain
+// environments/{id}/files?alt=media -> 404 "Directory not found or is
+// empty" (agent files live under the sandbox workspace directory, not the
+// environment root). Documented variants are tried in order server-side;
+// the variant that succeeded is reported to the caller (response header),
+// and total failure lists every variant's status honestly. Still
+// unverified live until the parent re-tests. Key stays server-side;
+// caller is the authed server route only.
+export const ANTIGRAVITY_FILES_VARIANTS = [
+  { name: "workspace-recursive", path: (id) => `environments/${id}/files/workspace?alt=media&recursive=true` },
+  { name: "legacy-files-download", path: (id) => `files/environment-${id}:download?alt=media` },
+  { name: "root-recursive", path: (id) => `environments/${id}/files?alt=media&recursive=true` },
+  { name: "root", path: (id) => `environments/${id}/files?alt=media` },
+];
 export async function downloadAntigravityFiles({ apiKey, environmentId, fetchImpl = fetch }) {
-  const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/environments/${encodeURIComponent(environmentId)}/files?alt=media`, {
-    headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(30000),
-  });
-  if (!res.ok) throw new Error(`Gemini API ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  return { contentType: res.headers?.get?.("content-type") || "application/octet-stream",
-    body: Buffer.from(await res.arrayBuffer()) };
+  const id = encodeURIComponent(environmentId);
+  const failures = [];
+  for (const v of ANTIGRAVITY_FILES_VARIANTS) {
+    try {
+      const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/${v.path(id)}`, {
+        headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(30000),
+      });
+      if (res.ok) return { variant: v.name,
+        contentType: res.headers?.get?.("content-type") || "application/octet-stream",
+        body: Buffer.from(await res.arrayBuffer()) };
+      failures.push(`${v.name}: Gemini API ${res.status}: ${(await res.text()).slice(0, 160)}`);
+    } catch (e) { failures.push(`${v.name}: ${e.message}`); }
+  }
+  throw new Error(`all documented sandbox-files variants failed — ${failures.join(" | ")}`);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -314,7 +334,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     if (selected.engine === "antigravity") {
       let interaction;
       try { interaction = await createAntigravityInteraction({ apiKey: key, agent: model, pack, fetchImpl }); }
-      catch (e) { return blockModelError(engine, mission, e, "Antigravity"); }
+      catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "Antigravity" }); }
       if (!interaction?.id) {
         engine.spendQuota(mission);
         engine.blockMission(mission.id, `Antigravity interaction create returned no id — raw reply start: ${rawReplySnippet(JSON.stringify(interaction || {}), key)}`);
@@ -325,20 +345,71 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       store.update("missions", mission.id, { antigravity: {
         interactionId: interaction.id, environmentId: interaction.environment_id || interaction.environmentId || null,
         status: interactionState(interaction), ...summarizeSteps(interaction.steps), polls: 0,
-        filesDownload: "unverified: sandbox files download not yet proven live" } });
+        filesDownload: "documented variants tried in order; unverified live (root path 404 live 2026-12-26)" } });
       engine.checkpoint(mission.id, "antigravity-running", { interactionId: interaction.id, environmentId: interaction.environment_id || null });
       engine.spendQuota(mission); // the one request is made; polling is free
       return await pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, firstInteraction: interaction });
     }
     let text;
     try { text = await callGemini({ apiKey: key, model, pack, fetchImpl }); }
-    catch (e) { return blockModelError(engine, mission, e, "model"); }
+    catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model" }); }
     const evidence = parseEvidence(text);
     if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, `model reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
     evidence.model = model; evidence.modelId = selected.modelId;
     return finishEvidence(engine, mission, { workerId, pack, evidence, rawText: text, key, mock });
   } finally { clearInterval(beat); }
 }
+
+// ---- Fix #3: 503 auto-recovery (2026-12-26) --------------------------------
+// A 503 / high-demand / timeout BEFORE any output retries ONCE on the
+// fallback model, recorded as the mission's repair request (requestCount
+// 2, both requests in the ledger, reason "auto-recovery: <model> 503").
+// Never for auth/quota/validation errors, never a third request: if the
+// fallback also fails, or its per-model RPD is exhausted, the mission
+// blocks honestly with both errors. Client-pipeline missions run through
+// this same path, so they get the same recovery.
+export function isAutoRecoverableError(e) {
+  if (e?.name === "TimeoutError" || e?.name === "AbortError") return "timed out";
+  const msg = String(e?.message || "");
+  if (/Gemini API 503\b/.test(msg) || /high demand/i.test(msg) || /\bUNAVAILABLE\b/.test(msg)) return "503";
+  return null;
+}
+async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error, what }) {
+  const store = engine.store;
+  const kind = isAutoRecoverableError(error);
+  const fresh = store.get("missions", mission.id);
+  // Only the FIRST request auto-recovers; a repair-round failure blocks
+  // (the 2-request cap is absolute).
+  if (!kind || (fresh.requestCount || 0) >= 2) return blockModelError(engine, mission, error, what);
+  const fallback = autoRecoveryFallback(selected);
+  if (!fallback) return blockModelError(engine, mission, error, what);
+  engine.spendQuota(mission); // the failed first request is spent, honestly
+  const reason = `auto-recovery: ${selected.modelId} ${kind}`;
+  const reserve = engine.reserveQuota(fresh, { reason, lane: fallback.lane, modelId: fallback.modelId, model: fallback.apiModel, modelRpd: fallback.rpd });
+  if (!reserve.ok) {
+    engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery to ${fallback.name} not possible: ${reserve.reason}`);
+    return { ok: false, reason: "quota_cap", detail: reserve.reason, autoRecovery: { from: selected.modelId, to: fallback.modelId, blocked: reserve.reason } };
+  }
+  engine.recordRequest(mission.id, { mock: false, model: fallback.apiModel, modelId: fallback.modelId, lane: fallback.lane, reason, skills: pack.skills.map((x) => x.name) });
+  const autoRecovery = { fromModelId: selected.modelId, fromModel: selected.apiModel, toModelId: fallback.modelId, toModel: fallback.apiModel, cause: kind, reason, at: new Date().toISOString() };
+  store.update("missions", mission.id, { autoRecovery, resolvedModelId: fallback.modelId, modelSource: "auto-recovery" });
+  store.log("mission.autoRecovery", { missionId: mission.id, ...autoRecovery });
+  engine.checkpoint(mission.id, "auto-recovery", autoRecovery);
+  let text;
+  try { text = await callGemini({ apiKey: key, model: fallback.apiModel, pack, fetchImpl }); }
+  catch (e2) {
+    engine.spendQuota(mission);
+    const detail2 = e2.name === "TimeoutError" || e2.name === "AbortError" ? "fallback request timed out" : e2.message;
+    engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery on ${fallback.name} also failed: ${detail2} (2 requests spent, no third; add a new mission to retry)`);
+    return { ok: false, reason: "model_error", detail: detail2, autoRecovery };
+  }
+  const evidence = parseEvidence(text);
+  if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, `auto-recovery reply (${fallback.name}) was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence", autoRecovery }; }
+  evidence.model = fallback.apiModel; evidence.modelId = fallback.modelId; evidence.autoRecovery = autoRecovery;
+  const r = finishEvidence(engine, store.get("missions", mission.id), { workerId, pack, evidence, rawText: text, key, mock: false });
+  return { ...r, autoRecovery };
+}
+
 function blockModelError(engine, mission, e, what) {
   engine.spendQuota(mission);
   const detail = e.name === "TimeoutError" || e.name === "AbortError" ? `${what} request timed out` : e.message;

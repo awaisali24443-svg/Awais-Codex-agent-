@@ -170,10 +170,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         if (!key) return json(res, 400, { error: "key not configured: set GEMINI_API_KEY on the server" });
         try {
           const f = await downloadAntigravityFiles({ apiKey: key, environmentId: m.antigravity.environmentId, fetchImpl });
-          res.writeHead(200, { "content-type": f.contentType, "content-disposition": `attachment; filename="beast-${m.id.slice(0, 8)}-sandbox-files"`, "cache-control": "no-store", ...SEC });
+          res.writeHead(200, { "content-type": f.contentType, "content-disposition": `attachment; filename="beast-${m.id.slice(0, 8)}-sandbox-files.tar"`, "cache-control": "no-store", "x-beast-files-variant": f.variant || "unknown", ...SEC });
           return res.end(f.body);
         } catch (e) {
-          // Honest: download shape not yet proven live.
+          // Honest: all documented variants failed; error lists each status.
           return json(res, 502, { error: `sandbox files download failed (unverified live): ${e.message}` });
         }
       }

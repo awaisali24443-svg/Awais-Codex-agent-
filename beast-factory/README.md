@@ -6,7 +6,7 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 65 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 72 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
@@ -113,8 +113,8 @@ page and every mission card show the effective model, RPD, source and the
 exact API ID it calls. Catalogue (`src/models.js`, 17 entries; IDs verified
 in the Google AI Studio picker 2026-12-24): Antigravity
 `antigravity-preview-09-2026` (managed sandbox agent, wired 2026-12-26 via
-the Interactions API — see below; selectable, Builder default stays Helium
-until live-verified), Helium `gemini-helium`, Hydrogen `gemini-4-hydrogen`,
+the Interactions API — see below; Builder lane default, live-verified
+2026-12-26), Helium `gemini-helium`, Hydrogen `gemini-4-hydrogen`,
 3.8 Flash `gemini-3.8-flash`, 3.7 Flash `gemini-3.7-flash`, 3.6 Flash
 `gemini-3.6-flash`, 3.5 Flash `gemini-3.5-flash`, 3 Flash Preview
 `gemini-3-flash-preview` (no plain 3 Flash in picker), 3.5 Flash Lite
@@ -122,19 +122,25 @@ until live-verified), Helium `gemini-helium`, Hydrogen `gemini-4-hydrogen`,
 (Free), Gemma 4 31B `gemma-4-31b-it` (Free), Gemma 4 26B
 `gemma-4-26b-a4b-it` (Free), Decision 2 `gemini-decision-2`; Decision 1 and
 Embedding 1/2 have no ID in the picker — unverified/disabled, never guessed.
-Lane defaults (fix round 3, reliability after live evidence 2026-12-24):
-brain=Helium, builder=Helium, workhorse=3.5 Flash Lite, bulk=3.5 Flash
+Lane defaults: brain=Helium, builder=Antigravity (live-verified
+2026-12-26; Helium selectable backup), workhorse=3.5 Flash Lite, bulk=3.5 Flash
 Lite. Hydrogen (503 high demand, retry timed out at 55s live) and Gemma 4
 31B (503 twice live) stay selectable but are no longer defaults; their
 catalogue notes say so. **Tier honesty:** Helium and 3.5 Flash Lite are
 **verified live on free key 2026-12-24** (Architect on Helium and
 Research/QA/Design on Flash Lite completed, 1 request each) despite the
 picker's Paid-tier label on Helium; 3.8 / 3.6 Flash remain "free quota
-unconfirmed, will verify live", no fake promise. A 403/404/429/503 or
-timeout model error blocks the mission with the exact error and the card
-offers requeue (retry) plus one-tap **"Switch to 3.5 Flash Lite &
-requeue"** (switching spends no quota; the requeued run is the repair
-request). Verify verdicts are strict: `POST /api/missions/:id/verify`
+unconfirmed, will verify live", no fake promise. **503 auto-recovery
+(fix #3, 2026-12-26):** a 503/high-demand/timeout before any output
+retries ONCE on a fallback model (Antigravity create -> Helium,
+brain/builder -> 3.5 Flash Lite, workhorse/bulk -> the other Flash Lite)
+as the recorded repair request — requestCount 2, both requests in the
+ledger with reason `auto-recovery: <model> 503`, card shows the switch.
+Auth/quota/validation errors never auto-retry; a fallback failure or
+exhausted fallback RPD blocks honestly; never a third request. Other
+model errors block with the exact error and the card offers requeue plus
+one-tap **"Switch to 3.5 Flash Lite & requeue"** (switching spends no
+quota; the requeued run is the repair request). Verify verdicts are strict: `POST /api/missions/:id/verify`
 requires a boolean `pass` (notes optional string) — missing/non-boolean
 is a 400 and leaves the mission unchanged, never a silent repair queue. Client model ids
 are allowlist-validated; non-mission models are rejected. The selected
@@ -244,11 +250,20 @@ quota, never increment `requestCount`, and never create a second
 interaction for the same attempt. Completed `output_text` goes through the
 same evidence parser/validator; steps count/types, interaction/environment
 ids and poll count show on the mission card. Sandbox files:
-`GET /api/missions/:id/files` (auth required, key server-side) proxies the
-environments files download — **shape unverified live**, errors surface
-honestly as 502. Failed interactions block with the exact error + requeue /
-one-tap Flash Lite recovery; requeue/verify-reject clears the interaction so
-the repair round creates a fresh one. **Live verification pending:** not yet
-proven on the free key — UI/catalogue say so, Builder default remains
-Helium until a live Antigravity mission completes. `ANTIGRAVITY_AGENT` env
+`GET /api/missions/:id/files` (auth required, key server-side) tries the
+documented download variants in order — `environments/{id}/files/workspace
+?alt=media&recursive=true`, legacy `files/environment-{id}:download?alt=media`,
+root recursive, root — because the plain root path returned 404
+"Directory not found or is empty" live 2026-12-26 (agent files live under
+the sandbox workspace). The winning variant is reported in the
+`x-beast-files-variant` response header; total failure is an honest 502
+listing every variant's status. Variant success is **not yet live-proven**
+(parent re-tests). Failed interactions block with the exact error +
+requeue / one-tap Flash Lite recovery; a 503 on interaction create
+auto-recovers to Helium (fix #3); requeue/verify-reject clears the
+interaction so the repair round creates a fresh one. **Live-verified
+2026-12-26** on the free key: Code mission DONE, 1 request, 8 steps,
+3 skills, file created and run in the sandbox (~2.5 min background
+polling) — Antigravity is the Builder lane default, Helium the backup.
+`ANTIGRAVITY_AGENT` env
 overrides the agent version; `GEMINI_MODEL_BUILDER` does not replace it.

@@ -45,10 +45,10 @@ const completed = (skills) => ({ id: "int-123", environment_id: "env-456", statu
   steps: [{ type: "reasoning" }, { type: "code_execution" }, { type: "code_execution" }],
   output_text: evidenceJson(skills) });
 
-test("antigravity: selectable builder model, Helium stays default", () => {
+test("antigravity: Builder lane default after live verification 2026-12-26", () => {
   assert.equal(validateModelChoice("antigravity"), "antigravity");
   const { store, engine } = fresh();
-  assert.equal(resolveModel(store, { factory: "code" }, {}).modelId, "helium");
+  assert.equal(resolveModel(store, { factory: "code" }, {}).modelId, "antigravity"); // live DONE 2026-12-26
   const { mission } = engine.createMission({ factory: "code", title: "AG task", objective: "build it", modelId: "antigravity" });
   const sel = resolveModel(store, { factory: "code", mission }, {});
   assert.equal(sel.engine, "antigravity"); assert.equal(sel.lane, "builder"); assert.equal(sel.rpd, 100);
@@ -156,7 +156,7 @@ test("antigravity: HTTP poll/files routes, auth, UI markers", async () => {
   } finally { server.close(); }
   const ui = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
   for (const marker of ["Antigravity sandbox agent", "data-poll", "data-files", "Sandbox files",
-    "polling automatically (no extra request)", "live verification pending", "/poll"])
+    "polling automatically (no extra request)", "verified live on free key 2026-12-26", "/poll"])
     assert.ok(ui.includes(marker), `UI marker missing: ${marker}`);
 });
 

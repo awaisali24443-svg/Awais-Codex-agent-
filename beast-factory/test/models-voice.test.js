@@ -48,13 +48,13 @@ test("models: verified AI Studio IDs (2026-12-24 picker), honest tier labels", (
   assert.match(byId["gemma-4-26b"].note, /503/);
   for (const id of ["flash-lite-3-5", "flash-lite-3-1", "gemma-4-31b", "gemma-4-26b"])
     assert.equal(byId[id].pickerTier, "free", id);
-  // Antigravity = managed sandbox agent via Interactions API (wired
-  // 2026-12-26): selectable, builder lane 100/day, live verification
-  // pending, Builder default stays Helium until proven live
+  // Antigravity = managed sandbox agent via Interactions API: builder
+  // lane 100/day, LIVE-VERIFIED 2026-12-26, Builder lane default
   assert.equal(byId.antigravity.callable, true); assert.equal(byId.antigravity.engine, "antigravity");
   assert.equal(byId.antigravity.lane, "builder"); assert.equal(byId.antigravity.rpd, 100);
   assert.match(byId.antigravity.note, /[Ss]andbox agent/);
-  assert.match(byId.antigravity.note, /live verification pending/i);
+  assert.match(byId.antigravity.note, /verified live on free key 2026-12-26/i);
+  assert.equal(byId.antigravity.liveVerifiedFree, true); assert.equal(byId.antigravity.freeQuotaUnconfirmed, false);
   assert.equal(validateModelChoice("antigravity"), "antigravity");
   // Embedding/Decision 1: no ID found — unverified, disabled, never guessed
   for (const id of ["embedding-2", "embedding-1", "decision-1"]) {
@@ -65,20 +65,21 @@ test("models: verified AI Studio IDs (2026-12-24 picker), honest tier labels", (
   for (const l of Object.values(LANES)) assert.ok(!/gemini-2\.5|gemma-3/.test(l.defaultModel || ""));
   assert.equal(byId.helium.rpd, 20); assert.equal(byId["flash-lite-3-5"].rpd, 500);
   assert.equal(byId["gemma-4-31b"].rpd, 14400); assert.equal(byId["flash-3-7"].rpd, null);
-  // lane defaults (fix round 3 reliability): brain+builder Helium,
+  // lane defaults: brain Helium, builder Antigravity (live 2026-12-26),
   // workhorse+bulk 3.5 Flash Lite; Hydrogen/Gemma selectable, not defaults
   assert.equal(laneDefaultModel("brain", {}).apiModel, "gemini-helium");
-  assert.equal(laneDefaultModel("builder", {}).modelId, "helium");
-  assert.equal(laneDefaultModel("builder", {}).apiModel, "gemini-helium");
+  assert.equal(laneDefaultModel("builder", {}).modelId, "antigravity");
+  assert.equal(laneDefaultModel("builder", {}).apiModel, "antigravity-preview-09-2026");
   assert.equal(laneDefaultModel("workhorse", {}).apiModel, "gemini-3.5-flash-lite");
   assert.equal(laneDefaultModel("bulk", {}).modelId, "flash-lite-3-5");
   assert.equal(laneDefaultModel("bulk", {}).apiModel, "gemini-3.5-flash-lite");
-  // operator lane pin still wins for builder/bulk defaults
-  assert.equal(laneDefaultModel("builder", { GEMINI_MODEL_BUILDER: "pin-builder" }).apiModel, "pin-builder");
+  // operator lane pin wins for bulk; builder default is the Antigravity
+  // agent id, which a GEMINI_MODEL_BUILDER pin must NOT replace
+  assert.equal(laneDefaultModel("builder", { GEMINI_MODEL_BUILDER: "pin-builder" }).apiModel, "antigravity-preview-09-2026");
   assert.equal(laneDefaultModel("bulk", { GEMINI_MODEL_BULK: "pin-bulk" }).apiModel, "pin-bulk");
-  // effective factory defaults: Code->Helium, Study/Video->Flash Lite
+  // effective factory defaults: Code->Antigravity, Study/Video->Flash Lite
   const { store: s0 } = fresh();
-  assert.equal(resolveModel(s0, { factory: "code" }, {}).apiModel, "gemini-helium");
+  assert.equal(resolveModel(s0, { factory: "code" }, {}).apiModel, "antigravity-preview-09-2026");
   assert.equal(resolveModel(s0, { factory: "study" }, {}).apiModel, "gemini-3.5-flash-lite");
   assert.equal(resolveModel(s0, { factory: "video" }, {}).apiModel, "gemini-3.5-flash-lite");
   assert.equal(RECOVERY_MODEL_ID, "flash-lite-3-5");
@@ -186,8 +187,8 @@ test("http: model/voice settings, catalogue, UI markers, voice note", async () =
 
     let state = await (await fetch(base + "/api/state", { headers: H })).json();
     assert.equal(state.models.length, 17);
-    assert.equal(state.effectiveModels.code.modelId, "helium");
-    assert.equal(state.effectiveModels.code.apiModel, "gemini-helium");
+    assert.equal(state.effectiveModels.code.modelId, "antigravity");
+    assert.equal(state.effectiveModels.code.apiModel, "antigravity-preview-09-2026");
     assert.equal(state.effectiveModels.study.modelId, "flash-lite-3-5");
     assert.equal(state.effectiveModels.study.apiModel, "gemini-3.5-flash-lite");
     assert.equal(state.models.find((m) => m.id === "helium").liveVerifiedFree, true);

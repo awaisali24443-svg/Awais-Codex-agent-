@@ -2,7 +2,7 @@
 
 Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
-Last updated: 2026-12-26 (Antigravity wired, live verification pending). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
+Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified + Builder default, Fix 3 503 auto-recovery wired — deploy/live-test parent ke paas). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
 
 ---
 
@@ -40,7 +40,7 @@ Last updated: 2026-12-26 (Antigravity wired, live verification pending). Har ste
 | Lane | Model | API ID | Roz limit (free study) | Status |
 |---|---|---|---|---|
 | Brain | Gemini Helium | `gemini-helium` | 20/day | ✅ free key par live chala |
-| Builder | Antigravity Agent | `antigravity-preview-09-2026` | 100/day | 🔄 backend+frontend wired (Interactions API, background+polling), live verification pending |
+| Builder | Antigravity Agent | `antigravity-preview-09-2026` | 100/day | ✅ LIVE DONE 2026-12-26 (1 request, 8 steps, 3 skills, sandbox file run) — Builder default |
 | Backup brain | Gemini 4 Hydrogen | `gemini-4-hydrogen` | 20/day | ⚠️ aksar 503 high demand |
 | Flash | 3.8 / 3.7 / 3.6 / 3.5 Flash, 3 Flash Preview | `gemini-3.8-flash` waghera | 20/day (3.7/3.5 RPD unconfirmed) | selectable |
 | Workhorse | 3.5 Flash Lite | `gemini-3.5-flash-lite` | 500/day | ✅ live-verified |
@@ -49,14 +49,14 @@ Last updated: 2026-12-26 (Antigravity wired, live verification pending). Har ste
 | Router | Decision 2 | `gemini-decision-2` | 10,000/day | catalogue mein, mission model nahi |
 | Memory | Embedding | ID nahi mili | — | 🔒 guess nahi hoga, disabled |
 - Purani band IDs (`gemini-2.5-*`, `gemma-3-*`) khatam. ✅
-- Default hamesha **live-proven** model: Brain/Builder=Helium (Antigravity live-verify hone tak), Workhorse/Bulk=3.5 Flash Lite. ✅
+- Default hamesha **live-proven** model: Brain=Helium, Builder=Antigravity (live DONE 2026-12-26, Helium backup), Workhorse/Bulk=3.5 Flash Lite. ✅
 - Har model ki apni roz limit enforce hoti hai, API model ke hisaab se shared. ✅
 
 ## F. Model Switching (UI)
 - Teen jagah: **task banate waqt, factory setting, global setting**. Precedence: mission > factory > global > lane default, card par "via …" likha aata hai. ✅
 - Badalte hi toast + "Effective now" foran update. ✅ live-verified
 - Jo model mission ke liye nahi (Decision/Embedding) disabled + wajah likhi hui. ✅
-- Antigravity frontend mein selectable builder hai (sandbox agent: code+files+web, card par interaction/environment/steps, files download button, auto-poll). ✅ code / 🔄 live verification pending
+- Antigravity frontend mein selectable builder hai aur Code factory ka default hai (sandbox agent: code+files+web, card par interaction/environment/steps, files download button, auto-poll). ✅ live-verified
 
 ## G. Skills — 118 GitHub skills
 - 17 skill mines se **118 curated skills** (10–13/factory), har factory starter top-3. 100+/factory jaan boojh kar nahi — unvetted bulk slop hota. ✅
@@ -77,9 +77,10 @@ Last updated: 2026-12-26 (Antigravity wired, live verification pending). Har ste
 - Code factory sole writer per project; parallel sirf read-only (Research/QA/Security). ✅
 - Context pack andar, structured evidence bahar — code validate karta hai, model ki baat par bharosa nahi. ✅
 - Evidence: structured JSON output + mazboot parser; invalid reply par raw snippet card par, task atakta nahi. ✅
-- Model error/timeout/503: task blocked + exact error + Requeue / one-tap model switch. ✅
-- Antigravity mission: aik background interaction = aik request; lamba sandbox build poll se resume hota hai, dusri interaction/quota kabhi nahi. ✅ code, live pending
-- 503 auto-recovery (khud switch karke complete) step 3 mein. ⏳
+- Model error: 503/high-demand/timeout par **auto-recovery** (neeche), baqi errors par task blocked + exact error + Requeue / one-tap model switch. ✅
+- Antigravity mission: aik background interaction = aik request; lamba sandbox build poll se resume hota hai, dusri interaction/quota kabhi nahi. ✅ live DONE 2026-12-26
+- **503 auto-recovery (fix 3)** ✅ code / 🔄 deploy+live-test baqi: 503/high-demand/timeout output se pehle aaye to engine khud aik dafa fallback model par retry karta hai (Antigravity create 503→Helium, brain/builder→3.5 Flash Lite, workhorse/bulk→dusra Flash Lite) — yehi repair request hai, requestCount 2, dono ledger mein wajah `auto-recovery: <model> 503` ke saath, card par switch dikhta hai. Auth/quota/validation error par kabhi auto-retry nahi; fallback bhi fail ya us ki RPD khatam to honest blocked; teesri request kabhi nahi. Client pipeline missions ko bhi yehi recovery milti hai.
+- Sandbox files download: root path live 404 ("Directory not found or is empty") diya 2026-12-26, is liye documented variants tartib se try hote hain (workspace recursive → legacy files download → root recursive → root), jeetne wala variant response header mein; sab fail to har variant ka status likh kar honest 502. 🔄 variant success live-proven nahi, parent re-test karega.
 
 ## J. Storage
 - Abhi: Vercel par JSON store ephemeral tha — **Postgres (Neon) fix chal raha hai**: `DATABASE_URL` ho to state Postgres mein, write confirm ho tabhi success jawab, do instances takrayen to merge, koi mission ghayab nahi. 🔄 code deploy ho gaya, database connect ho raha hai
@@ -108,9 +109,9 @@ Last updated: 2026-12-26 (Antigravity wired, live verification pending). Har ste
 - 25 Dec verdict: **READY** — 10/10 factories DONE, UI round 8 PASS/1 partial, defects fix, 50/50 tests, live checks PASS. ✅
 
 ## O. Fix Queue — "sab theek karo aik kai baad aik" (2026-12-26)
-1. 🔄 **Postgres database** — code deploy, Neon connect + live saboot baqi
-2. 🔄 **Antigravity backend + frontend** — wired: Interactions API background + polling resume (bina dusri request), sandbox files proxy (shape unverified live), UI selectable; parent live-test baqi, tab tak Builder default Helium
-3. ⏳ **503 auto-recovery** — busy model par khud switch + complete
+1. ✅ **Postgres database** — Neon live, `storage: postgres`, proof mission redeploy ke baad bhi zinda
+2. ✅ **Antigravity backend + frontend** — live DONE 2026-12-26 (1 request, 8 steps, 3 skills); Builder default Antigravity, Helium backup; files download variants wired, live re-test baqi
+3. 🔄 **503 auto-recovery** — code+tests done (72/72), busy model par khud switch + complete; deploy + live-test baqi
 4. ⏳ **WhatsApp front door** — jo baghair token bane wo, baqi Awais se chahiye wala hissa saaf
 5. ⏳ **Voice phone test** — Awais ke phone par exact steps ke saath
 - Har fix: tests → deploy (Allow card Awais ka) → live verify → agli fix.

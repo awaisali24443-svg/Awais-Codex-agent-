@@ -11,10 +11,10 @@
 //   Gemma 4 31B live 2026-12-24: 503 twice. Both stay selectable; neither
 //   is a lane default any more (reliability, fix round 3).
 // - Antigravity (antigravity-preview-09-2026) is a managed agent, NOT a
-//   plain generateContent model: wired 2026-12-26 via the Gemini
-//   Interactions API (background interaction + polling, sandbox agent).
-//   Selectable for missions; Builder default stays Helium until the parent
-//   live-verifies an Antigravity mission on the free key.
+//   plain generateContent model: wired via the Gemini Interactions API
+//   (background interaction + polling, sandbox agent) and LIVE-VERIFIED
+//   2026-12-26 on the free key (Code mission DONE, 1 request, 8 steps,
+//   3 skills, file created+run in sandbox). Builder lane default since.
 // - Embedding: no ID found in the picker — kept unverified/disabled, never
 //   guessed. Decision 1 likewise has no verified ID.
 // Lane env overrides (GEMINI_MODEL_*) still win lane-wide when the operator
@@ -32,13 +32,13 @@ const GEMMA_503 = "Live 2026-12-24: Gemini API 503 high demand twice. Still sele
 // the UI disabled with the reason, rejected by the API for missions.
 export const MODELS = [
   // Builder lane — Antigravity managed agent via Interactions API.
-  { id: "antigravity", name: "Antigravity (sandbox agent)", lane: "builder", rpm: 60, rpd: 100, apiModel: "antigravity-preview-09-2026", idVerified: true, callable: true, engine: "antigravity", pickerTier: null, freeQuotaUnconfirmed: true,
-    note: "Sandbox agent: code+files+web in a Google-hosted Linux sandbox (Interactions API, background + polling; long builds resume without a second request). Live verification pending — not yet proven on the free key; Builder default stays Helium until then. If it blocks, requeue or use the one-tap Flash Lite recovery." },
+  { id: "antigravity", name: "Antigravity (sandbox agent)", lane: "builder", rpm: 60, rpd: 100, apiModel: "antigravity-preview-09-2026", idVerified: true, callable: true, engine: "antigravity", pickerTier: null, freeQuotaUnconfirmed: false, liveVerifiedFree: true,
+    note: "Sandbox agent: code+files+web in a Google-hosted Linux sandbox (Interactions API, background + polling; long builds resume without a second request). Builder lane default, verified live on free key 2026-12-26 (DONE, 1 request, 8 steps). A 503 on create auto-recovers to Helium as the repair request; other blocks: requeue or one-tap Flash Lite recovery." },
   { id: "hydrogen-builder", name: "Gemini 4 Hydrogen (Builder lane)", lane: "builder", rpm: 5, rpd: 20, apiModel: "gemini-4-hydrogen", idVerified: true, callable: true, pickerTier: null, freeQuotaUnconfirmed: true,
-    note: `Selectable Builder-lane coding model (not the default — Builder defaults to Helium for reliability; Antigravity is selectable but live verification pending). ${HYDROGEN_503}` },
+    note: `Selectable Builder-lane coding model (not the default — Builder defaults to Antigravity, live-verified 2026-12-26; Helium is the selectable backup). ${HYDROGEN_503}` },
   // Brain lane
   { id: "helium", name: "Gemini Helium", lane: "brain", rpm: 5, rpd: 20, apiModel: "gemini-helium", idVerified: true, callable: true, pickerTier: "paid", freeQuotaUnconfirmed: false, liveVerifiedFree: true,
-    note: `Most powerful model: hardest reasoning, planning, code review, Builder default. 1M context. Picker said Paid tier, but ${LIVE_FREE} (Architect mission completed, 1 request).` },
+    note: `Most powerful model: hardest reasoning, planning, code review; Builder backup + Antigravity 503 auto-recovery target. 1M context. Picker said Paid tier, but ${LIVE_FREE} (Architect mission completed, 1 request).` },
   { id: "hydrogen", name: "Gemini 4 Hydrogen", lane: "brain", rpm: 5, rpd: 20, apiModel: "gemini-4-hydrogen", idVerified: true, callable: true, pickerTier: null, freeQuotaUnconfirmed: true,
     note: `Backup brain; rotating Helium + Hydrogen + Flash models spreads the hard requests. ${HYDROGEN_503}` },
   { id: "flash-3-8", name: "Gemini 3.8 Flash", lane: "brain", rpm: 5, rpd: 20, apiModel: "gemini-3.8-flash", idVerified: true, callable: true, pickerTier: "paid", freeQuotaUnconfirmed: true,
@@ -76,18 +76,35 @@ export const MODELS = [
 export const modelById = (id) => MODELS.find((m) => m.id === id) || null;
 
 // Lane defaults (fix round 3, reliability after live 2026-12-24 evidence):
-// brain=Helium, builder=Helium (Hydrogen 503/timeout live; hydrogen-builder
-// stays selectable), workhorse=3.5 Flash Lite, bulk=3.5 Flash Lite (Gemma
+// brain=Helium, builder=Antigravity (live-verified 2026-12-26; Helium
+// selectable backup, Hydrogen 503/timeout live), workhorse=3.5 Flash Lite,
+// bulk=3.5 Flash Lite (Gemma
 // 4 31B 503 twice live; Gemma stays selectable). Builder/bulk defaults are
 // the existing Helium/Flash Lite entries, so per-model RPD counting by API
 // model is shared with brain/workhorse use of the same model.
 export const LANE_DEFAULT_MODEL_ID = {
-  builder: "helium", brain: "helium", workhorse: "flash-lite-3-5",
+  builder: "antigravity", brain: "helium", workhorse: "flash-lite-3-5",
   bulk: "flash-lite-3-5", router: "decision-2", memory: "embedding-2",
 };
 
 // One-tap recovery target when a model call blocks on tier/quota/ID errors.
 export const RECOVERY_MODEL_ID = "flash-lite-3-5";
+
+// Fix #3 (2026-12-26) 503 auto-recovery: a 503/high-demand/timeout BEFORE
+// any output retries ONCE on a fallback model as the recorded repair
+// request. Antigravity create 503 -> Helium (still a strong builder);
+// brain/builder -> 3.5 Flash Lite; workhorse/bulk -> the other Flash Lite.
+export function autoRecoveryFallback(selected) {
+  if (!selected) return null;
+  let id;
+  if (selected.engine === "antigravity") id = "helium";
+  else if (selected.lane === "workhorse" || selected.lane === "bulk")
+    id = selected.modelId === "flash-lite-3-1" ? "flash-lite-3-5" : "flash-lite-3-1";
+  else id = "flash-lite-3-5";
+  if (id === selected.modelId) return null;
+  const e = modelById(id);
+  return e && e.callable ? describe(e, "auto-recovery", process.env) : null;
+}
 
 // Allowlist validation: a client-supplied model id is only ever a catalogue
 // key. Anything else is rejected in code, never passed to the API blindly.
