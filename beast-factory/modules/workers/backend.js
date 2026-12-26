@@ -74,6 +74,9 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   const isRepair = (mission.requestCount || 0) >= 1;
   const reserve = engine.reserveQuota(mission, { reason: isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission", lane: selected.lane, modelId: selected.modelId, model: selected.apiModel, modelRpd: selected.rpd });
   if (!reserve.ok) { engine.blockMission(mission.id, reserve.reason); return { ok: false, reason: "quota_cap", detail: reserve.reason }; }
+  const confirmedQuota = await engine.confirmQuota(mission, reserve.entry.id);
+  if (!confirmedQuota) { engine.blockMission(mission.id, "quota arbitration lost: a concurrent instance took the last quota unit — no model call made"); return { ok: false, reason: "quota_cap", detail: "quota arbitration lost" }; }
+  reserve.entry = confirmedQuota;
   // Snapshot the resolved model only AFTER quota is reserved, so a
   // quota-blocked mission is not pinned to a model it never ran on.
   if (!mission.resolvedModelId)
@@ -154,6 +157,8 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
     engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery to ${fallback.name} not possible: ${reserve.reason}`);
     return { ok: false, reason: "quota_cap", detail: reserve.reason, autoRecovery: { from: selected.modelId, to: fallback.modelId, blocked: reserve.reason } };
   }
+  const confirmedFallbackQuota = await engine.confirmQuota(fresh, reserve.entry.id);
+  if (!confirmedFallbackQuota) { engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery quota arbitration lost, no fallback call made`); return { ok: false, reason: "quota_cap", detail: "quota arbitration lost" }; }
   engine.recordRequest(mission.id, { mock: false, model: fallback.apiModel, modelId: fallback.modelId, lane: fallback.lane, reason, skills: pack.skills.map((x) => x.name) });
   engine.dispatchQuota(mission);
   const autoRecovery = { fromModelId: selected.modelId, fromModel: selected.apiModel, toModelId: fallback.modelId, toModel: fallback.apiModel, cause: kind, reason, at: new Date().toISOString() };

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe"];
 // Growth caps (BF-14/audit): bounded collections trim oldest; missions/
 // projects/quota are never auto-deleted (data loss worse than growth).
-export const COLLECTION_CAPS = { checkpoints: 1000, artifacts: 1000, whatsappDedupe: 5000, serviceRequests: 1000 };
+export const COLLECTION_CAPS = { checkpoints: 1000, artifacts: 1000, whatsappDedupe: 20000, serviceRequests: 1000 };
 export const emptyState = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {}, whatsappAgentKeyHint: null, whatsappAgentKeyCipher: null, whatsappAgentState: null } });
 const empty = emptyState;
 // Coerce any loaded document (JSON file or Postgres jsonb) into full shape.
@@ -20,6 +20,13 @@ export function normalizeState(raw) {
   return data;
 }
 
+export const DEDUPE_TTL_MS = 45 * 24 * 3600 * 1000;
+export function pruneDedupe(rows, now = Date.now()) {
+  return (rows || []).filter((r) => {
+    const exp = r.expiresAt ? Date.parse(r.expiresAt) : (r.claimedAt || r.createdAt ? Date.parse(r.claimedAt || r.createdAt) + DEDUPE_TTL_MS : Infinity);
+    return !(exp <= now);
+  });
+}
 export class Store {
   constructor(path) {
     this.kind = "json"; // NeonStore overrides to "postgres"
@@ -57,7 +64,14 @@ export class Store {
     const { id: _ignoredId, createdAt: _ignoredCreatedAt, ...rest } = rec || {};
     const r = { ...rest, id: randomUUID(), createdAt: new Date().toISOString() };
     this.data[coll].push(r);
-    const cap = COLLECTION_CAPS[coll]; if (cap && this.data[coll].length > cap) this.data[coll] = this.data[coll].slice(-cap);
+    const cap = COLLECTION_CAPS[coll];
+    if (cap && this.data[coll].length > cap) {
+      // Dedupe eviction must not resurrect a replay: drop only EXPIRED
+      // claims first (45d > Meta/agent redelivery windows); hard cap is
+      // last resort and documented as the whole-doc ceiling.
+      if (coll === "whatsappDedupe") this.data[coll] = pruneDedupe(this.data[coll]);
+      if (this.data[coll].length > cap) this.data[coll] = this.data[coll].slice(-cap);
+    }
     this.save(); return r; }
   get(coll, id) { return this.data[coll].find((r) => r.id === id) || null; }
   all(coll, filter = () => true) { return this.data[coll].filter(filter); }
@@ -153,12 +167,29 @@ function mergeRecord(baseRec, localRec, remoteRec) {
     if (same(l, r)) { out[k] = clone(l); continue; }
     // Both changed the same field differently:
     if (Array.isArray(l) && Array.isArray(r)) out[k] = unionArrays(r, l);
-    else if (k === "status") out[k] = (STATUS_RANK[l] ?? 0) >= (STATUS_RANK[r] ?? 0) ? l : r;
+    else if (k === "status") {
+      // BF-03 requeue: rank alone made blocked/failed/verify permanently
+      // beat a newer queued (repair/requeue could never win a merge).
+      // Newer statusAt (fallback updatedAt) wins; done is terminal and
+      // never regresses. Equal timestamps fall back to rank.
+      if (l === "done" || r === "done") out[k] = "done";
+      else {
+        const lt = String(localRec.statusAt || localRec.updatedAt || ""), rt = String(remoteRec.statusAt || remoteRec.updatedAt || "");
+        out[k] = lt === rt ? ((STATUS_RANK[l] ?? 0) >= (STATUS_RANK[r] ?? 0) ? l : r) : (lt > rt ? l : r);
+      }
+    }
     else if (["requestCount", "attempts"].includes(k)) out[k] = Math.max(l || 0, r || 0);
     else if (k === "checkpoint") out[k] = clone(String(l?.at || "") >= String(r?.at || "") ? l : r);
     else if (k === "lease") {
-      if (!l || !r) out[k] = clone(l && r ? l : (STATUS_RANK[out.status] >= 3 ? null : (l || r)));
-      else out[k] = clone((l.claimedAt || l.heartbeatAt || 0) <= (r.claimedAt || r.heartbeatAt || 0) ? l : r); // first claim wins
+      if (!l || !r) {
+        // Newer status wins above: a requeue/verify/blocked/done clears
+        // the lease; only a running winner keeps a surviving lease.
+        out[k] = clone(out.status === "running" ? (l || r) : null);
+      } else if ((l.fence || 0) !== (r.fence || 0)) {
+        out[k] = clone((l.fence || 0) > (r.fence || 0) ? l : r); // newer attempt fences older
+      } else {
+        out[k] = clone((l.claimedAt || l.heartbeatAt || 0) <= (r.claimedAt || r.heartbeatAt || 0) ? l : r); // same attempt: first claim wins
+      }
     }
     else if (k === "updatedAt") out[k] = String(l) >= String(r) ? l : r;
     else out[k] = clone(String(localRec.updatedAt || "") >= String(remoteRec.updatedAt || "") ? l : r);
@@ -175,6 +206,10 @@ function dedupeCollection(coll, rows) {
     if (!k) { out.push(r); continue; }
     const prev = byKey.get(k);
     if (!prev) { byKey.set(k, r); out.push(r); }
+    else if (coll === "whatsappDedupe") {
+      const pt = String(prev.claimedAt || prev.createdAt || "9999"), rt = String(r.claimedAt || r.createdAt || "9999");
+      if (rt < pt) Object.assign(prev, clone(r), { id: prev.id });
+    }
     else if ((PHASE_RANK[r.status] ?? 0) > (PHASE_RANK[prev.status] ?? 0)) Object.assign(prev, clone(r), { id: prev.id });
   }
   return out;
@@ -192,6 +227,7 @@ export function mergeStates(base, local, remote) {
     const localIds = new Set((local[coll] || []).map((r) => r.id));
     out[coll] = out[coll].filter((rec) => localIds.has(rec.id) || !baseById.has(rec.id) || !same(rec, baseById.get(rec.id)));
     out[coll] = dedupeCollection(coll, out[coll]);
+    if (coll === "whatsappDedupe") out[coll] = pruneDedupe(out[coll]);
     const cap = COLLECTION_CAPS[coll];
     if (cap && out[coll].length > cap) out[coll] = out[coll].slice(-cap);
   }

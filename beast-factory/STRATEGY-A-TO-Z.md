@@ -199,3 +199,11 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
 ## Arena Agent Mode refine (PR #3, adopted locally 2026-12-26, 159/159)
 - UI scratch redesign (public/index.html, styles.css, app.js — same ids/hooks/APIs), backend line-by-line refine: 11 defects fixed (transition-log from, UTF-8 chunk split, error statuses 400/409/429, Postgres merge clone crash, WhatsApp per-message isolation, team-bus false cycle + stuck request, store id/createdAt forgery, pipeline intake whitelist, SSE dead-client + headers, context:null).
 - Tests 159/159 (11 new test/refine-2026-12-26.test.js), demo exit 0, smoke root/healthz/state 401/200. Detail: REVIEW-2026-12-26.md. Deploy pending Allow card.
+
+## ChatGPT PR-review concurrency round (2026-12-26, 165/165 local)
+- BF-03 statusAt merge: newer queued (requeue/repair) beats blocked/failed/verify; done terminal; lease fence arbitration (newer attempt fences, same attempt first claim, non-running clears lease).
+- BF-01/02 confirmClaim + confirmQuota gates: flush+refresh before model call; quota arbitration spent-first/earliest-reserve, excess released pre-call; duplicate ledger rows count once (lane + model RPD).
+- BF-15/16 dedupe claimedAt/expiresAt 45d TTL, cap 20000, expired pruned before eviction; agent content-hash includes provider timestamp or 15-min window so repeated "status" runs, redelivery dedupes.
+- BF-17 x-forwarded-for trusted only on Vercel/BEAST_TRUST_PROXY=1, else socket IP. BF-18 failed WhatsApp notifications retry queue (backoff 1m/5m/25m/2h, max 5, driven by agent-poll cron), retry reuses outbox record.
+- Tests 165/165 (6 new test/concurrency-chatgpt-pr.test.js: 50 claims, quota race, requeue merge, duplicate webhook, repeated agent msg, retry, proxy trust), demo exit 0.
+- Honest limit: whole-document Postgres still cannot give true DB transactions/unique constraints; gates+merge arbitration prevent double-spend in tested races, per-table Postgres remains the real transactional fix. Deploy pending Allow card, no push by subagent.

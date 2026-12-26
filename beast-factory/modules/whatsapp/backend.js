@@ -148,10 +148,17 @@ export async function handleCommand(engine, rawText, { env = process.env, runNex
 // key), separate from the 300-entry display history — an old signed
 // webhook replay can never become processable again after trimming.
 // Check+insert is one synchronous mutation; cross-instance merge unions.
-export function claimDedupe(store, key) {
+export function claimDedupe(store, key, { ttlMs = 45 * 24 * 3600 * 1000, now = Date.now() } = {}) {
   if (!key) return true;
-  if (store.all("whatsappDedupe", (d) => d.key === key).length) return false;
-  store.insert("whatsappDedupe", { key });
+  const existing = store.all("whatsappDedupe", (d) => d.key === key)[0];
+  if (existing) {
+    const exp = existing.expiresAt ? Date.parse(existing.expiresAt)
+      : Date.parse(existing.claimedAt || existing.createdAt || "") + ttlMs;
+    if (!(exp <= now)) return false;
+    store.update("whatsappDedupe", existing.id, { claimedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlMs).toISOString() });
+    return true; // expired claim: redelivery window is long past
+  }
+  store.insert("whatsappDedupe", { key, claimedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlMs).toISOString() });
   return true;
 }
 const trimLog = (store, coll, keep = 300) => {
@@ -161,14 +168,17 @@ const trimLog = (store, coll, keep = 300) => {
 // Outbound: record FIRST (outbox), then send. No token/phone-id ->
 // status "not-configured", visible in UI, never fake-sent. Graph errors
 // recorded exactly (token never in the error text).
-export async function sendWhatsAppText(store, { to, text, kind = "reply", missionId = null, eventKey = null, env = process.env, fetchImpl = fetch }) {
+export async function sendWhatsAppText(store, { to, text, kind = "reply", missionId = null, eventKey = null, env = process.env, fetchImpl = fetch, existingId = null }) {
   const cfg = whatsappConfig(env);
-  const rec = store.insert("whatsappOutbox", {
-    to: normalizeNumber(to), text: String(text).slice(0, 4096), kind, missionId, eventKey,
-    status: cfg.canSend ? "queued" : "not-configured",
-    error: cfg.canSend ? null : `WhatsApp not configured: missing ${cfg.missing.join(", ")} — message recorded, NOT sent`,
-    waMessageId: null,
-  });
+  const existing = existingId ? store.get("whatsappOutbox", existingId) : null;
+  const rec = existing
+    ? store.update("whatsappOutbox", existing.id, { status: cfg.canSend ? "queued" : "not-configured", attempts: (existing.attempts || 1) + 1, nextRetryAt: null })
+    : store.insert("whatsappOutbox", {
+      to: normalizeNumber(to), text: String(text).slice(0, 4096), kind, missionId, eventKey,
+      status: cfg.canSend ? "queued" : "not-configured", attempts: 1, nextRetryAt: null,
+      error: cfg.canSend ? null : `WhatsApp not configured: missing ${cfg.missing.join(", ")} — message recorded, NOT sent`,
+      waMessageId: null,
+    });
   trimLog(store, "whatsappOutbox");
   if (!cfg.canSend) return rec;
   try {
@@ -180,10 +190,16 @@ export async function sendWhatsAppText(store, { to, text, kind = "reply", missio
     });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(`Graph API ${r.status}: ${j?.error?.message || JSON.stringify(j).slice(0, 200)}`);
-    return store.update("whatsappOutbox", rec.id, { status: "sent", error: null, waMessageId: j?.messages?.[0]?.id || null });
+    return store.update("whatsappOutbox", rec.id, { status: "sent", error: null, nextRetryAt: null, waMessageId: j?.messages?.[0]?.id || null });
   } catch (e) {
     const detail = String(e.message || e).split(String(env.WHATSAPP_TOKEN)).join("•••");
-    return store.update("whatsappOutbox", rec.id, { status: "failed", error: detail.slice(0, 500) });
+    const attempts = rec.attempts || 1;
+    // BF-18 retry queue: failed sends retry with backoff (1m,5m,25m,2h),
+    // driven by the agent-poll cron / retryFailedNotifications. After 5
+    // attempts it stays failed, visible in the outbox — never fake-sent.
+    const backoff = [60, 300, 1500, 7200][Math.min(attempts - 1, 3)] * 1000;
+    return store.update("whatsappOutbox", rec.id, { status: "failed", error: detail.slice(0, 500),
+      nextRetryAt: attempts >= 5 ? null : new Date(Date.now() + backoff).toISOString() });
   }
 }
 
@@ -201,11 +217,25 @@ export async function notifyMissionEvent(store, mission, event, { env = process.
     (event !== "done" && mission.blockedReason ? `\n${String(mission.blockedReason).slice(0, 500)}` : "");
   const out = [];
   for (const to of numbers) {
+    const prior = store.all("whatsappOutbox", (o) => o.eventKey === eventKey && o.to === to)[0];
+    if (prior && prior.status === "failed" && (prior.attempts || 1) < 5) {
+      out.push(await sendWhatsAppText(store, { to, text: prior.text, kind: prior.kind, missionId: mission.id, eventKey, env, fetchImpl, existingId: prior.id }));
+      continue;
+    }
+    if (prior) continue;
     if (!claimDedupe(store, `notify:${eventKey}:${to}`)) continue;
-    // eventKey recorded at insert (Helium defect: dedupe checked a field
-    // that was only written after the send).
     out.push(await sendWhatsAppText(store, { to, text, kind: `mission-${event}`, missionId: mission.id, eventKey, env, fetchImpl }));
   }
+  return out;
+}
+
+// BF-18: drive due failed outbox retries (called from agent-poll cron).
+export async function retryFailedNotifications(store, { env = process.env, fetchImpl = fetch, now = Date.now(), force = false } = {}) {
+  const due = store.all("whatsappOutbox", (o) => o.status === "failed" && o.channel !== "agent" &&
+    (o.attempts || 1) < 5 && (force || !o.nextRetryAt || Date.parse(o.nextRetryAt) <= now));
+  const out = [];
+  for (const o of due)
+    out.push(await sendWhatsAppText(store, { to: o.to, text: o.text, kind: o.kind, missionId: o.missionId, eventKey: o.eventKey, env, fetchImpl, existingId: o.id }));
   return out;
 }
 
@@ -325,6 +355,7 @@ export function parseAgentUpdates(payload) {
       : typeof m?.body === "string" ? m.body : null;
     return {
       id: m?.id || m?.message_id || u?.id || u?.update_id || null,
+      timestamp: m?.timestamp || m?.created_at || u?.timestamp || u?.created_at || null,
       type: m?.type || (text != null ? "text" : "unknown"),
       text, from: m?.from || u?.from || "creator",
     };
@@ -396,8 +427,15 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
   for (const u of updates) {
     // Missing id: dedupe on content hash so a redelivered update (30-day
     // retention) never runs its command twice (Helium defect).
+    // BF-16: content-hash dedupe must not suppress a legitimately
+    // repeated command ("status" again later). With a provider
+    // timestamp, hash includes it (redelivery = same ts, repeat = new
+    // ts). Without one, bucket by 15-minute window: redeliveries inside
+    // the window dedupe, a repeat after it runs.
+    const hashSeed = u.timestamp ? `${u.type}:${u.from}:${u.timestamp}:${u.text || ""}`
+      : `${u.type}:${u.from}:${Math.floor(Date.now() / 900000)}:${u.text || ""}`;
     const waId = u.id ? `agent:${u.id}`
-      : `agent:hash:${createHash("sha256").update(`${u.type}:${u.text || ""}`).digest("hex").slice(0, 24)}`;
+      : `agent:hash:${createHash("sha256").update(hashSeed).digest("hex").slice(0, 24)}`;
     if (!claimDedupe(store, waId)) {
       results.push({ id: u.id, duplicate: true }); continue; // updates kept 30d; never run twice
     }

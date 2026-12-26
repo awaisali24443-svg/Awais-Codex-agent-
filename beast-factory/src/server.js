@@ -18,7 +18,7 @@ import { catalogueForClient, resolveModel, validateModelChoice } from "../module
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "../modules/voice/backend.js";
 import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "../modules/pipeline/backend.js";
-import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent } from "../modules/whatsapp/backend.js";
+import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
 // 503, unexpected 500 (never masquerade as 400), every error a request id.
@@ -34,6 +34,15 @@ export function httpStatusForError(e) {
   return 500;
 }
 
+// BF-17: x-forwarded-for is only trustworthy behind a known proxy
+// (Vercel sets it; BEAST_TRUST_PROXY=1 opts in elsewhere). On a bare
+// bind any client could spoof it to dodge/frame the auth lockout, so
+// the socket address is used there.
+export function clientIpFor(req, env = process.env) {
+  const trustProxy = env.VERCEL === "1" || env.BEAST_TRUST_PROXY === "1";
+  const raw = trustProxy ? (req.headers["x-forwarded-for"] || req.socket?.remoteAddress) : req.socket?.remoteAddress;
+  return String(raw || "unknown").split(",")[0].trim();
+}
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 import { SKILLS_DATA, isStarter, skillsForFactory } from "../modules/skills/backend.js";
 import { handleFactoryRoute } from "../modules/factories/routers.js";
@@ -82,7 +91,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
 
   // BF-07: per-IP failed-auth rate limiting (10 fails / 5 min -> 5 min lock)
   const authFails = new Map();
-  const clientIp = (req) => String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "unknown").split(",")[0].trim();
+  const clientIp = (req) => clientIpFor(req, env);
   const authLocked = (req) => (authFails.get(clientIp(req))?.lockedUntil || 0) > Date.now();
   const noteAuthFail = (req) => {
     const ip = clientIp(req), now = Date.now();
@@ -480,6 +489,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const b = await body(req);
         // One long-poll cycle (<=25s). Background trigger: parent Muse
         // cron every minute; UI auto-poll chains this while page is open.
+        await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []);
         const r = await pollWhatsAppAgent(engine, { env, fetchImpl, timeoutSec: b.timeoutSec ?? 20,
           runNextImpl: (eng, opts) => runNext(eng, { ...opts, fetchImpl }) });
         broadcast("whatsapp-agent-poll", { ok: r.ok, reason: r.reason || null, updates: r.updates ?? null });

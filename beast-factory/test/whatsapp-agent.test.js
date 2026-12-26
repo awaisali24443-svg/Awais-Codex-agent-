@@ -79,7 +79,7 @@ test("agent: no key honest; parse shapes", async () => {
   const r = await pollWhatsAppAgent(engine, { env: {}, fetchImpl: async () => { throw new Error("must not fetch"); } });
   assert.equal(r.reason, "agent_key_not_configured");
   assert.deepEqual(parseAgentUpdates({ updates: [{ update_id: "a", text: { body: "hal" } }] })[0],
-    { id: "a", type: "text", text: "hal", from: "creator" });
+    { id: "a", timestamp: null, type: "text", text: "hal", from: "creator" });
 });
 
 test("agent: key paste encrypted+masked, clear, poll endpoint auth", async () => {

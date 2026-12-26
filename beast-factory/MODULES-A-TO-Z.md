@@ -253,3 +253,10 @@ Main Office ke through collaborate karti hain — 0 cross-factory imports
 
 ## Arena refine round (2026-12-26)
 - Suite 159/159. UI redesign + backend defects, see REVIEW-2026-12-26.md.
+
+## ChatGPT PR-review concurrency round (2026-12-26)
+- storage: statusAt-aware status merge, lease fence, dedupe TTL/prune cap 20000.
+- missions/workers: confirmQuota arbitration gate before model/fallback call.
+- whatsapp: claimDedupe TTL, agent hash timestamp/window, retryFailedNotifications.
+- server: clientIpFor proxy trust, retry drive on agent poll.
+- Tests: test/concurrency-chatgpt-pr.test.js (6) — suite 165/165.

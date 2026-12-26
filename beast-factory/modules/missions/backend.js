@@ -19,7 +19,9 @@ export class Engine {
 
   // ---- quota -------------------------------------------------------------
   quotaUsed(lane, day = today()) {
+    const seen = new Set();
     return this.store.all("quotaLedger", (q) => q.lane === lane && q.day === day && q.status !== "released")
+      .filter((q) => { const k = q.idempotencyKey || q.id; if (seen.has(k)) return false; seen.add(k); return true; })
       .reduce((s, q) => s + q.units, 0);
   }
   quotaMeters() {
@@ -51,7 +53,9 @@ export class Engine {
     // Per-model daily cap: the lane budget is the rotation total (e.g. Brain
     // 100 = 5 models x 20). One model must not burn past its own RPD.
     if (modelId && modelRpd) {
-      const usedToday = this.store.all("quotaLedger", (q) => (q.modelId === modelId || (model && q.model === model)) && q.day === today() && q.status !== "released").length; // same API model under two catalogue ids (Hydrogen brain/builder) shares one RPD
+      const seenM = new Set();
+      const usedToday = this.store.all("quotaLedger", (q) => (q.modelId === modelId || (model && q.model === model)) && q.day === today() && q.status !== "released")
+        .filter((q) => { const k = q.idempotencyKey || q.id; if (seenM.has(k)) return false; seenM.add(k); return true; }).length; // same API model under two catalogue ids shares one RPD; duplicates count once
       if (usedToday >= modelRpd) return { ok: false, reason: `model quota cap: ${modelId} already used ${usedToday}/${modelRpd} requests today — switch model or wait for tomorrow` };
     }
     const entry = this.store.insert("quotaLedger", {
@@ -119,7 +123,7 @@ export class Engine {
     }
     const mission = this.store.insert("missions", {
       clientId, projectId, factory, kind, title: title.trim(), objective: objective.trim(), context,
-      status: "queued", lane: f.lane, estimate, idempotencyKey: key,
+      status: "queued", statusAt: new Date().toISOString(), lane: f.lane, estimate, idempotencyKey: key,
       lease: null, attempts: 0, checkpoint: null, evidence: null, result: null, blockedReason: null,
       requestCount: 0, requests: [], skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [], antigravity: null,
       parentMissionId, rootMissionId: rootMissionId || parentMissionId || null, serviceRequestId, teamDepth, teamService,
@@ -131,7 +135,7 @@ export class Engine {
   transition(mission, to, patch = {}) {
     if (!canTransition(mission.status, to)) throw new Error(`illegal transition ${mission.status} -> ${to}`);
     const from = mission.status; // capture BEFORE update: store.update mutates the same object, so reading mission.status afterwards logged from===to
-    const m = this.store.update("missions", mission.id, { status: to, ...patch });
+    const m = this.store.update("missions", mission.id, { status: to, statusAt: new Date().toISOString(), ...patch });
     this.store.log("mission.transition", { missionId: mission.id, from, to });
     // Notification hook (WhatsApp done/blocked): fire-and-forget here; the
     // server tracks the promise and awaits it before answering, so a
@@ -156,7 +160,7 @@ export class Engine {
       }
       const resumed = m.status === "running";
       const claimed = this.store.update("missions", m.id, {
-        status: "running", attempts: m.attempts + 1,
+        status: "running", statusAt: new Date(now).toISOString(), attempts: m.attempts + 1,
         lease: { owner: workerId, token: randomUUID(), fence: m.attempts + 1, claimedAt: now, expiresAt: now + leaseMs, heartbeatAt: now },
       });
       this.store.log(resumed ? "mission.resumed" : "mission.claimed", { missionId: m.id, workerId, checkpointStage: m.checkpoint?.stage || null });
@@ -178,7 +182,7 @@ export class Engine {
     }
     const resumed = m.status === "running";
     const claimed = this.store.update("missions", m.id, {
-      status: "running", attempts: m.attempts + 1,
+      status: "running", statusAt: new Date(now).toISOString(), attempts: m.attempts + 1,
       lease: { owner: workerId, token: randomUUID(), fence: m.attempts + 1, claimedAt: now, expiresAt: now + leaseMs, heartbeatAt: now },
     });
     this.store.log(resumed ? "mission.resumed" : "mission.claimed", { missionId: m.id, workerId, checkpointStage: m.checkpoint?.stage || null });
@@ -197,6 +201,30 @@ export class Engine {
     await this.store.refresh();
     const m = this.store.get("missions", missionId);
     return m && m.status === "running" && m.lease?.token === token ? m : null;
+  }
+  // BF-02 gate: after reserve, persist+reload and arbitrate. Concurrent
+  // instances may both reserve the last lane/model unit locally; merged
+  // order (createdAt, then id) deterministically keeps earliest within
+  // cap and releases the excess BEFORE any model call. Whole-document
+  // storage cannot make this a DB transaction — this gate + merge
+  // dedupe is the strongest honest arbitration without per-table rows.
+  async confirmQuota(mission, entryId) {
+    await this.store.flush();
+    await this.store.refresh();
+    const seen = new Set();
+    const rows = this.store.all("quotaLedger", (q) => q.status !== "released")
+      .filter((q) => { const k = q.idempotencyKey || q.id; if (seen.has(k)) return false; seen.add(k); return true; })
+      .sort((a, b) => ((b.status === "spent") - (a.status === "spent")) || String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || String(a.id).localeCompare(String(b.id))); // spent first, then earliest reserve
+    const entry = rows.find((q) => q.id === entryId) ||
+      rows.find((q) => q.missionId === mission.id && ["reserved", "dispatched"].includes(q.status));
+    if (!entry) return null;
+    const laneRows = rows.filter((q) => q.lane === entry.lane && q.day === entry.day);
+    const laneCap = LANES[entry.lane]?.budgetPerDay;
+    if (laneCap && laneRows.indexOf(entry) >= laneCap) {
+      this.store.update("quotaLedger", entry.id, { status: "released", phase: "released", releaseReason: "quota arbitration: concurrent reserve exceeded lane cap" });
+      return null;
+    }
+    return entry;
   }
   checkpoint(missionId, stage, data = {}) {
     const cp = this.store.insert("checkpoints", { missionId, stage, data });
