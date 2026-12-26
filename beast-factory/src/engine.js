@@ -102,7 +102,7 @@ export class Engine {
       clientId, projectId, factory, kind, title: title.trim(), objective: objective.trim(), context,
       status: "queued", lane: f.lane, estimate, idempotencyKey: key,
       lease: null, attempts: 0, checkpoint: null, evidence: null, result: null, blockedReason: null,
-      requestCount: 0, requests: [], skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [],
+      requestCount: 0, requests: [], skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [], antigravity: null,
     });
     this.store.log("mission.created", { missionId: mission.id, factory, lane: f.lane, estimate, modelId });
     return { mission, deduplicated: false };
@@ -121,7 +121,7 @@ export class Engine {
       (!factory || m.factory === factory) &&
       (!projectId || m.projectId === projectId) &&
       !this.inFlight.has(m.id) &&
-      (m.status === "queued" || (m.status === "running" && m.lease && m.lease.expiresAt < now)));
+      (m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now))));
     // Code Factory is sole writer: never two running code missions per project.
     for (const m of candidates) {
       if (m.factory === "code" && m.projectId) {
@@ -172,7 +172,7 @@ export class Engine {
     // Repair round is spent by REQUESTS, not attempts: a crash-resume
     // increments attempts without a new request and must not eat the repair.
     if ((m.requestCount || 0) >= 2) return this.transition(m, "failed", { blockedReason: `verification failed after repair round: ${verdict.notes || ""}` });
-    return this.transition(m, "queued", { blockedReason: `repair round: ${verdict.notes || ""}` }); // one repair round only
+    return this.transition(m, "queued", { blockedReason: `repair round: ${verdict.notes || ""}`, antigravity: null }); // one repair round only; fresh interaction if Antigravity
   }
   blockMission(missionId, reason) {
     const m = this.store.get("missions", missionId);
@@ -191,7 +191,7 @@ export class Engine {
     if (!["blocked", "failed"].includes(m.status)) throw new Error(`only blocked/failed missions can be requeued (this one is ${m.status})`);
     if ((m.requestCount || 0) >= 2) throw new Error("request cap reached (1 request + 1 repair already spent) — add a new mission instead");
     const switchTo = modelId == null ? null : validateModelChoice(modelId); // allowlist
-    const patch = { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null };
+    const patch = { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null, antigravity: null };
     if (switchTo) { patch.modelId = switchTo; patch.resolvedModelId = switchTo; patch.modelSource = "recovery-switch"; }
     const r = this.transition(m, "queued", patch);
     this.store.log("mission.requeued", { missionId, was: m.blockedReason, modelId: switchTo });

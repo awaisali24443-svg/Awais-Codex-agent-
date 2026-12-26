@@ -48,9 +48,14 @@ test("models: verified AI Studio IDs (2026-12-24 picker), honest tier labels", (
   assert.match(byId["gemma-4-26b"].note, /503/);
   for (const id of ["flash-lite-3-5", "flash-lite-3-1", "gemma-4-31b", "gemma-4-26b"])
     assert.equal(byId[id].pickerTier, "free", id);
-  // Antigravity = agent harness, not generateContent: not selectable
-  assert.equal(byId.antigravity.callable, false); assert.match(byId.antigravity.note, /agent-harness/i);
-  assert.throws(() => validateModelChoice("antigravity"), /cannot run a text mission/);
+  // Antigravity = managed sandbox agent via Interactions API (wired
+  // 2026-12-26): selectable, builder lane 100/day, live verification
+  // pending, Builder default stays Helium until proven live
+  assert.equal(byId.antigravity.callable, true); assert.equal(byId.antigravity.engine, "antigravity");
+  assert.equal(byId.antigravity.lane, "builder"); assert.equal(byId.antigravity.rpd, 100);
+  assert.match(byId.antigravity.note, /[Ss]andbox agent/);
+  assert.match(byId.antigravity.note, /live verification pending/i);
+  assert.equal(validateModelChoice("antigravity"), "antigravity");
   // Embedding/Decision 1: no ID found — unverified, disabled, never guessed
   for (const id of ["embedding-2", "embedding-1", "decision-1"]) {
     assert.equal(byId[id].apiModel, null, id); assert.equal(byId[id].idVerified, false, id); assert.equal(byId[id].callable, false, id);

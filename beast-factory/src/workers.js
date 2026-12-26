@@ -166,8 +166,11 @@ export function rawReplySnippet(text, apiKey = "") {
 }
 
 // ---- model call ------------------------------------------------------------
+export function buildPrompt(pack) {
+  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
+}
 export async function callGemini({ apiKey, model, pack, fetchImpl = fetch }) {
-  const prompt = `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
+  const prompt = buildPrompt(pack);
   const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",
     headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
@@ -186,6 +189,70 @@ export async function callGemini({ apiKey, model, pack, fetchImpl = fetch }) {
   return json.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
 }
 
+
+// ---- Antigravity managed agent (Interactions API) --------------------------
+// Awais 2026-12-26: Antigravity in backend + frontend. One background
+// interaction = the mission's ONE request (builder lane, RPD 100). Polling
+// an existing interaction is NOT a model request: requestCount and the
+// quota ledger do not move on resume/poll. Long builds outlive the 60s
+// serverless window, so a still-running interaction stays on the mission
+// (checkpoint antigravity-running) and resumes by polling — never by
+// creating a second interaction for the same attempt.
+export const ANTIGRAVITY_AGENT_ID = "antigravity-preview-09-2026";
+const INTERACTIONS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
+export function summarizeSteps(steps) {
+  const list = Array.isArray(steps) ? steps : [];
+  const types = {};
+  for (const st of list) { const t = String(st?.type || st?.kind || "step").slice(0, 40); types[t] = (types[t] || 0) + 1; }
+  return { stepsCount: list.length, stepTypes: types };
+}
+export function interactionOutputText(interaction) {
+  if (typeof interaction?.output_text === "string" && interaction.output_text.trim()) return interaction.output_text;
+  if (typeof interaction?.outputText === "string" && interaction.outputText.trim()) return interaction.outputText;
+  const parts = [];
+  for (const st of interaction?.steps || []) {
+    if (typeof st?.text === "string") parts.push(st.text);
+    for (const c of st?.content || []) if (typeof c?.text === "string") parts.push(c.text);
+    if (typeof st?.output === "string") parts.push(st.output);
+  }
+  return parts.join("\n").trim();
+}
+export function interactionState(interaction) {
+  const st = String(interaction?.status || "").toLowerCase();
+  if (["completed", "complete", "succeeded", "success", "done", "finished"].includes(st)) return "completed";
+  if (["failed", "error", "cancelled", "canceled", "expired"].includes(st)) return "failed";
+  if (!st && interactionOutputText(interaction)) return "completed"; // sync-shaped reply
+  return "running";
+}
+async function antigravityFetch({ apiKey, fetchImpl, path = "", method = "GET", body = null, timeoutMs = 30000 }) {
+  const res = await fetchImpl(INTERACTIONS_URL + path, {
+    method,
+    headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!res.ok) throw new Error(`Gemini API ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  return res.json();
+}
+export async function createAntigravityInteraction({ apiKey, agent = ANTIGRAVITY_AGENT_ID, pack, fetchImpl = fetch }) {
+  const prompt = buildPrompt(pack) + "\nYou are running in a sandbox with code execution, files and web access: use them to actually do the work, then return ONLY the JSON evidence object above as your final output.";
+  return antigravityFetch({ apiKey, fetchImpl, method: "POST", body: { agent, input: prompt, environment: "remote", background: true } });
+}
+export async function pollAntigravityInteraction({ apiKey, interactionId, fetchImpl = fetch }) {
+  return antigravityFetch({ apiKey, fetchImpl, path: `/${encodeURIComponent(interactionId)}` });
+}
+// Sandbox files download (best-effort per docs; shape unverified live).
+// Key stays server-side; caller is the authed server route only.
+export async function downloadAntigravityFiles({ apiKey, environmentId, fetchImpl = fetch }) {
+  const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/environments/${encodeURIComponent(environmentId)}/files?alt=media`, {
+    headers: { "x-goog-api-key": apiKey }, signal: AbortSignal.timeout(30000),
+  });
+  if (!res.ok) throw new Error(`Gemini API ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  return { contentType: res.headers?.get?.("content-type") || "application/octet-stream",
+    body: Buffer.from(await res.arrayBuffer()) };
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always labelled
   return {
     status: "done", mock: true,
@@ -199,13 +266,13 @@ export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always 
 }
 
 // ---- run one mission end to end -------------------------------------------
-export async function runMission(engine, mission, { workerId = "main-office", env = process.env, fetchImpl = fetch, simulateCrashAfterCheckpoint = false } = {}) {
+export async function runMission(engine, mission, { workerId = "main-office", env = process.env, fetchImpl = fetch, simulateCrashAfterCheckpoint = false, pollWindowMs, pollIntervalMs } = {}) {
   const store = engine.store;
   engine.inFlight.add(mission.id);
-  try { return await runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint }); }
+  try { return await runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs, pollIntervalMs }); }
   finally { engine.inFlight.delete(mission.id); }
 }
-async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint }) {
+async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs = 50000, pollIntervalMs = 5000 }) {
   const store = engine.store;
   const mock = env.BEAST_MOCK === "1";
   const { key } = resolveApiKey(store, env);
@@ -213,59 +280,145 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     engine.blockMission(mission.id, "key not configured: set GEMINI_API_KEY on the server (one global key for all factories)");
     return { ok: false, reason: "key_not_configured" };
   }
-  const isRepair = (mission.requestCount || 0) >= 1;
-  // Model switching: mission > factory > global > lane. Snapshot the
-  // resolved model on first run so the repair round uses the same model.
   const selected = resolveModel(store, { factory: mission.factory, mission }, env);
   if (!mission.resolvedModelId) {
     mission = store.update("missions", mission.id, { resolvedModelId: selected.modelId, modelSource: selected.source });
   }
+  const pack = buildContextPack(store, mission, env);
+  // Antigravity resume: an interaction already exists for this attempt.
+  // Poll it — NO new quota reservation, NO new request record, NO second
+  // interaction. This is how a minutes-long sandbox build survives the
+  // 60s serverless window.
+  if (!mock && selected.engine === "antigravity" && mission.antigravity?.interactionId) {
+    return pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack });
+  }
+  const isRepair = (mission.requestCount || 0) >= 1;
   const reserve = engine.reserveQuota(mission, { reason: isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission", lane: selected.lane, modelId: selected.modelId, model: selected.apiModel, modelRpd: selected.rpd });
   if (!reserve.ok) { engine.blockMission(mission.id, reserve.reason); return { ok: false, reason: "quota_cap", detail: reserve.reason }; }
-  const pack = buildContextPack(store, mission, env);
   store.update("missions", mission.id, { injectedSkills: pack.skills.map((x) => x.name) });
   engine.checkpoint(mission.id, "context-packed", { lane: selected.lane, mock, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber, modelId: selected.modelId, model: selected.apiModel, modelSource: selected.source });
   if (simulateCrashAfterCheckpoint) throw new Error("simulated crash after checkpoint");
-  let evidence, rawText = null;
   if (mock) {
     engine.recordRequest(mission.id, { mock: true, model: selected.apiModel, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
-    evidence = mockEvidence(mission, pack.skills); evidence.model = selected.apiModel; evidence.modelId = selected.modelId;
-  } else {
-    const model = selected.apiModel; // the ONE request uses the selected model
-    // Exactly ONE model request for the complete task. Recorded before the
-    // call so even a failed call is counted honestly; no follow-up calls.
-    engine.recordRequest(mission.id, { mock: false, model, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
-    // Keep the lease alive during a long call so no second runner can
-    // claim the same mission after lease expiry and double-call the model.
-    const beat = setInterval(() => { try { engine.heartbeat(mission.id, workerId); } catch {} }, 30000);
+    if (selected.engine === "antigravity")
+      store.update("missions", mission.id, { antigravity: { interactionId: `mock-interaction-${mission.id.slice(0, 8)}`, environmentId: `mock-env-${mission.id.slice(0, 8)}`, status: "completed", stepsCount: 0, stepTypes: {}, polls: 0, mock: true, filesDownload: "mock: no sandbox files" } });
+    const evidence = mockEvidence(mission, pack.skills); evidence.model = selected.apiModel; evidence.modelId = selected.modelId;
+    return finishEvidence(engine, mission, { workerId, pack, evidence, rawText: null, key, mock });
+  }
+  const model = selected.apiModel; // the ONE request uses the selected model/agent
+  // Exactly ONE model request for the complete task. Recorded before the
+  // call so even a failed call is counted honestly; no follow-up calls.
+  engine.recordRequest(mission.id, { mock: false, model, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
+  const beat = setInterval(() => { try { engine.heartbeat(mission.id, workerId); } catch {} }, 30000);
+  try {
+    if (selected.engine === "antigravity") {
+      let interaction;
+      try { interaction = await createAntigravityInteraction({ apiKey: key, agent: model, pack, fetchImpl }); }
+      catch (e) { return blockModelError(engine, mission, e, "Antigravity"); }
+      if (!interaction?.id) {
+        engine.spendQuota(mission);
+        engine.blockMission(mission.id, `Antigravity interaction create returned no id — raw reply start: ${rawReplySnippet(JSON.stringify(interaction || {}), key)}`);
+        return { ok: false, reason: "invalid_evidence" };
+      }
+      // Store ids IMMEDIATELY: any later crash/resume polls this same
+      // interaction instead of creating (and paying for) a second one.
+      store.update("missions", mission.id, { antigravity: {
+        interactionId: interaction.id, environmentId: interaction.environment_id || interaction.environmentId || null,
+        status: interactionState(interaction), ...summarizeSteps(interaction.steps), polls: 0,
+        filesDownload: "unverified: sandbox files download not yet proven live" } });
+      engine.checkpoint(mission.id, "antigravity-running", { interactionId: interaction.id, environmentId: interaction.environment_id || null });
+      engine.spendQuota(mission); // the one request is made; polling is free
+      return await pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, firstInteraction: interaction });
+    }
     let text;
     try { text = await callGemini({ apiKey: key, model, pack, fetchImpl }); }
-    catch (e) {
-      // The request was made and counted; spend the reservation and block
-      // with the exact error instead of leaving the mission "running".
-      engine.spendQuota(mission);
-      const detail = e.name === "TimeoutError" || e.name === "AbortError" ? "model request timed out after 55s" : e.message;
-      const tierHint = /Gemini API (403|404|429|503)|timed out/.test(detail)
-        ? " — recovery: tap \u201cSwitch to 3.5 Flash Lite & requeue\u201d on this card (switching spends no quota; the requeued run is the repair request)"
-        : "";
-      engine.blockMission(mission.id, `model request failed: ${detail}${tierHint}`);
-      return { ok: false, reason: "model_error", detail };
-    } finally { clearInterval(beat); }
-    rawText = text;
-    evidence = parseEvidence(text);
+    catch (e) { return blockModelError(engine, mission, e, "model"); }
+    const evidence = parseEvidence(text);
     if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, `model reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
     evidence.model = model; evidence.modelId = selected.modelId;
-  }
+    return finishEvidence(engine, mission, { workerId, pack, evidence, rawText: text, key, mock });
+  } finally { clearInterval(beat); }
+}
+function blockModelError(engine, mission, e, what) {
+  engine.spendQuota(mission);
+  const detail = e.name === "TimeoutError" || e.name === "AbortError" ? `${what} request timed out` : e.message;
+  const tierHint = /Gemini API (403|404|429|503)|timed out/.test(detail)
+    ? " — recovery: tap \u201cSwitch to 3.5 Flash Lite & requeue\u201d on this card (switching spends no quota; the requeued run is the repair request)"
+    : "";
+  engine.blockMission(mission.id, `${what} request failed: ${detail}${tierHint}`);
+  return { ok: false, reason: "model_error", detail };
+}
+function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, key, mock }) {
   engine.spendQuota(mission);
   const v = validateEvidence(evidence, pack.skills);
   if (!v.ok) { engine.blockMission(mission.id, `evidence validation failed: ${v.errors.join("; ")}${rawText !== null ? ` — raw reply start: ${rawReplySnippet(rawText, key)}` : ""}`); return { ok: false, reason: "invalid_evidence", errors: v.errors }; }
-  if (evidence.status === "blocked") { // model honestly could not do it: blocked, not verify-and-close
+  if (evidence.status === "blocked") {
     engine.blockMission(mission.id, `worker reported blocked: ${evidence.summary}`);
     return { ok: false, reason: "model_blocked", evidence };
   }
   engine.checkpoint(mission.id, "evidence-validated", { status: evidence.status, mock });
   const m = engine.completeToVerify(mission.id, workerId, evidence);
   return { ok: true, mission: m, evidence };
+}
+// Poll an existing Antigravity interaction until it completes, fails, or
+// the poll window ends (mission stays running, resumable). Polling never
+// reserves quota and never increments requestCount.
+export async function pollAntigravityMission(engine, missionId, { workerId = "main-office", env = process.env, fetchImpl = fetch, pollWindowMs = 50000, pollIntervalMs = 5000, pack = null, firstInteraction = null } = {}) {
+  const store = engine.store;
+  let mission = store.get("missions", missionId);
+  if (!mission) throw new Error("mission not found");
+  if (!mission.antigravity?.interactionId) throw new Error("mission has no Antigravity interaction to poll");
+  if (mission.status !== "running") throw new Error(`mission is ${mission.status}, not running — nothing to poll`);
+  const { key } = resolveApiKey(store, env);
+  if (!key) { engine.blockMission(missionId, "key not configured: set GEMINI_API_KEY on the server (one global key for all factories)"); return { ok: false, reason: "key_not_configured" }; }
+  // Take/refresh the lease so completeToVerify's owner check passes and no
+  // second runner claims it mid-poll.
+  mission = store.update("missions", missionId, { lease: { owner: workerId, expiresAt: Date.now() + 120000, heartbeatAt: Date.now() } });
+  pack = pack || buildContextPack(store, mission, env);
+  const deadline = Date.now() + Math.max(0, pollWindowMs);
+  let interaction = firstInteraction;
+  for (;;) {
+    if (!interaction) {
+      try { interaction = await pollAntigravityInteraction({ apiKey: key, interactionId: mission.antigravity.interactionId, fetchImpl }); }
+      catch (e) {
+        // A poll failure is not a model failure: keep the mission running
+        // and resumable, record the poll error honestly on the card.
+        const detail = e.name === "TimeoutError" || e.name === "AbortError" ? "poll timed out" : e.message;
+        mission = store.update("missions", missionId, { lease: null,
+          antigravity: { ...mission.antigravity, status: "running", polls: (mission.antigravity.polls || 0) + 1, lastPollError: detail, lastPolledAt: new Date().toISOString() } });
+        store.log("mission.antigravityPollError", { missionId, detail });
+        return { ok: false, reason: "antigravity_poll_error", detail, mission };
+      }
+      mission = store.get("missions", missionId);
+      mission = store.update("missions", missionId, { antigravity: { ...mission.antigravity,
+        environmentId: interaction.environment_id || interaction.environmentId || mission.antigravity.environmentId,
+        status: interactionState(interaction), ...summarizeSteps(interaction.steps),
+        polls: (mission.antigravity.polls || 0) + 1, lastPollError: null, lastPolledAt: new Date().toISOString() } });
+    }
+    const state = interactionState(interaction);
+    if (state === "completed") {
+      const text = interactionOutputText(interaction);
+      const evidence = parseEvidence(text);
+      if (!evidence) { engine.blockMission(missionId, `Antigravity reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
+      evidence.model = ANTIGRAVITY_AGENT_ID; evidence.modelId = "antigravity";
+      return finishEvidence(engine, mission, { workerId, pack, evidence, rawText: text, key, mock: false });
+    }
+    if (state === "failed") {
+      const detail = interaction.error?.message || interaction.error || interaction.status || "unknown";
+      engine.blockMission(missionId, `Antigravity interaction failed: ${String(detail).slice(0, 300)} — recovery: requeue to retry as the repair request, or tap \u201cSwitch to 3.5 Flash Lite & requeue\u201d`);
+      return { ok: false, reason: "model_error", detail: String(detail) };
+    }
+    if (Date.now() >= deadline) {
+      // Still building in the sandbox. Stay running with an expired lease
+      // so run-next / UI auto-poll resumes polling — no new request.
+      mission = store.update("missions", missionId, { lease: { owner: workerId, expiresAt: Date.now() - 1, heartbeatAt: Date.now() } });
+      engine.checkpoint(missionId, "antigravity-running", { interactionId: mission.antigravity.interactionId, environmentId: mission.antigravity.environmentId, polls: mission.antigravity.polls || 0 });
+      return { ok: false, reason: "antigravity_running", detail: "Antigravity sandbox still working — polling resumes automatically, no extra request spent", mission };
+    }
+    interaction = null;
+    await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
+    try { engine.heartbeat(missionId, workerId); } catch {}
+  }
 }
 
 export async function runNext(engine, opts = {}) {

@@ -1,0 +1,139 @@
+# Beast Factory — Strategy A to Z (har step)
+
+Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
+App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
+Last updated: 2026-12-26 (Antigravity wired, live verification pending). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
+
+---
+
+## A. Maqsad (Purpose)
+- Beast Awais ki **apni factory** hai jis ke zariye wo **clients ke liye SaaS/projects** banata hai. Beast khud bikne wali product nahi hai. ✅
+- WAIS = bhai/PA/commander: brief lena, kaam baantna, evidence check, report. Hard specialist kaam (coding waghera) expert worker factories ka hai. ✅
+- Client ko tayyar product milta hai; client kabhi Awais ki model quota ko haath nahi lagata. ✅
+
+## B. Structure — 10 Factories, aik maidan
+- Aik website, sidebar se switch: **Main Office, Architect, Code, QA, Research, Design, Security, Deploy, Video, Study**. ✅
+- Har factory: apna kaam, apna board (Queued → Running → Verify → Done), apni skills shelf, apni settings, apna model. ✅
+- Factories aik dusre ko nahi janti, client se direct baat nahi karti. **WAIS hi join hai**: task aik ko, result lekar agle ko. ✅
+- Mobile-first, multinational brand quality. ✅ (desktop live-verified; phone viewport Awais ke phone par final check baqi)
+
+## C. Client Pipeline — step by step
+1. **Intake**: client name, business, project name, features (UI form). ✅
+2. **Spec mission**: Architect spec banata hai (1 request). ✅
+3. **Spec approval gate**: Awais approve kare tabhi aage; baghair approval build nahi. ✅
+4. **Build missions**: har feature aik mission, Code factory (sole writer). ✅
+5. **QA + Security missions**: fresh context mein review. ✅
+6. **Video/promo mission** agar chahiye. ✅
+7. **Deploy approval gate**: Awais ki marzi ke baghair deploy nahi. ✅
+8. **Deploy check + handover bundle**: client ko tayyar product + report. ✅
+9. **Maintenance**: change request → work mission + regression QA mission → progress report. ✅
+- Jhoota completion band hai: kaam adhoora ho to pipeline "waiting" dikhati hai, handover nahi banati. ✅
+
+## D. One Request Rule (quota ki jaan)
+- **One request = one complete mission.** Context pehle se pack, sawaal batch mein, output contract fixed, self-check usi request ke andar. ✅
+- Har mission ka `requestCount` aur quota ledger entry card par dikhta hai. Normal mission = exactly 1. ✅ live-verified 9/10 factories
+- Sirf aik **repair round** allowed hai (dusri request, wajah likhi hui). Teesri kabhi nahi. ✅
+- Crash/lease-expiry par resume hota hai, quota dobara nahi kat-ti (crash test proven). ✅
+- Halki lane pehle; Brain sirf jab kaam asal mein mushkil ho ya workhorse fail ho. ✅
+
+## E. Models — lanes aur asal IDs (AI Studio se verified 2026-12-24)
+| Lane | Model | API ID | Roz limit (free study) | Status |
+|---|---|---|---|---|
+| Brain | Gemini Helium | `gemini-helium` | 20/day | ✅ free key par live chala |
+| Builder | Antigravity Agent | `antigravity-preview-09-2026` | 100/day | 🔄 backend+frontend wired (Interactions API, background+polling), live verification pending |
+| Backup brain | Gemini 4 Hydrogen | `gemini-4-hydrogen` | 20/day | ⚠️ aksar 503 high demand |
+| Flash | 3.8 / 3.7 / 3.6 / 3.5 Flash, 3 Flash Preview | `gemini-3.8-flash` waghera | 20/day (3.7/3.5 RPD unconfirmed) | selectable |
+| Workhorse | 3.5 Flash Lite | `gemini-3.5-flash-lite` | 500/day | ✅ live-verified |
+| Workhorse 2 | 3.1 Flash Lite | `gemini-3.1-flash-lite` | 500/day | selectable |
+| Bulk | Gemma 4 31B / 26B | `gemma-4-31b-it` / `gemma-4-26b-a4b-it` | 14,400/day | ⚠️ 503 dekha gaya |
+| Router | Decision 2 | `gemini-decision-2` | 10,000/day | catalogue mein, mission model nahi |
+| Memory | Embedding | ID nahi mili | — | 🔒 guess nahi hoga, disabled |
+- Purani band IDs (`gemini-2.5-*`, `gemma-3-*`) khatam. ✅
+- Default hamesha **live-proven** model: Brain/Builder=Helium (Antigravity live-verify hone tak), Workhorse/Bulk=3.5 Flash Lite. ✅
+- Har model ki apni roz limit enforce hoti hai, API model ke hisaab se shared. ✅
+
+## F. Model Switching (UI)
+- Teen jagah: **task banate waqt, factory setting, global setting**. Precedence: mission > factory > global > lane default, card par "via …" likha aata hai. ✅
+- Badalte hi toast + "Effective now" foran update. ✅ live-verified
+- Jo model mission ke liye nahi (Decision/Embedding) disabled + wajah likhi hui. ✅
+- Antigravity frontend mein selectable builder hai (sandbox agent: code+files+web, card par interaction/environment/steps, files download button, auto-poll). ✅ code / 🔄 live verification pending
+
+## G. Skills — 118 GitHub skills
+- 17 skill mines se **118 curated skills** (10–13/factory), har factory starter top-3. 100+/factory jaan boojh kar nahi — unvetted bulk slop hota. ✅
+- Mission mein skills inject hoti hain (Adopted marking starter ko override karti hai, Rejected kabhi inject nahi). ✅
+- Worker ko evidence mein `skills_applied` exact wahi set likhna padta hai; mismatch = mission block, jhoota done nahi. ✅ live-verified har factory 3 skills
+- Script/hook wali skills: pehle SKILL.md + scripts parho, sandbox trial, phir adopt. Bulk install kabhi nahi. 🔒
+- Abhi catalogue guidance inject hoti hai, asal upstream SKILL.md nahi — vetting ke baad hi. ⏳
+
+## H. Voice A to Z
+- Bol kar task likho (Urdu ur-PK / English en-US), edit karke submit — auto-submit kabhi nahi. ✅ UI
+- Voice commands baghair quota: "Research factory kholo", "task chalao", "status batao", "awaz band karo". ✅ parser tested
+- Result/status bol kar sunna, har factory apni awaaz/speed/pitch/language, auto-read default off. ✅ UI
+- Mission par voice note record/playback, transcript browser se — quota zero. ✅ UI
+- Jo browser mic nahi de sakta, UI saaf kehti hai — fake feature nahi. Asal mic test Awais ke phone par baqi. ⏳
+
+## I. Engine (deterministic factory, probabilistic workers)
+- State machine: illegal transition refuse. Leased idempotent queue + heartbeat + checkpoint resume. ✅
+- Code factory sole writer per project; parallel sirf read-only (Research/QA/Security). ✅
+- Context pack andar, structured evidence bahar — code validate karta hai, model ki baat par bharosa nahi. ✅
+- Evidence: structured JSON output + mazboot parser; invalid reply par raw snippet card par, task atakta nahi. ✅
+- Model error/timeout/503: task blocked + exact error + Requeue / one-tap model switch. ✅
+- Antigravity mission: aik background interaction = aik request; lamba sandbox build poll se resume hota hai, dusri interaction/quota kabhi nahi. ✅ code, live pending
+- 503 auto-recovery (khud switch karke complete) step 3 mein. ⏳
+
+## J. Storage
+- Abhi: Vercel par JSON store ephemeral tha — **Postgres (Neon) fix chal raha hai**: `DATABASE_URL` ho to state Postgres mein, write confirm ho tabhi success jawab, do instances takrayen to merge, koi mission ghayab nahi. 🔄 code deploy ho gaya, database connect ho raha hai
+- Health sach bolta hai: `storage: postgres | json-ephemeral | json-file`; DB band ho to 503, fake-ok kabhi nahi. ✅ code
+- Voice-note audio bhi usi document mein — is scale par theek, bara data ho to alag tables/object storage future. ⏳
+
+## K. Keys aur Quota Boundary
+- **Aik Google project, aik global key** sab factories ke liye (AI Studio "Gemini Project", key naam `beast-factory`, Vercel env mein). ✅
+- Per-factory key wala phase UI mein bana hua hai lekin **inactive** hai (Awais ka order). ✅
+- 🔒 **Separate projects bana kar free quota multiply nahi hoga** — quota per project hai, aik hi pipeline ko projects mein baantna Google terms ke khilaf hai aur account suspension ka risk client kaam ke beech mein hai. Awais ne risk manzoor kiya tha, boundary phir bhi khari hai. Factory kabhi asal alag product bane (apne users/billing) to us ka apna project jaiz hoga.
+- Keys kabhi chat/prompt/git mein nahi; vault/server env sirf. Access key se app lock hai, ghalat key par saaf error. ✅
+
+## L. Hosting
+- Vercel free (beast-factory.vercel.app), GitHub branch `beast-factory` se auto-deploy. ✅
+- Render free limit khatam, Koyeb band — dono try karke saboot ke saath chhode. ✅
+- Har deploy ke baad live check: health, auth 401, skills 118, asal task. Push hona live hone ka saboot nahi. ✅ rule
+
+## M. Boilerplate (client speed)
+- `boilerplate/` zero-dep SaaS template: auth, tenant isolation (cross-tenant refuse), admin shell, PWA, billing honestly stubbed. ✅ boot-verified
+- Maqsad: har client ~70% tayyar se shuru ho. TypeScript version ka faisla Awais ka baqi. ⏳
+
+## N. Testing Rule (real user, UI se kaam tak)
+- Har feature: entry point se click, result, saved state — code/test pass akela saboot nahi. ✅
+- Negative case bhi: ghalat key, duplicate, empty, lamba text, refresh, double-click, logout/login. ✅
+- Live surface par verify, phir claim. Half-dead/untested alag likho. ✅
+- 25 Dec verdict: **READY** — 10/10 factories DONE, UI round 8 PASS/1 partial, defects fix, 50/50 tests, live checks PASS. ✅
+
+## O. Fix Queue — "sab theek karo aik kai baad aik" (2026-12-26)
+1. 🔄 **Postgres database** — code deploy, Neon connect + live saboot baqi
+2. 🔄 **Antigravity backend + frontend** — wired: Interactions API background + polling resume (bina dusri request), sandbox files proxy (shape unverified live), UI selectable; parent live-test baqi, tab tak Builder default Helium
+3. ⏳ **503 auto-recovery** — busy model par khud switch + complete
+4. ⏳ **WhatsApp front door** — jo baghair token bane wo, baqi Awais se chahiye wala hissa saaf
+5. ⏳ **Voice phone test** — Awais ke phone par exact steps ke saath
+- Har fix: tests → deploy (Allow card Awais ka) → live verify → agli fix.
+
+## P. Roz ka Kaam (operating rhythm)
+- Subah: quota lanes dekho (Brain 20 sab se qeemti — Helium sirf mushkil kaam par).
+- Client kaam: intake → spec approval → build/QA/security → deploy approval → handover. Gate skip nahi.
+- Task block ho: card par exact error parho → Requeue ya model switch. Repair sirf aik.
+- Din ke aakhir: jo done hua us ka evidence card par hai; jo nahi hua wo blocked likha hai — andaza nahi.
+
+## Q. Kabhi Nahi (never list)
+- 🔒 Fake result/done, fake skills-applied, fake voice, fake storage-saved.
+- 🔒 Quota multiply karne ke liye alag projects/keys ka jaal.
+- 🔒 Keys/secrets chat, git, prompt, ya report mein.
+- 🔒 Baghair approval deploy/client ko kuch bhejna.
+- 🔒 Unvetted skill script chalana.
+- 🔒 Claim live se aage: jo deploy nahi, wo "ready" nahi.
+
+## R. Agle Bade Faisle (Awais ke)
+- Pehla asal client project kab aur kaun sa?
+- Boilerplate TypeScript mein banana hai ya zero-dep hi rakhen?
+- WhatsApp ke liye number/token ka bandobast.
+- Voice phone test ka result.
+
+---
+*Ye file strategy ka asal record hai. Jab koi step badle, pehle ye file update hogi, phir kaam hoga — taake plan aur asal hamesha aik hon.*

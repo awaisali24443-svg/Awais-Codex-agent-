@@ -63,7 +63,7 @@ async function load() {
   render();
 }
 const fmtRpd = (rpd) => rpd == null ? "RPD not in study" : `${rpd.toLocaleString()}/day`;
-const tierTag = (m) => m.liveVerifiedFree ? " · verified live on free key 2026-12-24" : m.pickerTier === "paid" ? " · picker: Paid tier — free quota unconfirmed" : m.pickerTier === "free" ? " · picker: Free" : m.freeQuotaUnconfirmed ? " · free quota unconfirmed" : "";
+const tierTag = (m) => m.modelId === "antigravity" || m.id === "antigravity" ? " · sandbox agent: code+files+web · live verification pending" : m.liveVerifiedFree ? " · verified live on free key 2026-12-24" : m.pickerTier === "paid" ? " · picker: Paid tier — free quota unconfirmed" : m.pickerTier === "free" ? " · picker: Free" : m.freeQuotaUnconfirmed ? " · free quota unconfirmed" : "";
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 // Long card text is clamped with an explicit Show more/less — never
 // silently truncated.
@@ -108,7 +108,7 @@ function render() {
   $("#board").innerHTML = cols.map(([s, label]) => {
     const all = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status))));
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission"><strong>${esc(m.title)}</strong> <span class="badge ${m.status === "done" ? "ok" : ["blocked", "failed"].includes(m.status) ? "bad" : ""}">${esc(m.status)}</span>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${m.evidence ? expandable(m.evidence.summary, "ev") + `<details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${fmtRpd(m.effectiveModel.rpd)} · via ${esc(m.effectiveModel.source)}${tierTag(m.effectiveModel)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${m.evidence ? `<button data-read="${m.id}">🔊 Read result</button>` : ""}<button data-note="${m.id}">🎙 Voice note</button>${m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify & close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : ""}${["blocked", "failed"].includes(m.status) && (m.requestCount || 0) < 2 ? `<button data-requeue="${m.id}">↻ Requeue</button>${/Gemini API (403|404|429|503)|quota|tier|permission|timed out|high demand/i.test(m.blockedReason || "") && m.effectiveModel?.modelId !== "flash-lite-3-5" ? `<button data-recover="${m.id}" class="primary small">Switch to 3.5 Flash Lite &amp; requeue</button>` : ""}` : ""}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">🎙 ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">▶ Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission"><strong>${esc(m.title)}</strong> <span class="badge ${m.status === "done" ? "ok" : ["blocked", "failed"].includes(m.status) ? "bad" : ""}">${esc(m.status)}</span>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${m.evidence ? expandable(m.evidence.summary, "ev") + `<details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.antigravity ? `<div class="model-line">◆ Antigravity sandbox agent · ${esc(m.antigravity.status || "running")}${m.status === "running" ? " · polling automatically (no extra request)" : ""}<br><small>interaction ${esc(String(m.antigravity.interactionId || "").slice(0, 18))}… · environment ${esc(String(m.antigravity.environmentId || "—").slice(0, 18))}… · steps ${m.antigravity.stepsCount || 0}${m.antigravity.stepTypes && Object.keys(m.antigravity.stepTypes).length ? " (" + esc(Object.entries(m.antigravity.stepTypes).map(([k, v]) => `${k}×${v}`).join(", ")) + ")" : ""} · polls ${m.antigravity.polls || 0}${m.antigravity.lastPollError ? " · last poll error: " + esc(m.antigravity.lastPollError) : ""}</small></div>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${fmtRpd(m.effectiveModel.rpd)} · via ${esc(m.effectiveModel.source)}${tierTag(m.effectiveModel)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${m.antigravity && m.status === "running" ? `<button data-poll="${m.id}">↻ Poll Antigravity</button>` : ""}${m.antigravity?.environmentId ? `<button data-files="${m.id}">⬇ Sandbox files</button>` : ""}${m.evidence ? `<button data-read="${m.id}">🔊 Read result</button>` : ""}<button data-note="${m.id}">🎙 Voice note</button>${m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify & close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : ""}${["blocked", "failed"].includes(m.status) && (m.requestCount || 0) < 2 ? `<button data-requeue="${m.id}">↻ Requeue</button>${/Gemini API (403|404|429|503)|quota|tier|permission|timed out|high demand|Antigravity/i.test(m.blockedReason || "") && m.effectiveModel?.modelId !== "flash-lite-3-5" ? `<button data-recover="${m.id}" class="primary small">Switch to 3.5 Flash Lite &amp; requeue</button>` : ""}` : ""}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">🎙 ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">▶ Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   document.querySelectorAll("[data-read]").forEach((b) => b.onclick = () => { const m = state.missions.find((x) => x.id === b.dataset.read); speak(`${m.title}. ${m.evidence?.summary || ""} ${(m.evidence?.evidence || []).join(". ")}`); });
   document.querySelectorAll("[data-note]").forEach((b) => b.onclick = () => toggleVoiceNote(b.dataset.note, b));
@@ -122,6 +122,17 @@ function render() {
   document.querySelectorAll("[data-recover]").forEach((b) => b.onclick = () => act(async () => {
     await api(`/api/missions/${b.dataset.recover}/requeue`, { method: "POST", body: JSON.stringify({ modelId: "flash-lite-3-5" }) }); await load();
   }, "Switched to Gemini 3.5 Flash Lite and requeued — switching spent no quota. Run next when ready."));
+  document.querySelectorAll("[data-poll]").forEach((b) => b.onclick = () => act(async () => {
+    const r = await api(`/api/missions/${b.dataset.poll}/poll`, { method: "POST", body: "{}" }); await load();
+    toast(r.ok ? "Antigravity finished — in Verify column." : r.reason === "antigravity_running" ? "Antigravity sandbox still working — auto-polling continues, no extra request spent." : `Poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "antigravity_running");
+  }));
+  document.querySelectorAll("[data-files]").forEach((b) => b.onclick = () => act(async () => {
+    const r = await fetch(`/api/missions/${b.dataset.files}/files`, { headers: { "x-access-key": key() } });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `files download failed (${r.status})`); }
+    const blob = await r.blob(); const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = `beast-${b.dataset.files.slice(0, 8)}-sandbox-files`; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast("Sandbox files downloaded.");
+  }));
   wireExpanders($("#board"));
   renderSkills();
   $("#globalKeyState").textContent = state.settings.keyConfigured
@@ -179,6 +190,7 @@ $("#runNext").onclick = () => act(async () => {
   const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: current }) }); await load();
   if (r.ok) toast("Mission done — in Verify column. Check evidence, then Verify & close.");
   else if (r.reason === "queue_empty") toast("Queue empty in this factory — add a mission first, or requeue a blocked one.");
+  else if (r.reason === "antigravity_running") toast("Antigravity sandbox is building — card auto-polls until done. No extra request spent.");
   else toast(`Mission did not complete: ${r.detail || r.reason}. See the blocked card for the exact reason.`, true);
   if (voiceSettings().autoRead && r.evidence?.summary) speak(r.evidence.summary);
   else if (voiceSettings().autoRead && r.reason) speak(`Mission did not run: ${r.reason}`);
@@ -198,6 +210,13 @@ setInterval(() => {
   if (document.querySelector(".listening")) return;
   const tag = document.activeElement?.tagName;
   if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+  const agRunning = state.missions.filter((m) => m.status === "running" && m.antigravity?.interactionId);
+  if (agRunning.length && !window.__agPolling) {
+    window.__agPolling = true;
+    (async () => { for (const m of agRunning) { try { await api(`/api/missions/${m.id}/poll`, { method: "POST", body: "{}" }); } catch {} } })()
+      .finally(() => { window.__agPolling = false; load().catch(() => {}); });
+    return;
+  }
   load().catch(() => {});
 }, 20000);
 

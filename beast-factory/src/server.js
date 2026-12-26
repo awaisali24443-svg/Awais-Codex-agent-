@@ -15,7 +15,7 @@ import { Engine } from "./engine.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice } from "./models.js";
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "./voice.js";
-import { runNext, encryptSecret, resolveApiKey } from "./workers.js";
+import { runNext, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "./workers.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "./pipeline.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -132,9 +132,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       if (path === "/api/run-next" && req.method === "POST") {
         const b = await body(req);
-        const r = await runNext(engine, { factory: b.factory || null, projectId: typeof b.projectId === "string" ? b.projectId : null, env });
+        const r = await runNext(engine, { factory: b.factory || null, projectId: typeof b.projectId === "string" ? b.projectId : null, env, fetchImpl });
         broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: r.mission?.id || null });
-        return json(res, 200, { ok: r.ok, reason: r.reason || null, mission: r.mission || null, evidence: r.evidence || null });
+        return json(res, 200, { ok: r.ok, reason: r.reason || null, detail: r.detail || null, mission: r.mission || null, evidence: r.evidence || null });
       }
       const verifyMatch = path.match(/^\/api\/missions\/([\w-]+)\/verify$/);
       if (verifyMatch && req.method === "POST") {
@@ -151,6 +151,31 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (requeueMatch && req.method === "POST") {
         const b = await body(req);
         return json(res, 200, { mission: engine.requeueMission(requeueMatch[1], { modelId: b.modelId ?? null }) });
+      }
+      const pollMatch = path.match(/^\/api\/missions\/([\w-]+)\/poll$/);
+      if (pollMatch && req.method === "POST") {
+        await body(req);
+        // Resume polling an existing Antigravity interaction. Polling is
+        // NOT a model request: quota/requestCount do not move.
+        const r = await pollAntigravityMission(engine, pollMatch[1], { env, fetchImpl });
+        broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: pollMatch[1] });
+        return json(res, 200, { ok: r.ok, reason: r.reason || null, detail: r.detail || null, mission: r.mission || store.get("missions", pollMatch[1]), evidence: r.evidence || null });
+      }
+      const filesMatch = path.match(/^\/api\/missions\/([\w-]+)\/files$/);
+      if (filesMatch && req.method === "GET") {
+        const m = store.get("missions", filesMatch[1]);
+        if (!m) return json(res, 404, { error: "mission not found" });
+        if (!m.antigravity?.environmentId) return json(res, 400, { error: "mission has no Antigravity sandbox environment — no files to download" });
+        const { key } = resolveApiKey(store, env);
+        if (!key) return json(res, 400, { error: "key not configured: set GEMINI_API_KEY on the server" });
+        try {
+          const f = await downloadAntigravityFiles({ apiKey: key, environmentId: m.antigravity.environmentId, fetchImpl });
+          res.writeHead(200, { "content-type": f.contentType, "content-disposition": `attachment; filename="beast-${m.id.slice(0, 8)}-sandbox-files"`, "cache-control": "no-store", ...SEC });
+          return res.end(f.body);
+        } catch (e) {
+          // Honest: download shape not yet proven live.
+          return json(res, 502, { error: `sandbox files download failed (unverified live): ${e.message}` });
+        }
       }
       if (path === "/api/projects" && req.method === "POST") {
         const b = await body(req);

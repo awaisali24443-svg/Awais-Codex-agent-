@@ -10,9 +10,11 @@
 // - Hydrogen live 2026-12-24: 503 high demand, retry timed out at 55s.
 //   Gemma 4 31B live 2026-12-24: 503 twice. Both stay selectable; neither
 //   is a lane default any more (reliability, fix round 3).
-// - Antigravity (antigravity-preview-09-2026) is an agent-harness ID, NOT a
-//   plain generateContent model: shown honestly, not selectable for a
-//   mission until the harness is wired. Builder lane default calls Helium.
+// - Antigravity (antigravity-preview-09-2026) is a managed agent, NOT a
+//   plain generateContent model: wired 2026-12-26 via the Gemini
+//   Interactions API (background interaction + polling, sandbox agent).
+//   Selectable for missions; Builder default stays Helium until the parent
+//   live-verifies an Antigravity mission on the free key.
 // - Embedding: no ID found in the picker — kept unverified/disabled, never
 //   guessed. Decision 1 likewise has no verified ID.
 // Lane env overrides (GEMINI_MODEL_*) still win lane-wide when the operator
@@ -29,11 +31,11 @@ const GEMMA_503 = "Live 2026-12-24: Gemini API 503 high demand twice. Still sele
 // Gemini API. callable=false entries cannot run a text mission — shown in
 // the UI disabled with the reason, rejected by the API for missions.
 export const MODELS = [
-  // Builder lane — Antigravity harness not wired; Hydrogen does the work.
-  { id: "antigravity", name: "Antigravity (agent harness)", lane: "builder", rpm: 60, rpd: 100, apiModel: "antigravity-preview-09-2026", idVerified: true, callable: false, pickerTier: null, freeQuotaUnconfirmed: true,
-    note: "Agent-harness ID, not a plain generateContent model — harness not wired yet, so it cannot be selected for a mission. Builder missions call Gemini Helium until it is." },
+  // Builder lane — Antigravity managed agent via Interactions API.
+  { id: "antigravity", name: "Antigravity (sandbox agent)", lane: "builder", rpm: 60, rpd: 100, apiModel: "antigravity-preview-09-2026", idVerified: true, callable: true, engine: "antigravity", pickerTier: null, freeQuotaUnconfirmed: true,
+    note: "Sandbox agent: code+files+web in a Google-hosted Linux sandbox (Interactions API, background + polling; long builds resume without a second request). Live verification pending — not yet proven on the free key; Builder default stays Helium until then. If it blocks, requeue or use the one-tap Flash Lite recovery." },
   { id: "hydrogen-builder", name: "Gemini 4 Hydrogen (Builder lane)", lane: "builder", rpm: 5, rpd: 20, apiModel: "gemini-4-hydrogen", idVerified: true, callable: true, pickerTier: null, freeQuotaUnconfirmed: true,
-    note: `Selectable Builder-lane coding model (not the default — Builder defaults to Helium for reliability until the Antigravity harness is wired). ${HYDROGEN_503}` },
+    note: `Selectable Builder-lane coding model (not the default — Builder defaults to Helium for reliability; Antigravity is selectable but live verification pending). ${HYDROGEN_503}` },
   // Brain lane
   { id: "helium", name: "Gemini Helium", lane: "brain", rpm: 5, rpd: 20, apiModel: "gemini-helium", idVerified: true, callable: true, pickerTier: "paid", freeQuotaUnconfirmed: false, liveVerifiedFree: true,
     note: `Most powerful model: hardest reasoning, planning, code review, Builder default. 1M context. Picker said Paid tier, but ${LIVE_FREE} (Architect mission completed, 1 request).` },
@@ -100,6 +102,10 @@ export function validateModelChoice(modelId) {
 // The API model ID an entry actually calls: lane env override wins (server
 // operator's pinned ID), else the entry's verified ID (null if none found).
 export function apiModelFor(entry, env = process.env) {
+  // Antigravity is an agent ID for the Interactions API, not a generateContent
+  // model: a GEMINI_MODEL_BUILDER pin must not replace it. ANTIGRAVITY_AGENT
+  // is the operator override for the agent version.
+  if (entry.engine === "antigravity") return env.ANTIGRAVITY_AGENT || entry.apiModel;
   return env[LANES[entry.lane]?.envModel] || entry.apiModel;
 }
 
@@ -107,7 +113,7 @@ function describe(entry, source, env) {
   return {
     modelId: entry.id, name: entry.name, lane: entry.lane, rpm: entry.rpm, rpd: entry.rpd,
     apiModel: apiModelFor(entry, env), idVerified: entry.idVerified, callable: entry.callable,
-    pickerTier: entry.pickerTier, freeQuotaUnconfirmed: entry.freeQuotaUnconfirmed, liveVerifiedFree: Boolean(entry.liveVerifiedFree), source, note: entry.note,
+    pickerTier: entry.pickerTier, freeQuotaUnconfirmed: entry.freeQuotaUnconfirmed, liveVerifiedFree: Boolean(entry.liveVerifiedFree), engine: entry.engine || "generateContent", source, note: entry.note,
   };
 }
 
@@ -118,7 +124,7 @@ export function laneDefaultModel(lane, env = process.env) {
   // Operator pin for THIS lane wins even when the default entry is catalogued
   // under another lane (builder->Helium/brain, bulk->Flash Lite/workhorse).
   const laneEnv = LANES[lane]?.envModel;
-  if (laneEnv && env[laneEnv]) d.apiModel = env[laneEnv];
+  if (laneEnv && env[laneEnv] && d.engine !== "antigravity") d.apiModel = env[laneEnv];
   return d;
 }
 

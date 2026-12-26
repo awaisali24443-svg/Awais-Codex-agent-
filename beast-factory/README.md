@@ -6,7 +6,7 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 47 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 65 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
@@ -112,9 +112,9 @@ and global selector in Settings. Changing a model immediately updates the
 page and every mission card show the effective model, RPD, source and the
 exact API ID it calls. Catalogue (`src/models.js`, 17 entries; IDs verified
 in the Google AI Studio picker 2026-12-24): Antigravity
-`antigravity-preview-09-2026` (agent-harness ID, NOT plain generateContent —
-shown disabled until the harness is wired; Builder lane default calls
-Helium), Helium `gemini-helium`, Hydrogen `gemini-4-hydrogen`,
+`antigravity-preview-09-2026` (managed sandbox agent, wired 2026-12-26 via
+the Interactions API — see below; selectable, Builder default stays Helium
+until live-verified), Helium `gemini-helium`, Hydrogen `gemini-4-hydrogen`,
 3.8 Flash `gemini-3.8-flash`, 3.7 Flash `gemini-3.7-flash`, 3.6 Flash
 `gemini-3.6-flash`, 3.5 Flash `gemini-3.5-flash`, 3 Flash Preview
 `gemini-3-flash-preview` (no plain 3 Flash in picker), 3.5 Flash Lite
@@ -226,3 +226,29 @@ Neon's serverless HTTP API (`https://<host>/sql`, connection string in the
   this scale, not a big-data design. Proper per-collection tables remain in
   `schema.sql` if/when state outgrows one jsonb row. Unset `DATABASE_URL`
   to fall back to the JSON store (local dev unchanged).
+
+## Antigravity backend + frontend (Awais, 2026-12-26)
+Antigravity is selectable at all three levels (task/factory/global), builder
+lane, 100/day. Backend: when selected, the worker calls the Gemini
+**Interactions API** (`POST /v1beta/interactions`, `agent:
+antigravity-preview-09-2026`, `environment: "remote"`, `background: true`)
+instead of generateContent, with the same context pack, skills injection and
+evidence-JSON output contract (incl. exact `skills_applied`). **One
+background interaction = the mission's one request** (builder-lane quota
+entry + request record, recorded before the call; interaction/environment
+ids stored immediately). The worker polls inside a ~50s window; a sandbox
+build still running after that leaves the mission `running` at checkpoint
+`antigravity-running` and resumes by **polling only** — `POST
+/api/missions/:id/poll`, run-next resume, and UI auto-poll never reserve
+quota, never increment `requestCount`, and never create a second
+interaction for the same attempt. Completed `output_text` goes through the
+same evidence parser/validator; steps count/types, interaction/environment
+ids and poll count show on the mission card. Sandbox files:
+`GET /api/missions/:id/files` (auth required, key server-side) proxies the
+environments files download — **shape unverified live**, errors surface
+honestly as 502. Failed interactions block with the exact error + requeue /
+one-tap Flash Lite recovery; requeue/verify-reject clears the interaction so
+the repair round creates a fresh one. **Live verification pending:** not yet
+proven on the free key — UI/catalogue say so, Builder default remains
+Helium until a live Antigravity mission completes. `ANTIGRAVITY_AGENT` env
+overrides the agent version; `GEMINI_MODEL_BUILDER` does not replace it.
