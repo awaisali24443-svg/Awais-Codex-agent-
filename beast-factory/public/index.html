@@ -51,11 +51,9 @@
           <span id="factoryIcon" class="factory-tile" aria-hidden="true">◆</span>
           <div class="hero-titles"><h1 id="factoryName">Main Office</h1><p id="factoryTitle" class="hero-title"></p></div>
         </div>
-        <p id="factoryMission" class="muted hero-mission"></p>
-        <p id="modelChip" class="model-chip"></p>
-        <details id="factoryPanelWrap"><summary>Factory contract &amp; rules</summary><div id="factoryPanel"></div></details>
+        <details id="factoryPanelWrap"><summary>About this factory</summary><p id="factoryMission" class="muted hero-mission"></p><p id="modelChip" class="model-chip"></p><div id="factoryPanel"></div></details>
       </div>
-      <div id="quotaBox" class="quota-box" aria-label="Daily quota by model lane"></div>
+      <details class="quota-wrap"><summary>Quota today</summary><div id="quotaBox" class="quota-box" aria-label="Daily quota by model lane"></div></details>
     </section>
     <nav id="factoryStrip" class="factory-strip" aria-label="Factories quick switch"></nav>
     <nav id="mobileNav" class="tab-bar" aria-label="Sections">
@@ -67,20 +65,20 @@
     </nav>
     <div data-panel="work">
     <section class="card">
-      <div class="row"><h2>Work board</h2><button id="runNext" class="primary small" type="button">▶ Run next mission</button></div>
+      <div class="row"><h2>New mission</h2><button id="runNext" class="primary small" type="button">▶ Run next mission</button></div>
       <form id="missionForm">
         <label class="field-label" for="missionTitle">Mission title</label>
         <input name="title" id="missionTitle" placeholder="Mission title" maxlength="200" required>
         <label class="field-label" for="missionObjective">Objective — observable outcome</label>
         <textarea name="objective" id="missionObjective" placeholder="Objective — observable outcome" maxlength="4000" rows="3" required></textarea>
-        <label class="field-label" for="missionModel">Model for this task</label>
+        <details class="advanced"><summary>Model &amp; voice (optional)</summary><label class="field-label" for="missionModel">Model for this task</label>
         <select name="modelId" id="missionModel"></select>
         <div class="voice-row">
           <button type="button" id="dictateBtn" class="mic-btn" aria-label="Dictate task by voice"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg><span>Dictate task</span></button>
           <label class="sr-only" for="voiceLang">Voice language</label>
           <select id="voiceLang" aria-label="Voice language"><option value="ur-PK">اردو (ur-PK)</option><option value="en-US">English (en-US)</option></select>
         </div>
-        <p id="dictateState" class="muted" role="status"></p>
+        <p id="dictateState" class="muted" role="status"></p></details>
         <button class="primary">+ Add mission to this factory</button>
       </form>
       <div class="filter-bar"><label class="field-label" for="boardFilter">Filter board</label>
@@ -109,8 +107,7 @@
       </div>
     </section>
     </div>
-    <section class="card" id="voiceCard" data-panel="work">
-      <h2>Voice control</h2>
+    <section class="card slim" id="voiceCard" data-panel="work"><details><summary class="card-summary">Voice control</summary>
       <p class="muted">Bolo: “open Code Factory” · “create task …” · “run task” · “status batao”. Commands are parsed in code — no model quota used.</p>
       <div class="voice-row">
         <button type="button" id="commandBtn" class="mic-btn big" aria-label="Voice command"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg><span>Voice command</span></button>
@@ -118,8 +115,7 @@
         <button type="button" id="stopReadBtn">Stop</button>
       </div>
       <p id="voiceState" class="muted" role="status"></p>
-      <p id="voiceSupport" class="muted"></p>
-    </section>
+      <p id="voiceSupport" class="muted"></p></details></section>
     <div data-panel="projects" class="hidden">
     <section class="card" id="projectsCard">
       <h2>Client projects</h2>

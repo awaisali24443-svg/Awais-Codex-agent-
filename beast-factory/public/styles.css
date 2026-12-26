@@ -267,3 +267,21 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:#0a0d12;border:1p
   .card{padding:14px}
   .topbar{padding:6px 10px;gap:8px}
 }
+
+/* Declutter 2026-12-26: one primary task area */
+#main{max-width:760px;margin:0 auto;padding:12px 14px 96px}
+.card{padding:16px;margin:0 0 12px;border-radius:16px}
+.hero{padding:12px 16px}
+.hero h1{font-size:20px;margin:0}
+.hero-title{margin:2px 0 0;font-size:13px}
+.factory-tile{width:40px;height:40px;font-size:18px}
+.quota-wrap summary,.advanced summary,.card-summary{cursor:pointer;color:var(--muted,#9aa);font-size:13px;padding:6px 0}
+.factory-strip{gap:6px;padding:4px 0 10px;overflow-x:auto;flex-wrap:nowrap}
+.factory-strip button{flex:0 0 auto;padding:7px 12px;font-size:13px}
+#missionForm input,#missionForm textarea{font-size:16px}
+#missionForm .primary{width:100%;padding:14px;font-size:16px;margin-top:10px}
+.filter-bar{margin-top:18px}
+.board{margin-top:10px;display:grid;gap:10px}
+.slim{padding:8px 16px}
+h2{font-size:17px;margin:0 0 10px}
+.muted{font-size:13px;line-height:1.45}
