@@ -9,7 +9,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export { buildPrompt, UPSTREAM_DEPENDENCIES, buildUpstreamArtifacts, formatUpstreamContext, buildContextPack, validateEvidence, parseEvidence, rawReplySnippet } from "../evidence/backend.js";
 export { ANTIGRAVITY_AGENT_ID, summarizeSteps, interactionOutputText, interactionState, createAntigravityInteraction, pollAntigravityInteraction, ANTIGRAVITY_FILES_VARIANTS, downloadAntigravityFiles } from "../antigravity/backend.js";
 // ---- model call ------------------------------------------------------------
-export async function callGemini({ apiKey, model, pack, fetchImpl = fetch }) {
+export async function callGemini({ apiKey, model, pack, fetchImpl = fetch, timeoutMs = 40000 }) {
   const prompt = buildPrompt(pack);
   const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
     method: "POST",
@@ -22,7 +22,7 @@ export async function callGemini({ apiKey, model, pack, fetchImpl = fetch }) {
     body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4, responseMimeType: "application/json" } }),
     // Fail honestly inside the 60s serverless window instead of hanging
     // until the function is killed with the mission stuck in "running".
-    signal: AbortSignal.timeout(55000),
+    signal: AbortSignal.timeout(Math.max(1000, Math.min(50000, timeoutMs))), // budget: first call + recovery must fit 60s window
   });
   if (!res.ok) throw new Error(`Gemini API ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const json = await res.json();
@@ -46,11 +46,13 @@ export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always 
 export async function runMission(engine, mission, { workerId = null, env = process.env, fetchImpl = fetch, simulateCrashAfterCheckpoint = false, pollWindowMs, pollIntervalMs } = {}) {
   workerId = workerId || mission.lease?.owner || uniqueWorkerId();
   const store = engine.store;
+  if (engine.inFlight.has(mission.id)) return { ok: false, reason: "already_running", detail: "mission already running in this process — double-run refused" };
   engine.inFlight.add(mission.id);
   try { return await runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs, pollIntervalMs }); }
   finally { engine.inFlight.delete(mission.id); }
 }
-async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs = 50000, pollIntervalMs = 5000 }) {
+async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs = 40000, pollIntervalMs = 5000 }) {
+  const deadline = Date.now() + 55000; // whole run incl. recovery < 60s serverless cap
   const store = engine.store;
   const mock = env.BEAST_MOCK === "1";
   const { key } = resolveApiKey(store, env);
@@ -85,7 +87,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   engine.checkpoint(mission.id, "context-packed", { lane: selected.lane, mock, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber, modelId: selected.modelId, model: selected.apiModel, modelSource: selected.source });
   if (simulateCrashAfterCheckpoint) throw new Error("simulated crash after checkpoint");
   if (mock) {
-    engine.recordRequest(mission.id, { mock: true, model: selected.apiModel, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
+    engine.recordRequest(mission.id, { mock: true, model: selected.apiModel, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber });
     if (selected.engine === "antigravity")
       store.update("missions", mission.id, { antigravity: { interactionId: `mock-interaction-${mission.id.slice(0, 8)}`, environmentId: `mock-env-${mission.id.slice(0, 8)}`, status: "completed", stepsCount: 0, stepTypes: {}, polls: 0, mock: true, filesDownload: "mock: no sandbox files" } });
     const evidence = mockEvidence(mission, pack.skills); evidence.model = selected.apiModel; evidence.modelId = selected.modelId;
@@ -94,14 +96,14 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   const model = selected.apiModel; // the ONE request uses the selected model/agent
   // Exactly ONE model request for the complete task. Recorded before the
   // call so even a failed call is counted honestly; no follow-up calls.
-  engine.recordRequest(mission.id, { mock: false, model, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name) });
+  engine.recordRequest(mission.id, { mock: false, model, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber });
   engine.dispatchQuota(mission); // reserved -> dispatched before the call goes out
   const beat = setInterval(() => { try { engine.heartbeat(mission.id, workerId); } catch {} }, 30000);
   try {
     if (selected.engine === "antigravity") {
       let interaction;
       try { interaction = await createAntigravityInteraction({ apiKey: key, agent: model, pack, fetchImpl }); }
-      catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "Antigravity", env }); }
+      catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "Antigravity", env, deadline }); }
       if (!interaction?.id) {
         engine.spendQuota(mission);
         engine.blockMission(mission.id, `Antigravity interaction create returned no id — raw reply start: ${rawReplySnippet(JSON.stringify(interaction || {}), key)}`);
@@ -118,8 +120,8 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       return await pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, firstInteraction: interaction });
     }
     let text;
-    try { text = await callGemini({ apiKey: key, model, pack, fetchImpl }); }
-    catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model", env }); }
+    try { text = await callGemini({ apiKey: key, model, pack, fetchImpl, timeoutMs: Math.min(40000, deadline - Date.now() - 15000) }); }
+    catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model", env, deadline }); }
     const evidence = parseEvidence(text);
     if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, `model reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
     evidence.model = model; evidence.modelId = selected.modelId;
@@ -141,13 +143,14 @@ export function isAutoRecoverableError(e) {
   if (/Gemini API 503\b/.test(msg) || /high demand/i.test(msg) || /\bUNAVAILABLE\b/.test(msg)) return "503";
   return null;
 }
-async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error, what, env = process.env }) {
+async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error, what, env = process.env, deadline = Date.now() + 55000 }) {
   const store = engine.store;
   const kind = isAutoRecoverableError(error);
   const fresh = store.get("missions", mission.id);
   // Only the FIRST request auto-recovers; a repair-round failure blocks
   // (the 2-request cap is absolute).
   if (!kind || (fresh.requestCount || 0) >= 2) return blockModelError(engine, mission, error, what);
+  if (deadline - Date.now() < 15000) return blockModelError(engine, mission, error, what); // no time for fallback inside 60s: block honestly, repair stays available
   const fallback = autoRecoveryFallback(selected, env);
   if (!fallback) return blockModelError(engine, mission, error, what);
   engine.spendQuota(mission); // the failed first request is spent, honestly
@@ -159,14 +162,14 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   }
   const confirmedFallbackQuota = await engine.confirmQuota(fresh, reserve.entry.id);
   if (!confirmedFallbackQuota) { engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery quota arbitration lost, no fallback call made`); return { ok: false, reason: "quota_cap", detail: "quota arbitration lost" }; }
-  engine.recordRequest(mission.id, { mock: false, model: fallback.apiModel, modelId: fallback.modelId, lane: fallback.lane, reason, skills: pack.skills.map((x) => x.name) });
+  engine.recordRequest(mission.id, { mock: false, model: fallback.apiModel, modelId: fallback.modelId, lane: fallback.lane, reason, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber });
   engine.dispatchQuota(mission);
   const autoRecovery = { fromModelId: selected.modelId, fromModel: selected.apiModel, toModelId: fallback.modelId, toModel: fallback.apiModel, cause: kind, reason, at: new Date().toISOString() };
   store.update("missions", mission.id, { autoRecovery, resolvedModelId: fallback.modelId, modelSource: "auto-recovery" });
   store.log("mission.autoRecovery", { missionId: mission.id, ...autoRecovery });
   engine.checkpoint(mission.id, "auto-recovery", autoRecovery);
   let text;
-  try { text = await callGemini({ apiKey: key, model: fallback.apiModel, pack, fetchImpl }); }
+  try { text = await callGemini({ apiKey: key, model: fallback.apiModel, pack, fetchImpl, timeoutMs: deadline - Date.now() - 5000 }); }
   catch (e2) {
     engine.spendQuota(mission);
     const detail2 = e2.name === "TimeoutError" || e2.name === "AbortError" ? "fallback request timed out" : e2.message;
@@ -183,7 +186,10 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
 function blockModelError(engine, mission, e, what) {
   engine.spendQuota(mission);
   const detail = e.name === "TimeoutError" || e.name === "AbortError" ? `${what} request timed out` : e.message;
-  const tierHint = /Gemini API (403|404|429|503)|timed out/.test(detail)
+  const quota429 = /Gemini API 429\b/.test(detail);
+  const retry = detail.match(/retryDelay"?\s*[:=]\s*"?([0-9.]+)s/i)?.[1];
+  const tierHint = quota429 ? ` — Google quota/rate limit (429)${retry ? `, retry after ~${retry}s` : ""}; daily quota resets midnight Pacific (~1pm PKT). Switch model or requeue after reset; no auto-retry burned`
+    : /Gemini API (403|404|503)|timed out/.test(detail)
     ? " — recovery: tap \u201cSwitch to 3.5 Flash Lite & requeue\u201d on this card (switching spends no quota; the requeued run is the repair request)"
     : "";
   engine.blockMission(mission.id, `${what} request failed: ${detail}${tierHint}`);

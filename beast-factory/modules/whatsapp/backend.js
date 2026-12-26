@@ -114,7 +114,7 @@ export async function handleCommand(engine, rawText, { env = process.env, runNex
       return `• ${f.slug} — ${f.name}${n ? ` (${n} active)` : ""}`;
     })].join("\n");
   if (/^(quota|limit|limits)\b/.test(t))
-    return ["◆ Aaj ki quota (Asia/Karachi din):",
+    return ["◆ Aaj ki quota (Google Pacific din, reset ~1pm PKT):",
       ...engine.quotaMeters().map((q) => `• ${q.label}: ${q.used}/${q.budget.toLocaleString()} used, ${q.remaining.toLocaleString()} left`)].join("\n");
   if (/^(status|hal|haal|report|kya hua)\b/.test(t) || /\b(status|hal|haal)\s*$/.test(t))
     return statusText(engine, matchFactory(t));
@@ -154,13 +154,15 @@ export function claimDedupe(store, key, { ttlMs = 45 * 24 * 3600 * 1000, now = D
   if (existing) {
     const exp = existing.expiresAt ? Date.parse(existing.expiresAt)
       : Date.parse(existing.claimedAt || existing.createdAt || "") + ttlMs;
-    if (!(exp <= now)) return false;
-    store.update("whatsappDedupe", existing.id, { claimedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlMs).toISOString() });
-    return true; // expired claim: redelivery window is long past
+    const stalePending = existing.state === "pending" && now - Date.parse(existing.claimedAt || "") > 120000;
+    if (!(exp <= now) && !stalePending) return false;
+    store.update("whatsappDedupe", existing.id, { state: "pending", claimedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlMs).toISOString() });
+    return true; // expired, or crashed-before-complete: reprocess, never lose the task
   }
-  store.insert("whatsappDedupe", { key, claimedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlMs).toISOString() });
+  store.insert("whatsappDedupe", { key, state: "pending", claimedAt: new Date(now).toISOString(), expiresAt: new Date(now + ttlMs).toISOString() });
   return true;
 }
+export function completeDedupe(store, key) { const d = store.all("whatsappDedupe", (x) => x.key === key)[0]; if (d) store.update("whatsappDedupe", d.id, { state: "done", completedAt: new Date().toISOString() }); }
 const trimLog = (store, coll, keep = 300) => {
   if (store.data[coll].length > keep) { store.data[coll] = store.data[coll].slice(-keep); store.save(); }
 };
@@ -290,6 +292,7 @@ export async function processInbound(engine, payload, { env = process.env, fetch
       store.log("whatsapp.commandError", { from: maskNumber(m.from), error: String(e?.message || e).slice(0, 300) });
     }
     const out = await sendWhatsAppText(store, { to: m.from, text: reply, kind: "reply", env, fetchImpl });
+    if (m.id) completeDedupe(store, `cloud:${m.id}`);
     results.push({ id: m.id, allowed, replyStatus: out.status });
   }
   return { processed: results.length, ignored, results };
@@ -495,6 +498,7 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
       store.log("whatsapp.agent.commandError", { error: String(e?.message || e).slice(0, 300) });
     }
     const out = await agentSend(store, { key, text: reply, quotedId: u.id, fetchImpl, base });
+    completeDedupe(store, waId);
     results.push({ id: u.id, type: u.type, replyStatus: out.status });
   }
   setState({ lastPollAt: new Date().toISOString(), blocked: null,

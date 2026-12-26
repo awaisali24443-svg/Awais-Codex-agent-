@@ -41,6 +41,9 @@ export function approveGate(store, projectId, gate, byWhom = "Awais") {
   const p = store.get("projects", projectId);
   if (!p) throw new Error("project not found");
   if (!["spec", "deploy"].includes(gate)) throw new Error(`unknown gate: ${gate} (gates are spec and deploy)`);
+  if (hasApproval(store, projectId, gate)) return store.all("approvals",(a)=>a.projectId===projectId&&a.gate===gate)[0]; // idempotent
+  const okStages = gate === "spec" ? ["spec","spec-approval"] : ["qa","deploy-approval"];
+  if (!okStages.includes(p.stage)) { const e = new Error(`gate ${gate} can only be approved at stage ${okStages.join("/")} (project is at ${p.stage})`); e.statusCode = 409; throw e; }
   byWhom = cleanText(byWhom, "byWhom", 80) || "Awais";
   const a = store.insert("approvals", { projectId, gate, decision: "approved", byWhom });
   store.log("gate.approved", { projectId, gate, byWhom });
@@ -179,7 +182,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
     return waiting(`waiting: spec mission is ${arch?.status || "missing"}${arch?.blockedReason ? " — " + arch.blockedReason : ""}`,
       report.nextAction || "Complete the spec mission, then Run pipeline again");
   project = advanceStage(store, project, "spec-approval");
-  if (!hasApproval(store, projectId, "spec")) {
+  if (!hasApproval(store, projectId, "spec") && STAGES.indexOf(store.get("projects",projectId).stage) <= STAGES.indexOf("spec-approval")) {
     if (opts.autoApprove) approveGate(store, projectId, "spec", opts.approver || "Awais (demo)");
     else return waiting("waiting: spec approval", "Approve spec gate, then Run pipeline again");
   }
@@ -200,7 +203,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
     return waiting(`waiting: ${pending.length} QA/security/video mission(s) not done (${pending.map((m) => `${m.factory}:${m.status}`).join(", ")})`,
       report.nextAction || "Verify QA/security/video missions, then Run pipeline again");
   project = advanceStage(store, project, "deploy-approval");
-  if (!hasApproval(store, projectId, "deploy")) {
+  if (!hasApproval(store, projectId, "deploy") && STAGES.indexOf(store.get("projects",projectId).stage) <= STAGES.indexOf("deploy-approval")) {
     if (opts.autoApprove) approveGate(store, projectId, "deploy", opts.approver || "Awais (demo)");
     else return waiting("waiting: deploy approval", "Approve deploy gate, then Run pipeline again");
   }

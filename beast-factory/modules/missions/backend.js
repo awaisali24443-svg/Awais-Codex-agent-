@@ -78,9 +78,13 @@ export class Engine {
     return e;
   }
   // Called exactly once per model request actually made (mock = simulated).
-  recordRequest(missionId, { mock = false, model = null, modelId = null, lane = null, reason = "mission", skills = [] } = {}) {
+  recordRequest(missionId, { mock = false, model = null, modelId = null, lane = null, reason = "mission", skills = [], requestNumber = null } = {}) {
     const m = this.store.get("missions", missionId);
-    const requestCount = (m.requestCount || 0) + 1;
+    // Idempotent per quota requestNumber: crash-resume re-recording the
+    // same reserved request must not inflate count past the 2-cap.
+    if (requestNumber && (m.requests || []).some((r) => r.n === requestNumber)) return m;
+    const requestCount = requestNumber || (m.requestCount || 0) + 1;
+    if (requestCount > 2) { const e = new Error("request cap reached (1 request + 1 repair already spent)"); e.statusCode = 429; throw e; }
     const requests = [...(m.requests || []), { n: requestCount, at: new Date().toISOString(), mock, model, modelId, lane, reason, skills }];
     const updated = this.store.update("missions", missionId, { requestCount, requests });
     this.store.log("mission.request", { missionId, requestCount, mock, model, modelId, lane, reason, skills });

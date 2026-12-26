@@ -85,9 +85,10 @@ export class Store {
     this.save(); return entry;
   }
 }
-// Quota day in Awais's timezone (Asia/Karachi), so "today" in the UI resets
-// at his midnight, not 05:00 PKT (UTC midnight).
-export const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Karachi", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+// Quota day = Google free-tier day: resets midnight Pacific
+// (America/Los_Angeles, DST-aware; ~13:00 PKT winter / 12:00 summer).
+// Karachi-midnight accounting let Beast spend past Google's real reset.
+export const today = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 
 // Postgres-backed store via Neon's serverless HTTP API — zero npm deps.
 // One row holds the whole state document as jsonb:
@@ -298,7 +299,10 @@ export class NeonStore extends Store {
     await this.flush();
     const rows = await this.query(`SELECT value, version FROM beast_store WHERE key = $1`, [STATE_KEY]);
     if (rows.length && Number(rows[0].version) !== this.version) {
-      this.data = normalizeState(rows[0].value);
+      // Lost-write guard: unflushed local edits merge onto remote, never
+      // silently overwritten by a refresh racing a mutation.
+      this.data = this.dirty ? mergeStates(this.base, this.data, rows[0].value) : normalizeState(rows[0].value);
+      this.dirty = this.dirty && !same(this.data, rows[0].value);
       this.version = Number(rows[0].version);
       this.base = clone(this.data);
     }

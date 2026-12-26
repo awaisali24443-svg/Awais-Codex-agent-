@@ -41,8 +41,7 @@ test("pipeline: shouldAutoVerify refuses partial/empty even with autoVerify:true
 
 test("pipeline: artifact chaining architect->code->qa, fresh-context checkTarget", async () => {
   const { store, engine } = fresh(); const p = project(store);
-  approveGate(store, p.id, "spec"); approveGate(store, p.id, "deploy");
-  const r = await runProjectPipeline(engine, p.id, { env: mockEnv, autoVerify: true });
+  const r = await runProjectPipeline(engine, p.id, { env: mockEnv, autoVerify: true, autoApprove: true });
   assert.ok(r.handover); assert.equal(store.get("projects", p.id).stage, "handover");
   assert.ok(store.get("projects", p.id).spec?.summary, "spec snapshot synced");
   assert.ok(store.get("projects", p.id).artifacts.length >= 5);
@@ -58,9 +57,8 @@ test("pipeline: artifact chaining architect->code->qa, fresh-context checkTarget
 
 test("pipeline: blocked/unverified code gates qa/security/video/deploy", async () => {
   const { store, engine } = fresh(); const p = project(store);
-  approveGate(store, p.id, "spec"); approveGate(store, p.id, "deploy");
-  await runProjectPipeline(engine, p.id, { env: mockEnv, autoVerify: true, step: true }); // architect
-  const r = await runProjectPipeline(engine, p.id, { env: mockEnv }); // code runs, held verify
+  await runProjectPipeline(engine, p.id, { env: mockEnv, autoVerify: true, step: true, autoApprove: true }); // architect
+  const r = await runProjectPipeline(engine, p.id, { env: mockEnv, autoApprove: true }); // code runs, held verify
   assert.equal(store.all("missions", (m) => m.factory === "code")[0].status, "verify");
   for (const f of ["qa", "security", "video", "deploy"])
     assert.equal(store.all("missions", (m) => m.factory === f)[0].status, "queued", f);
@@ -179,7 +177,7 @@ test("defect: auto-recovery fallback keeps mission lane (no brain cross-charge) 
 test("defect: resolvedModelId not pinned when quota blocks", async () => {
   const { store, engine } = fresh();
   // exhaust brain lane via ledger entries
-  for (let i = 0; i < 100; i++) store.insert("quotaLedger", { missionId: `x${i}`, lane: "brain", modelId: "helium", model: "gemini-helium", units: 1, day: new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Karachi" }), status: "spent", requestNumber: 1, reason: "mission" });
+  for (let i = 0; i < 100; i++) store.insert("quotaLedger", { missionId: `x${i}`, lane: "brain", modelId: "helium", model: "gemini-helium", units: 1, day: new Date().toLocaleDateString("en-CA", { timeZone: "America/Los_Angeles" }), status: "spent", requestNumber: 1, reason: "mission" });
   const { mission } = engine.createMission({ factory: "architect", title: "A", objective: "plan" });
   const r = await runNext(engine, { factory: "architect", env: mockEnv });
   assert.equal(r.ok, false);

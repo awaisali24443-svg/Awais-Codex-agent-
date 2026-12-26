@@ -37,7 +37,11 @@ export function matchFactory(text) {
 // Returns {recognized, action, factory?, title?, message}. Actions:
 // switch-factory | create-task | run-task | read-status | stop-reading | unknown
 export function parseVoiceCommand(raw) {
-  const text = String(raw || "").trim();
+  let text = String(raw || "").trim();
+  // ur-PK recognition returns Urdu script; map common commands to the
+  // Roman-Urdu forms the parser knows (Claude audit: parser was Roman-only).
+  const URDU = [["اسٹیٹس بتاؤ","status batao"],["اسٹیٹس","status"],["رپورٹ","report"],["کام بناؤ","kaam banao"],["ٹاسک بناؤ","task banao"],["چلاؤ","chalao"],["کھولو","kholo"],["بند کرو","band karo"],["چپ","chup"],["مدد","madad"],["کوڈ","code"],["فیکٹری","factory"],["کام","kaam"],["ٹاسک","task"],["اگلا","agla"],["شروع کرو","shuru karo"],["سناؤ","sunao"],["کیا ہوا","kya hua"]];
+  for (const [u,r] of URDU) text = text.split(u).join(r);
   const t = text.toLowerCase().replace(/[.!؟?]+$/g, "").trim();
   if (!t) return { recognized: false, action: "unknown", message: "Nothing heard." };
 

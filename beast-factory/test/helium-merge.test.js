@@ -37,10 +37,10 @@ test("boilerplate: auth, tenant isolation, records, JSON + size validation, head
     assert.equal((await fetch(base + "/api/tenants", { method: "POST", body: "{}" })).status, 401);
     const t1 = await (await fetch(base + "/api/tenants", { method: "POST", headers: H, body: JSON.stringify({ name: "A" }) })).json();
     const t2 = await (await fetch(base + "/api/tenants", { method: "POST", headers: H, body: JSON.stringify({ name: "B" }) })).json();
-    const rec = await fetch(base + "/api/records", { method: "POST", headers: { ...H, "x-tenant-id": t1.tenantId }, body: JSON.stringify({ title: "x" }) });
+    const rec = await fetch(base + "/api/records", { method: "POST", headers: { ...H, "x-tenant-id": t1.tenantId, "x-tenant-token": t1.tenantToken }, body: JSON.stringify({ title: "x" }) });
     assert.equal(rec.status, 201);
     assert.equal(rec.headers.get("x-content-type-options"), "nosniff");
-    const other = await (await fetch(base + "/api/records", { headers: { ...H, "x-tenant-id": t2.tenantId } })).json();
+    const other = await (await fetch(base + "/api/records", { headers: { ...H, "x-tenant-id": t2.tenantId, "x-tenant-token": t2.tenantToken } })).json();
     assert.equal(other.records.length, 0); // isolation
     assert.equal((await fetch(base + "/api/tenants", { method: "POST", headers: H, body: "{bad" })).status, 400);
     assert.equal((await fetch(base + "/api/tenants", { method: "POST", headers: H, body: JSON.stringify({ name: "x".repeat(1100000) }) })).status, 413);
