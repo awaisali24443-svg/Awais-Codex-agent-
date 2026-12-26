@@ -73,7 +73,10 @@ Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified +
 - Jo browser mic nahi de sakta, UI saaf kehti hai — fake feature nahi. Asal mic test Awais ke phone par baqi. ⏳
 
 ## H2. WhatsApp Front Door (fix #4, 2026-12-26)
-- Sirf **official WhatsApp Business Cloud API** (Meta Graph API). QR/linked-device bridge 🔒 kabhi nahi — number ban ka risk. ✅ code
+- **Pehla route Awais ka chuna hua: WhatsApp Personal Agent** (Settings → Agents, late 2026 launch). Reported API (official public dev docs nahi, do integrators mutafiq — Awais ki asal key se live poll tak unverified): `api.whatsapp.com/agent/v1`, Bearer agent key, long-poll `/updates` (≤25s, aik waqt mein aik, dusra 409), `/messages` quoted reply, `/statuses` typing. ✅ code+tests
+- Agent key Settings mein paste (AES-256-GCM vault, sirf ••••last4) ya env `WHATSAPP_AGENT_API_KEY`; chat/git mein kabhi nahi. `POST /api/whatsapp/agent/poll` aik cycle: wahi command router, message-id dedupe, non-text par imaandar text-only jawab, 409 = already-polling, 401/403 = blocked state + key regenerate ka ishara UI mein. ✅ tests
+- Agent sirf creator ko message karta hai (allowlist nahi chahiye); agent chat **end-to-end encrypted nahi** — UI mein saaf warning. Background trigger parent Muse cron har minute poll endpoint; page khula ho to auto-poll toggle. Limits reported: send ≤12/min, fetch ≤15/min, 5 agents, limited countries (Pakistan rolling out). ⏳ live saboot Awais ki key + pehle 'status' message par
+- Dusra route saath: **official WhatsApp Business Cloud API** (Meta Graph API). QR/linked-device bridge 🔒 kabhi nahi — number ban ka risk. ✅ code
 - Webhook `/api/whatsapp/webhook`: hub challenge + HMAC signature check + sender allowlist (khaali allowlist = koi nahi). ✅ tests
 - Commands quota-free (EN + Roman Urdu): `status`/`hal`, `factories`, `quota`, `task code: <kaam>`, `run code`/`chalao`, `madad`. Sirf `run` mission ki wahi 1 request leta hai. ✅ tests
 - Mission done/blocked/failed par allowlist numbers ko notification; duplicate webhook dobara nahi chalta. ✅ tests
@@ -120,7 +123,7 @@ Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified +
 1. ✅ **Postgres database** — Neon live, `storage: postgres`, proof mission redeploy ke baad bhi zinda
 2. ✅ **Antigravity backend + frontend** — live DONE 2026-12-26 (1 request, 8 steps, 3 skills); Builder default Antigravity, Helium backup; files download variants wired, live re-test baqi
 3. 🔄 **503 auto-recovery** — code+tests done (72/72), busy model par khud switch + complete; deploy + live-test baqi
-4. 🔄 **WhatsApp front door** — code+tests done (84/84), official Cloud API, baghair token honest `not-configured`; deploy + Awais ka Meta setup/number/token baqi (`WHATSAPP-SETUP.md`)
+4. 🔄 **WhatsApp front door** — code+tests done (91/91): Personal Agent route pehle (key paste/vault, poll endpoint, cron trigger parent ke paas) + Cloud API saath; deploy + Awais ki agent key paste + pehla live `status` baqi (`WHATSAPP-SETUP.md`)
 5. ⏳ **Voice phone test** — Awais ke phone par exact steps ke saath
 - Har fix: tests → deploy (Allow card Awais ka) → live verify → agli fix.
 
@@ -141,7 +144,7 @@ Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified +
 ## R. Agle Bade Faisle (Awais ke)
 - Pehla asal client project kab aur kaun sa?
 - Boilerplate TypeScript mein banana hai ya zero-dep hi rakhen?
-- WhatsApp ke liye Meta app + alag business number + permanent token ka bandobast (`WHATSAPP-SETUP.md`); pehle test number par.
+- WhatsApp Personal Agent: Settings → Agents mein Beast agent bana kar key Beast Settings mein paste karna (`WHATSAPP-SETUP.md`); Cloud API route chahiye to Meta app + alag business number baad mein.
 - Voice phone test ka result.
 
 ---

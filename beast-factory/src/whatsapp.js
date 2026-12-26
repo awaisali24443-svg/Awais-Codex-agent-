@@ -10,6 +10,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { FACTORIES, factoryBySlug } from "./config.js";
 import { matchFactory } from "./voice.js";
+import { decryptSecret } from "./workers.js";
 
 export const WHATSAPP_WEBHOOK_PATH = "/api/whatsapp/webhook";
 export const WHATSAPP_ENV_NAMES = [
@@ -229,12 +230,13 @@ export async function processInbound(engine, payload, { env = process.env, fetch
 export function whatsappPanelState(store, env = process.env) {
   const cfg = whatsappConfig(env);
   return {
+    agent: agentPanelState(store, env),
     configured: cfg.configured, canSend: cfg.canSend, missing: cfg.missing,
     present: cfg.present, allowlistCount: cfg.allowlistCount, webhookPath: cfg.webhookPath,
     recentInbound: store.all("whatsappMessages").slice(-10).reverse()
-      .map((m) => ({ at: m.createdAt, from: maskNumber(m.from), text: m.text, allowed: m.allowed, signatureVerified: m.signatureVerified })),
+      .map((m) => ({ at: m.createdAt, from: m.channel === "agent" ? "creator (agent)" : maskNumber(m.from), text: m.text, allowed: m.allowed, signatureVerified: m.signatureVerified, channel: m.channel || "cloud" })),
     recentOutbox: store.all("whatsappOutbox").slice(-10).reverse()
-      .map((o) => ({ at: o.createdAt, to: maskNumber(o.to), text: o.text, status: o.status, kind: o.kind, error: o.error })),
+      .map((o) => ({ at: o.createdAt, to: o.channel === "agent" ? "creator (agent)" : maskNumber(o.to), text: o.text, status: o.status, kind: o.kind, error: o.error, channel: o.channel || "cloud" })),
     setupSteps: [
       "Meta for Developers par app banao + WhatsApp product add karo (WHATSAPP-SETUP.md)",
       "WhatsApp Business number register karo — WHATSAPP_PHONE_NUMBER_ID milega",
@@ -246,4 +248,160 @@ export function whatsappPanelState(store, env = process.env) {
       "Ye sab Vercel env mein dalo, redeploy, phir WhatsApp se 'status' bhejo",
     ],
   };
+}
+
+// ---- WhatsApp Personal Agents API (Settings -> Agents, late 2026) --------
+// Awais's chosen front door: a third-party agent on his OWN WhatsApp
+// account. No official public dev docs; shape below is REPORTED by two
+// integrators (base api.whatsapp.com/agent/v1, Bearer agent key, long-poll
+// GET /updates, POST /messages, POST /statuses) — treat as unverified
+// until his real key completes a live poll. Agent can only message its
+// creator, so no allowlist is needed on this channel; dedupe still runs.
+// Chats with the agent are NOT end-to-end encrypted (plain warning in UI).
+// Limits reported: send <=12/min, fetch <=15/min, text <=4096, up to 5
+// agents, limited-country rollout. Key: env WHATSAPP_AGENT_API_KEY or
+// Settings paste (AES-256-GCM vault, only ••••last4 ever shown/logged).
+export const WHATSAPP_AGENT_BASE = "https://api.whatsapp.com/agent/v1";
+
+export function resolveAgentKey(store, env = process.env) {
+  if (String(env.WHATSAPP_AGENT_API_KEY || "").trim())
+    return { key: String(env.WHATSAPP_AGENT_API_KEY).trim(), source: "env", hint: "••••" + String(env.WHATSAPP_AGENT_API_KEY).trim().slice(-4) };
+  const cipher = store.data.settings.whatsappAgentKeyCipher;
+  if (cipher && env.BEAST_VAULT_SECRET) {
+    try { return { key: decryptSecret(cipher, env.BEAST_VAULT_SECRET), source: "vault", hint: store.data.settings.whatsappAgentKeyHint }; }
+    catch { return { key: null, source: "vault-error", hint: store.data.settings.whatsappAgentKeyHint }; }
+  }
+  return { key: null, source: cipher ? "vault-no-secret" : "none", hint: store.data.settings.whatsappAgentKeyHint || null };
+}
+
+export function agentPanelState(store, env = process.env) {
+  const { key, source, hint } = resolveAgentKey(store, env);
+  const st = store.data.settings.whatsappAgentState || {};
+  return {
+    configured: Boolean(key), keySource: source, keyHint: hint,
+    blocked: st.blocked || null, lastPollAt: st.lastPollAt || null,
+    lastPollResult: st.lastPollResult || null,
+    setupSteps: [
+      "WhatsApp kholo → Settings → Agents (rollout limited countries mein hai; Pakistan rolling out)",
+      "Add agent → naam 'Beast' rakho",
+      "Agent kholo → View API key → key copy karo",
+      "Yahan Settings mein key paste karo (encrypted save hogi, sirf aakhri 4 digits dikhenge) — chat mein kabhi mat bhejna",
+      "Poll now dabao, phir WhatsApp mein Beast agent ko 'status' bhejo — jawab aana live saboot hai",
+      "Background ke liye parent Muse cron har minute poll endpoint call karega; page khula ho to auto-poll toggle bhi hai",
+    ],
+  };
+}
+
+const agentHeaders = (key) => ({ "content-type": "application/json", authorization: `Bearer ${key}` });
+const redactKey = (s, key) => String(s || "").split(key).join("•••").slice(0, 500);
+
+// Reported update shapes vary by integrator; accept flat or nested.
+export function parseAgentUpdates(payload) {
+  const list = Array.isArray(payload) ? payload : payload?.updates || payload?.data || payload?.results || [];
+  return (Array.isArray(list) ? list : []).map((u) => {
+    const m = u?.message && typeof u.message === "object" ? u.message : u;
+    const text = typeof m?.text === "string" ? m.text : typeof m?.text?.body === "string" ? m.text.body
+      : typeof m?.body === "string" ? m.body : null;
+    return {
+      id: m?.id || m?.message_id || u?.id || u?.update_id || null,
+      type: m?.type || (text != null ? "text" : "unknown"),
+      text, from: m?.from || u?.from || "creator",
+    };
+  });
+}
+
+async function agentSend(store, { key, text, quotedId = null, kind = "reply", fetchImpl, base }) {
+  const rec = store.insert("whatsappOutbox", {
+    to: "creator", text: String(text).slice(0, 4096), kind, missionId: null,
+    channel: "agent", status: "queued", error: null, waMessageId: null,
+  });
+  trimLog(store, "whatsappOutbox");
+  const post = (body) => fetchImpl(`${base}/messages`, {
+    method: "POST", headers: agentHeaders(key), body: JSON.stringify(body),
+    signal: AbortSignal.timeout(20000),
+  });
+  try {
+    let r = await post(quotedId ? { text: rec.text, quoted_message_id: quotedId } : { text: rec.text });
+    if (!r.ok && quotedId && r.status === 400) r = await post({ text: rec.text }); // quoted field shape unreported; plain retry
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(`WhatsApp Agent API ${r.status}: ${j?.error?.message || j?.message || JSON.stringify(j).slice(0, 200)}`);
+    return store.update("whatsappOutbox", rec.id, { status: "sent", error: null, waMessageId: j?.id || j?.message_id || null });
+  } catch (e) {
+    return store.update("whatsappOutbox", rec.id, { status: "failed", error: redactKey(e.message || e, key) });
+  }
+}
+
+// One long-poll cycle. Background trigger = parent Muse cron calling
+// POST /api/whatsapp/agent/poll every minute; UI auto-poll chains the same
+// endpoint while the page is open. 25s long-poll fits the 60s Vercel limit.
+export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl = fetch, runNextImpl = null, timeoutSec = 20 } = {}) {
+  const store = engine.store;
+  const { key } = resolveAgentKey(store, env);
+  const setState = (patch) => {
+    store.data.settings.whatsappAgentState = { ...(store.data.settings.whatsappAgentState || {}), ...patch };
+    store.save();
+  };
+  if (!key) return { ok: false, reason: "agent_key_not_configured", detail: "WhatsApp Agent API key not configured: paste it in Settings or set WHATSAPP_AGENT_API_KEY" };
+  const timeout = Math.min(25, Math.max(0, Number(timeoutSec) || 0));
+  const base = String(env.WHATSAPP_AGENT_BASE || WHATSAPP_AGENT_BASE).replace(/\/$/, "");
+  let r;
+  try {
+    r = await fetchImpl(`${base}/updates?timeout=${timeout}`, {
+      headers: agentHeaders(key), signal: AbortSignal.timeout((timeout + 10) * 1000),
+    });
+  } catch (e) {
+    const detail = redactKey(e.message || e, key);
+    setState({ lastPollAt: new Date().toISOString(), lastPollResult: `fetch failed: ${detail}` });
+    return { ok: false, reason: "agent_fetch_failed", detail };
+  }
+  if (r.status === 409) { // one poll at a time; another cycle is running
+    setState({ lastPollAt: new Date().toISOString(), lastPollResult: "already-polling (409)" });
+    return { ok: false, reason: "already-polling", detail: "another agent poll is already running (409)" };
+  }
+  if (r.status === 401 || r.status === 403) {
+    const detail = `WhatsApp Agent API ${r.status}: key rejected — WhatsApp Settings → Agents mein key regenerate karke yahan dobara paste karo`;
+    setState({ lastPollAt: new Date().toISOString(), lastPollResult: detail, blocked: { at: new Date().toISOString(), error: detail } });
+    store.log("whatsapp.agent.authFailed", { status: r.status });
+    return { ok: false, reason: "agent_auth_failed", detail };
+  }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const detail = redactKey(`WhatsApp Agent API ${r.status}: ${j?.error?.message || j?.message || JSON.stringify(j).slice(0, 200)}`, key);
+    setState({ lastPollAt: new Date().toISOString(), lastPollResult: detail });
+    return { ok: false, reason: "agent_fetch_failed", detail };
+  }
+  const updates = parseAgentUpdates(j);
+  const results = [];
+  for (const u of updates) {
+    const waId = u.id ? `agent:${u.id}` : null;
+    if (waId && store.all("whatsappMessages", (x) => x.waId === waId).length) {
+      results.push({ id: u.id, duplicate: true }); continue; // updates kept 30d; never run twice
+    }
+    const isText = u.type === "text" && typeof u.text === "string" && u.text.trim();
+    store.insert("whatsappMessages", {
+      waId, from: "creator", channel: "agent", type: u.type,
+      text: isText ? u.text.slice(0, 2000) : `[${u.type}]`,
+      allowed: true, signatureVerified: null, receivedAt: new Date().toISOString(),
+    });
+    trimLog(store, "whatsappMessages");
+    store.log("whatsapp.agent.inbound", { type: u.type });
+    let reply;
+    if (isText) {
+      if (/^(run|chalao|chala do|shuru karo)\b/i.test(u.text.trim())) {
+        // Best-effort typing indicator before a long run; failure is silent.
+        try {
+          await fetchImpl(`${base}/statuses`, { method: "POST", headers: agentHeaders(key),
+            body: JSON.stringify({ status: "typing", message_id: u.id }), signal: AbortSignal.timeout(5000) });
+        } catch {}
+      }
+      reply = await handleCommand(engine, u.text, { env, runNextImpl });
+    } else {
+      reply = "◆ Beast Factory: abhi sirf text commands chalte hain (status, quota, task code: …, run code, madad). Voice/photo baad mein.";
+    }
+    const out = await agentSend(store, { key, text: reply, quotedId: u.id, fetchImpl, base });
+    results.push({ id: u.id, type: u.type, replyStatus: out.status });
+  }
+  setState({ lastPollAt: new Date().toISOString(), blocked: null,
+    lastPollResult: `ok: ${updates.length} update(s), ${results.filter((x) => !x.duplicate).length} processed` });
+  return { ok: true, updates: updates.length, results };
 }

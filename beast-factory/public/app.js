@@ -157,7 +157,17 @@ function renderWhatsApp() {
     `<div class="voice-note">⬅ ${esc(String(m.at || "").slice(0, 16).replace("T", " "))} · ${esc(m.from)}${m.allowed ? "" : ' <span class="badge bad">not allowlisted</span>'} — “${esc(m.text)}”</div>`).join("");
   const outbox = (w.recentOutbox || []).map((o) =>
     `<div class="voice-note">➡ ${esc(String(o.at || "").slice(0, 16).replace("T", " "))} · ${esc(o.to)} · <span class="badge ${o.status === "sent" ? "ok" : o.status === "failed" ? "bad" : "warn"}">${esc(o.status)}</span> ${esc(o.kind)} — “${esc(String(o.text).slice(0, 140))}”${o.error ? `<br><small class="err">${esc(o.error)}</small>` : ""}</div>`).join("");
+  const a = w.agent || {};
+  const agentBadge = a.blocked
+    ? `<span class="badge bad">agent key rejected — regenerate karke dobara paste karo</span>`
+    : a.configured ? `<span class="badge ok">personal agent configured (${esc(a.keySource)} ${esc(a.keyHint || "")})</span>`
+    : '<span class="badge warn">personal agent not configured — key paste karo</span>';
   el.innerHTML = `
+    <p>${agentBadge}</p>
+    <p class="muted">Last poll: ${a.lastPollAt ? esc(String(a.lastPollAt).slice(0, 19).replace("T", " ")) + " UTC" : "kabhi nahi"}${a.lastPollResult ? ` — ${esc(a.lastPollResult)}` : ""}${a.blocked ? `<br><small class="err">${esc(a.blocked.error)}</small>` : ""}</p>
+    <p class="muted">Background polling ke liye parent Muse cron har minute poll endpoint call karega; page khula ho to auto-poll toggle on kar do. Commands: <code>status</code> · <code>quota</code> · <code>task code: …</code> · <code>run code</code> · <code>madad</code>.</p>
+    ${a.configured && !a.blocked ? "" : `<details open><summary>Personal Agent setup — WhatsApp Settings → Agents</summary><ol>${(a.setupSteps || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ol></details>`}
+    <h4>Cloud API (dusra route)</h4>
     <p>${statusBadge}</p>
     <p class="muted">Official WhatsApp Business Cloud API only — koi QR/linked-device bridge nahi (number ban ka risk). Commands quota-free hain: <code>status</code> · <code>quota</code> · <code>task code: …</code> · <code>run code</code> · <code>madad</code>. Mission done/blocked par notification jayegi.</p>
     <p class="muted">Webhook URL (Meta mein paste karo):<br><code>${esc(webhookUrl)}</code></p>
@@ -223,6 +233,30 @@ $("#runNext").onclick = () => act(async () => {
 $("#globalKeyForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
   act(async () => { const r = await api("/api/settings/global-key", { method: "POST", body: JSON.stringify({ apiKey: fd.get("apiKey") }) }); e.target.reset(); await load(); toast(r.note || "Global key saved."); });
+};
+$("#waAgentKeyForm").onsubmit = (e) => {
+  e.preventDefault(); const fd = new FormData(e.target);
+  act(async () => { const r = await api("/api/settings/whatsapp-agent-key", { method: "POST", body: JSON.stringify({ apiKey: fd.get("apiKey") }) }); e.target.reset(); await load(); toast(r.note || "Agent key saved."); });
+};
+$("#clearWaAgentKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/whatsapp-agent-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
+let waAgentPolling = false;
+async function waAgentPollOnce() {
+  if (waAgentPolling) return null;
+  waAgentPolling = true;
+  try { return await api("/api/whatsapp/agent/poll", { method: "POST", body: JSON.stringify({ timeoutSec: 20 }) }); }
+  finally { waAgentPolling = false; }
+}
+$("#waAgentPollBtn").onclick = () => act(async () => {
+  const r = await waAgentPollOnce(); await load();
+  toast(r.ok ? `Agent poll ok — ${r.updates} update(s).` : r.reason === "already-polling" ? "Ek poll pehle se chal raha hai." : `Agent poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "already-polling");
+});
+$("#waAgentAutoPoll").onchange = async (e) => {
+  while (e.target.checked && state) {
+    const r = await waAgentPollOnce().catch(() => null);
+    if (r && (r.updates > 0 || !r.ok)) await load().catch(() => {});
+    if (r && r.reason === "agent_key_not_configured") { e.target.checked = false; toast(r.detail, true); break; }
+    await new Promise((res) => setTimeout(res, r && r.ok ? 1000 : 15000));
+  }
 };
 $("#clearKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
 load().catch(showLogin);

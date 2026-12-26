@@ -1,11 +1,48 @@
 # WhatsApp Front Door — Setup (fix #4, 2026-12-26)
 
 Beast Factory ko WhatsApp se chalana: `status`, `quota`, `task code: …`,
-`run code`, `madad` — aur mission done/blocked par notification.
-**Code tayyar hai** (webhook, command router, outbox, UI panel, tests).
-Sirf Meta side ka setup + 5 env values baqi hain, jo sirf Awais de sakta hai.
+`run code`, `madad`.
 
-## Route: sirf official Cloud API — QR bridge kabhi nahi
+## Route 1 (pehla, Awais ka chuna hua): Personal Agent — Settings → Agents
+WhatsApp ne late 2026 mein third-party **Personal Agents** launch kiye:
+tum apne WhatsApp account par agent banate ho, Beast us agent ki API se
+tumhare commands parhta aur jawab deta hai. Koi Meta app, koi alag
+business number, koi webhook nahi chahiye.
+
+### Awais ke steps (aik dafa, ~2 minute)
+1. WhatsApp kholo → **Settings → Agents**. (Rollout limited countries
+   mein hai, Pakistan rolling out hai — Agents na dikhe to WhatsApp
+   update karke dobara dekho; phir bhi na ho to Route 2 hai.)
+2. **Add agent** → naam **Beast** rakho.
+3. Agent kholo → **View API key** → key copy karo.
+4. Beast Factory kholo → Settings → WhatsApp → **Agent API key paste**
+   karo → Save. Key server par AES-256-GCM encrypted save hoti hai,
+   sirf aakhri 4 digits (••••last4) dikhte hain. **Key chat/git mein
+   kabhi mat bhejna.** (Chaho to Vercel env `WHATSAPP_AGENT_API_KEY`
+   mein bhi dal sakte ho — env wali key paste wali par bhaari hai.)
+5. **Poll now** dabao, phir WhatsApp mein Beast agent ko `status`
+   bhejo. Jawab aana hi live saboot hai.
+
+### Kaise chalta hai
+- Beast `POST /api/whatsapp/agent/poll` par aik long-poll cycle chalata
+  hai (reported API: `api.whatsapp.com/agent/v1`, Bearer key,
+  `GET /updates` ≤25s, `POST /messages` quoted reply, typing status).
+  **Official public dev docs nahi hain** — ye shape do integrators ki
+  reports se hai, tumhari asal key ke pehle live poll tak unverified.
+- Background: parent Muse cron har minute poll endpoint call karega.
+  Page khula ho to Settings mein **auto-poll toggle** bhi hai.
+- Agent sirf tumhein (creator ko) message kar sakta hai, is liye
+  allowlist nahi chahiye. Duplicate updates dobara nahi chalte.
+- ⚠️ **Agent wali chat end-to-end encrypted NAHI hai.** Commands theek
+  hain; passwords/secrets kabhi agent ko mat bhejna.
+- Reported limits: send ≤12/min, fetch ≤15/min, text ≤4096, zyada se
+  zyada 5 agents. Voice/photo/document par abhi imaandar jawab aata
+  hai: sirf text commands.
+- Key reject ho (401/403) to panel mein blocked state dikhega — Agents
+  mein key **regenerate** karke dobara paste karo.
+
+## Route 2 (saath rakha hai): Official Cloud API
+### QR bridge kabhi nahi
 Ye **WhatsApp Business Platform Cloud API** (Meta Graph API) par bana hai.
 Unofficial QR/linked-device bridges (whatsapp-web.js, Baileys waghera)
 **nahi banaye gaye**: wo WhatsApp terms ke khilaf hain aur number ka

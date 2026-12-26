@@ -17,7 +17,7 @@ import { catalogueForClient, resolveModel, validateModelChoice } from "./models.
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "./voice.js";
 import { runNext, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "./workers.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "./pipeline.js";
-import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState } from "./whatsapp.js";
+import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent } from "./whatsapp.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 import { SKILLS_DATA, isStarter } from "./skills.js";
@@ -98,7 +98,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/healthz") {
         try { await store.ready(); }
         catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
-        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured });
+        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
@@ -318,6 +318,35 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         store.data.settings.globalKeyCipher = null; store.data.settings.globalKeyHint = null;
         store.save(); store.log("settings.globalKeyCleared", {});
         return json(res, 200, { ok: true, note: env.GEMINI_API_KEY ? "Vault key cleared. GEMINI_API_KEY in server env is still active." : "Vault key cleared. No global key configured now." });
+      }
+      if (path === "/api/settings/whatsapp-agent-key" && req.method === "POST") {
+        const b = await body(req);
+        const apiKey = typeof b.apiKey === "string" ? b.apiKey.trim() : "";
+        if (apiKey.length < 10 || /\s/.test(apiKey)) return json(res, 400, { error: "apiKey looks too short or contains spaces — paste the agent key exactly" });
+        if (!env.BEAST_VAULT_SECRET) return json(res, 400, { error: "BEAST_VAULT_SECRET not set on server: set WHATSAPP_AGENT_API_KEY in server env instead. Key was NOT stored." });
+        store.data.settings.whatsappAgentKeyCipher = encryptSecret(apiKey, env.BEAST_VAULT_SECRET);
+        store.data.settings.whatsappAgentKeyHint = "••••" + apiKey.slice(-4);
+        store.data.settings.whatsappAgentState = { ...(store.data.settings.whatsappAgentState || {}), blocked: null };
+        store.save(); store.log("settings.whatsappAgentKeySet", { hint: store.data.settings.whatsappAgentKeyHint });
+        return json(res, 200, { ok: true, hint: store.data.settings.whatsappAgentKeyHint,
+          note: env.WHATSAPP_AGENT_API_KEY
+            ? "Saved encrypted, BUT WHATSAPP_AGENT_API_KEY in server env overrides it — the env key is the one being used."
+            : "Agent key saved encrypted. Poll now dabao, phir WhatsApp mein Beast ko 'status' bhejo." });
+      }
+      if (path === "/api/settings/whatsapp-agent-key/clear" && req.method === "POST") {
+        await body(req);
+        store.data.settings.whatsappAgentKeyCipher = null; store.data.settings.whatsappAgentKeyHint = null;
+        store.save(); store.log("settings.whatsappAgentKeyCleared", {});
+        return json(res, 200, { ok: true, note: env.WHATSAPP_AGENT_API_KEY ? "Vault agent key cleared. WHATSAPP_AGENT_API_KEY in server env is still active." : "Agent key cleared. Personal Agent front door off hai." });
+      }
+      if (path === "/api/whatsapp/agent/poll" && req.method === "POST") {
+        const b = await body(req);
+        // One long-poll cycle (<=25s). Background trigger: parent Muse
+        // cron every minute; UI auto-poll chains this while page is open.
+        const r = await pollWhatsAppAgent(engine, { env, fetchImpl, timeoutSec: b.timeoutSec ?? 20,
+          runNextImpl: (eng, opts) => runNext(eng, { ...opts, fetchImpl }) });
+        broadcast("whatsapp-agent-poll", { ok: r.ok, reason: r.reason || null, updates: r.updates ?? null });
+        return json(res, 200, r);
       }
       if (path === "/api/skills/state" && req.method === "POST") {
         const b = await body(req);

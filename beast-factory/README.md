@@ -6,14 +6,15 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 84 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 91 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
             # voice command parser (EN + Roman Urdu)/settings/voice notes,
             # real-user audit regressions (test/audit.test.js),
             # evidence reliability (test/evidence.test.js),
-            # WhatsApp webhook/allowlist/commands/outbox (test/whatsapp.test.js)
+            # WhatsApp webhook/allowlist/commands/outbox (test/whatsapp.test.js) +
+            # Personal Agent poll/dedupe/409/401/key-vault (test/whatsapp-agent.test.js)
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop
@@ -31,6 +32,7 @@ a ••••last4 hint is ever shown).
 `GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY` (optional lane
 model pins — catalogue IDs verified in AI Studio 2026-12-24, lane budgets
 from MODEL-LANES.md checked 2026-12-24) ·
+`WHATSAPP_AGENT_API_KEY` (Personal Agent route — or paste key in Settings, vault-encrypted) ·
 `WHATSAPP_VERIFY_TOKEN` · `WHATSAPP_APP_SECRET` · `WHATSAPP_TOKEN` ·
 `WHATSAPP_PHONE_NUMBER_ID` · `WHATSAPP_ALLOWED_NUMBERS` (WhatsApp front
 door — see WHATSAPP-SETUP.md; unset = panel shows exactly what is missing,
@@ -42,7 +44,7 @@ replies recorded not-configured, never fake-sent).
   queue, checkpoint/resume, quota scheduler · `src/workers.js` context packs,
   evidence validation, Gemini call, vault, mock · `src/pipeline.js` client
   pipeline + maintenance loop · `src/whatsapp.js` WhatsApp front door
-  (official Cloud API only) · `src/server.js` auth/API/SSE/static
+  (Personal Agents API poll + official Cloud API webhook) · `src/server.js` auth/API/SSE/static
 - `public/` mobile-first control room · `data/skills.json` 118 curated GitHub
   skills + 17 mines · `src/skills.js` skills-applied selection/injection ·
   `boilerplate/` golden SaaS template · `test/` suite
@@ -275,9 +277,25 @@ polling) — Antigravity is the Builder lane default, Helium the backup.
 overrides the agent version; `GEMINI_MODEL_BUILDER` does not replace it.
 
 ## WhatsApp front door (fix #4, 2026-12-26)
-Official WhatsApp Business Cloud API only — no QR/linked-device bridge
+**Personal Agent route first (Awais's choice):** WhatsApp Settings →
+Agents third-party agent (launched late 2026). Reported API (no official
+public dev docs; two integrators agree — unverified until a live poll with
+Awais's key): base `https://api.whatsapp.com/agent/v1`, Bearer agent key,
+long-poll `GET /updates` (<=25s, one at a time, 2nd = 409), `POST
+/messages` (text <=4096, quoted replies), `POST /statuses` (typing).
+Key via Settings paste (AES-256-GCM vault, only ••••last4 shown) or env
+`WHATSAPP_AGENT_API_KEY`. `POST /api/whatsapp/agent/poll` (access-key
+auth) runs one poll cycle into the same command router, dedupes by
+message id, replies quoted, non-text gets an honest text-only reply,
+409 = already-polling, 401/403 = stored blocked state (regenerate key).
+Agent only messages its creator (no allowlist needed); agent chats are
+NOT end-to-end encrypted. Background trigger: parent Muse cron calls the
+poll endpoint every minute; UI auto-poll chains it while the page is open
+(25s long-poll fits Vercel's 60s limit). Setup steps in WHATSAPP-SETUP.md.
+**Cloud API route alongside:** Official WhatsApp Business Cloud API — no QR/linked-device bridge
 (number-ban risk, documented in WHATSAPP-SETUP.md). Built without Awais's
 number/token: `GET/POST /api/whatsapp/webhook` (hub challenge against
+`WHATSAPP_AGENT_API_KEY` (Personal Agent route — or paste key in Settings, vault-encrypted) ·
 `WHATSAPP_VERIFY_TOKEN`; HMAC `x-hub-signature-256` verified when
 `WHATSAPP_APP_SECRET` set; sender allowlist `WHATSAPP_ALLOWED_NUMBERS`,
 empty = nobody), deterministic EN/Roman-Urdu commands (`status`/`hal`,

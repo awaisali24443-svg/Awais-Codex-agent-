@@ -120,6 +120,14 @@
       <button type="button" id="testVoice">🔊 Test voice</button></div>
       <p class="muted" id="voiceSettingsState"></p>
       <h3>WhatsApp front door</h3>
+      <h4>Personal Agent (Settings → Agents) — pehla route</h4>
+      <p class="muted">⚠️ Agent wali chat <strong>end-to-end encrypted nahi</strong> hai — commands theek hain, secrets kabhi mat bhejna. Agent sirf tumhein (creator ko) message kar sakta hai.</p>
+      <form id="waAgentKeyForm"><label class="field-label" for="waAgentKeyInput">WhatsApp Agent API key</label>
+      <input id="waAgentKeyInput" name="apiKey" type="password" placeholder="Paste agent API key (stored encrypted on server)" autocomplete="off">
+      <div class="voice-row"><button class="primary small">Save agent key</button>
+      <button type="button" id="clearWaAgentKeyBtn">Clear agent key</button></div></form>
+      <div class="voice-row"><button type="button" id="waAgentPollBtn">↻ Poll now</button>
+      <label class="check-row"><input type="checkbox" id="waAgentAutoPoll"> Auto-poll while page open</label></div>
       <div id="whatsappPanel"><p class="muted">Loading WhatsApp status…</p></div>
       <h3>Per-factory API key</h3>
       <p class="muted">Phase built, <strong>inactive</strong> by Awais's order. All factories use the one global key.</p>
