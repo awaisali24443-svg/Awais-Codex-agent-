@@ -17,8 +17,15 @@ export function sanitizeIntake(intake) {
   if (typeof features === "string") features = features.split(/[,\n]/); // "Billing, Reports" from a form
   if (!Array.isArray(features)) features = [];
   features = features.filter((x) => typeof x === "string").map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 20);
-  const later = Array.isArray(raw.later) ? raw.later.filter((x) => typeof x === "string").map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 20) : [];
-  return { ...raw, features, later };
+  const strList = (v) => (Array.isArray(v) ? v : [])
+    .filter((x) => typeof x === "string").map((x) => x.trim().slice(0, 120)).filter(Boolean).slice(0, 20);
+  const later = strList(raw.later);
+  const users = strList(raw.users); // demo/spec context (roles) — kept, capped like other lists
+  const notes = typeof raw.notes === "string" ? raw.notes.trim().slice(0, 2000) : "";
+  // Whitelist ONLY: previously {...raw} persisted arbitrary client keys of
+  // arbitrary size into the project document (state bloat / junk injection
+  // into the spec mission's context pack).
+  return { features, later, users, notes };
 }
 export function createClientProject(store, { clientName, business, contact = "", projectName, intake }) {
   clientName = cleanText(clientName, "clientName", 120);

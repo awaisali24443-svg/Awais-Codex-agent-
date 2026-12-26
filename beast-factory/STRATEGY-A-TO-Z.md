@@ -195,3 +195,7 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
   field-merge abhi), object storage for voice audio/artifacts, multi-user
   resource authz (single-owner design), ESM UI cutover, browser/phone
   click-through. Deploy parent ke paas.
+
+## Arena Agent Mode refine (PR #3, adopted locally 2026-12-26, 159/159)
+- UI scratch redesign (public/index.html, styles.css, app.js — same ids/hooks/APIs), backend line-by-line refine: 11 defects fixed (transition-log from, UTF-8 chunk split, error statuses 400/409/429, Postgres merge clone crash, WhatsApp per-message isolation, team-bus false cycle + stuck request, store id/createdAt forgery, pipeline intake whitelist, SSE dead-client + headers, context:null).
+- Tests 159/159 (11 new test/refine-2026-12-26.test.js), demo exit 0, smoke root/healthz/state 401/200. Detail: REVIEW-2026-12-26.md. Deploy pending Allow card.

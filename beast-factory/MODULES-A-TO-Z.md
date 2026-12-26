@@ -250,3 +250,6 @@ Main Office ke through collaborate karti hain — 0 cross-factory imports
   public healthz, /api/artifacts endpoints, request ids.
 - UI: factory descriptor panel integrated, safeUrl https-only.
 - Tests: test/fix-all-audit.test.js (7) — suite 148/148.
+
+## Arena refine round (2026-12-26)
+- Suite 159/159. UI redesign + backend defects, see REVIEW-2026-12-26.md.
