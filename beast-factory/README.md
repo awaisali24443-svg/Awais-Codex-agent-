@@ -6,13 +6,14 @@ probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
 # open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 72 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
+npm test    # 84 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
             # skills-applied injection/rejection, one-request proof, repair 2nd request,
             # Vercel handler/auth/SSE-replay//tmp-store,
             # model catalogue/allowlist/precedence/one-request recording,
             # voice command parser (EN + Roman Urdu)/settings/voice notes,
             # real-user audit regressions (test/audit.test.js),
-            # evidence reliability (test/evidence.test.js)
+            # evidence reliability (test/evidence.test.js),
+            # WhatsApp webhook/allowlist/commands/outbox (test/whatsapp.test.js)
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop
@@ -29,14 +30,19 @@ a ••••last4 hint is ever shown).
 (Postgres — see Persistent storage below) ·
 `GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY` (optional lane
 model pins — catalogue IDs verified in AI Studio 2026-12-24, lane budgets
-from MODEL-LANES.md checked 2026-12-24).
+from MODEL-LANES.md checked 2026-12-24) ·
+`WHATSAPP_VERIFY_TOKEN` · `WHATSAPP_APP_SECRET` · `WHATSAPP_TOKEN` ·
+`WHATSAPP_PHONE_NUMBER_ID` · `WHATSAPP_ALLOWED_NUMBERS` (WhatsApp front
+door — see WHATSAPP-SETUP.md; unset = panel shows exactly what is missing,
+replies recorded not-configured, never fake-sent).
 
 ## Layout
 - `src/config.js` lanes + 10 factory contracts · `src/db.js` JSON store + `src/pg-store.js` Postgres store
   (Neon HTTP, zero deps) · `src/engine.js` state machine, leased idempotent
   queue, checkpoint/resume, quota scheduler · `src/workers.js` context packs,
   evidence validation, Gemini call, vault, mock · `src/pipeline.js` client
-  pipeline + maintenance loop · `src/server.js` auth/API/SSE/static
+  pipeline + maintenance loop · `src/whatsapp.js` WhatsApp front door
+  (official Cloud API only) · `src/server.js` auth/API/SSE/static
 - `public/` mobile-first control room · `data/skills.json` 118 curated GitHub
   skills + 17 mines · `src/skills.js` skills-applied selection/injection ·
   `boilerplate/` golden SaaS template · `test/` suite
@@ -267,3 +273,21 @@ interaction so the repair round creates a fresh one. **Live-verified
 polling) — Antigravity is the Builder lane default, Helium the backup.
 `ANTIGRAVITY_AGENT` env
 overrides the agent version; `GEMINI_MODEL_BUILDER` does not replace it.
+
+## WhatsApp front door (fix #4, 2026-12-26)
+Official WhatsApp Business Cloud API only — no QR/linked-device bridge
+(number-ban risk, documented in WHATSAPP-SETUP.md). Built without Awais's
+number/token: `GET/POST /api/whatsapp/webhook` (hub challenge against
+`WHATSAPP_VERIFY_TOKEN`; HMAC `x-hub-signature-256` verified when
+`WHATSAPP_APP_SECRET` set; sender allowlist `WHATSAPP_ALLOWED_NUMBERS`,
+empty = nobody), deterministic EN/Roman-Urdu commands (`status`/`hal`,
+`factories`, `quota`, `task <factory>: <text>`, `run <factory>`/`chalao`,
+`help`/`madad`) at zero model quota (`run` spends the mission's normal
+one request), duplicate Meta message ids never run twice, outbound via
+Graph API (`WHATSAPP_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID`) recorded first
+in the outbox — unset env = status `not-configured`, never fake-sent.
+Mission done/blocked/failed notifies allowlisted numbers (deduped).
+Settings panel shows configured/missing env names, webhook URL, allowlist
+count, masked recent inbound/outbox log, setup checklist. **Not
+live-tested**: needs Awais's Meta app + number + token (exact steps and
+what he must supply in WHATSAPP-SETUP.md).

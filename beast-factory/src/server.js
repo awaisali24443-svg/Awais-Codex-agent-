@@ -17,6 +17,7 @@ import { catalogueForClient, resolveModel, validateModelChoice } from "./models.
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "./voice.js";
 import { runNext, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "./workers.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "./pipeline.js";
+import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState } from "./whatsapp.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 import { SKILLS_DATA, isStarter } from "./skills.js";
@@ -35,6 +36,15 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     : (isServerless(env) && !env.BEAST_DATA ? "json-ephemeral" : "json-file");
   const storeEphemeral = () => storageKind() === "json-ephemeral";
   const engine = new Engine(store);
+  // WhatsApp mission notifications: queued synchronously in the outbox by
+  // notifyMissionEvent, sent async; json() awaits these before answering a
+  // mutating request so the send + its status land before any freeze.
+  const pendingWhatsApp = new Set();
+  engine.onTransition = (mission, to) => {
+    if (!["done", "blocked", "failed"].includes(to)) return;
+    const p = notifyMissionEvent(store, mission, to, { env, fetchImpl }).catch(() => {});
+    pendingWhatsApp.add(p); p.finally(() => pendingWhatsApp.delete(p));
+  };
   const sseClients = new Set();
   const broadcast = (type, data) => { for (const res of sseClients) if (!res.writableEnded) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`); };
 
@@ -52,6 +62,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // persisted. A failed flush is an honest 500, never a fake success.
   const reqCtx = new AsyncLocalStorage();
   const json = async (res, code, obj) => {
+    if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && pendingWhatsApp.size)
+      await Promise.allSettled([...pendingWhatsApp]);
     if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && code < 400) {
       try { await store.flush(); }
       catch (e) { code = 500; obj = { error: `storage write failed: ${redactDbError(e, env.DATABASE_URL)}` }; }
@@ -70,6 +82,14 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     });
     req.on("error", reject);
   });
+  // Raw body for the WhatsApp webhook: Meta's HMAC signature is over the
+  // exact bytes, so JSON parsing happens after verification.
+  const rawBody = (req) => new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on("data", (c) => { size += c.length; if (size > 1_000_000) { const e = new Error("request body too large"); e.statusCode = 413; reject(e); req.destroy(); return; } chunks.push(c); });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
 
   const handler = (req, res) => reqCtx.run(req, async () => {
     const url = new URL(req.url, "http://x");
@@ -78,7 +98,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/healthz") {
         try { await store.ready(); }
         catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
-        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral() });
+        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
@@ -86,6 +106,28 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...SEC }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "Beast Factory", short_name: "Beast", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
       if (!path.startsWith("/api/")) return json(res, 404, { error: "not found" });
+      // WhatsApp webhook: Meta cannot send our access key. GET = hub
+      // challenge against WHATSAPP_VERIFY_TOKEN; POST = HMAC signature
+      // (when WHATSAPP_APP_SECRET set) + sender allowlist inside
+      // processInbound. No other route is reachable without the key.
+      if (path === WHATSAPP_WEBHOOK_PATH && req.method === "GET") {
+        const mode = url.searchParams.get("hub.mode"), token = url.searchParams.get("hub.verify_token"), challenge = url.searchParams.get("hub.challenge");
+        if (!env.WHATSAPP_VERIFY_TOKEN) return json(res, 503, { error: "WhatsApp webhook not configured: WHATSAPP_VERIFY_TOKEN is not set on the server" });
+        if (mode !== "subscribe" || token !== env.WHATSAPP_VERIFY_TOKEN || !challenge) return json(res, 403, { error: "webhook verification failed" });
+        res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store", ...SEC });
+        return res.end(challenge);
+      }
+      if (path === WHATSAPP_WEBHOOK_PATH && req.method === "POST") {
+        const raw = await rawBody(req);
+        const sig = verifySignature(raw, req.headers["x-hub-signature-256"], env.WHATSAPP_APP_SECRET);
+        if (sig === false) return json(res, 401, { error: "invalid webhook signature" });
+        let payload; try { payload = JSON.parse(raw.toString("utf8") || "{}"); } catch { return json(res, 400, { error: "webhook body must be JSON" }); }
+        try { await store.refresh(); }
+        catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+        const r = await processInbound(engine, payload, { env, fetchImpl, signatureVerified: sig,
+          runNextImpl: (eng, opts) => runNext(eng, { ...opts, fetchImpl }) });
+        return json(res, 200, { ok: true, ...r });
+      }
       if (!authed(req)) return json(res, 401, { error: "access key required (x-access-key header)" });
       try { await store.refresh(); } // latest Postgres document, every request
       catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
@@ -108,6 +150,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             voice: resolveVoiceSettings(store, null),
             factoryVoice: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveVoiceSettings(store, f.slug)])),
             globalKeyHint: store.data.settings.globalKeyHint, keyConfigured: Boolean(resolveApiKey(store, env).key), keySource: resolveApiKey(store, env).source, perFactoryKeysActive: false, mock: env.BEAST_MOCK === "1" },
+          whatsapp: whatsappPanelState(store, env),
           runLog: store.all("runLog").slice(-100),
         });
       }

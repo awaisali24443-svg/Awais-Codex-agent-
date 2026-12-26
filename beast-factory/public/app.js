@@ -140,6 +140,31 @@ function render() {
     : "Not configured yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on server) or set GEMINI_API_KEY in server env.";
   renderLog();
   renderProjects(); renderMines();
+  renderWhatsApp();
+}
+// WhatsApp front door panel: configured or exactly which env names are
+// missing (names only, never values), webhook URL for Meta, allowlist
+// count, recent inbound/outbox log, setup checklist.
+function renderWhatsApp() {
+  const el = $("#whatsappPanel"); if (!el) return;
+  const w = state.whatsapp;
+  if (!w) { el.innerHTML = '<p class="muted">WhatsApp status unavailable in this deployment.</p>'; return; }
+  const webhookUrl = location.origin + w.webhookPath;
+  const statusBadge = w.configured
+    ? '<span class="badge ok">configured — commands + replies live</span>'
+    : `<span class="badge warn">not configured — missing: ${esc(w.missing.join(", "))}</span>`;
+  const inbound = (w.recentInbound || []).map((m) =>
+    `<div class="voice-note">⬅ ${esc(String(m.at || "").slice(0, 16).replace("T", " "))} · ${esc(m.from)}${m.allowed ? "" : ' <span class="badge bad">not allowlisted</span>'} — “${esc(m.text)}”</div>`).join("");
+  const outbox = (w.recentOutbox || []).map((o) =>
+    `<div class="voice-note">➡ ${esc(String(o.at || "").slice(0, 16).replace("T", " "))} · ${esc(o.to)} · <span class="badge ${o.status === "sent" ? "ok" : o.status === "failed" ? "bad" : "warn"}">${esc(o.status)}</span> ${esc(o.kind)} — “${esc(String(o.text).slice(0, 140))}”${o.error ? `<br><small class="err">${esc(o.error)}</small>` : ""}</div>`).join("");
+  el.innerHTML = `
+    <p>${statusBadge}</p>
+    <p class="muted">Official WhatsApp Business Cloud API only — koi QR/linked-device bridge nahi (number ban ka risk). Commands quota-free hain: <code>status</code> · <code>quota</code> · <code>task code: …</code> · <code>run code</code> · <code>madad</code>. Mission done/blocked par notification jayegi.</p>
+    <p class="muted">Webhook URL (Meta mein paste karo):<br><code>${esc(webhookUrl)}</code></p>
+    <p class="muted">Allowlist: ${w.allowlistCount} number(s)${w.allowlistCount ? "" : " — khaali hai, koi command nahi chalegi (honest default)"}. Env: ${Object.entries(w.present).map(([k, v]) => `${v ? "✓" : "✗"} ${esc(k)}`).join(" · ")}</p>
+    ${w.configured ? "" : `<details><summary>Setup checklist — Awais ko kya dena hai (tafseel WHATSAPP-SETUP.md)</summary><ol>${w.setupSteps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`}
+    ${inbound ? `<h4>Recent inbound</h4>${inbound}` : '<p class="muted">Abhi koi WhatsApp message nahi aaya.</p>'}
+    ${outbox ? `<h4>Outbox (replies + notifications)</h4>${outbox}` : ""}`;
 }
 let logShowAll = false;
 function renderLog() {

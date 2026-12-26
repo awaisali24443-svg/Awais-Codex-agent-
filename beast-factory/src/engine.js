@@ -9,7 +9,7 @@ const TRANSITIONS = { queued: ["running", "blocked"], running: ["verify", "queue
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
 export class Engine {
-  constructor(store) { this.store = store; this.inFlight = new Set(); } // missions this process is running right now
+  constructor(store) { this.store = store; this.inFlight = new Set(); this.onTransition = null; } // missions this process is running right now; onTransition(mission, to) optional hook (WhatsApp notifications), set by server
 
   // ---- quota -------------------------------------------------------------
   quotaUsed(lane, day = today()) {
@@ -112,6 +112,11 @@ export class Engine {
     if (!canTransition(mission.status, to)) throw new Error(`illegal transition ${mission.status} -> ${to}`);
     const m = this.store.update("missions", mission.id, { status: to, ...patch });
     this.store.log("mission.transition", { missionId: mission.id, from: mission.status, to });
+    // Notification hook (WhatsApp done/blocked): fire-and-forget here; the
+    // server tracks the promise and awaits it before answering, so a
+    // serverless freeze cannot silently drop the send. Hook errors never
+    // break the transition itself.
+    if (this.onTransition) { try { this.onTransition(m, to); } catch {} }
     return m;
   }
 

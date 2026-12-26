@@ -72,6 +72,14 @@ Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified +
 - Mission par voice note record/playback, transcript browser se — quota zero. ✅ UI
 - Jo browser mic nahi de sakta, UI saaf kehti hai — fake feature nahi. Asal mic test Awais ke phone par baqi. ⏳
 
+## H2. WhatsApp Front Door (fix #4, 2026-12-26)
+- Sirf **official WhatsApp Business Cloud API** (Meta Graph API). QR/linked-device bridge 🔒 kabhi nahi — number ban ka risk. ✅ code
+- Webhook `/api/whatsapp/webhook`: hub challenge + HMAC signature check + sender allowlist (khaali allowlist = koi nahi). ✅ tests
+- Commands quota-free (EN + Roman Urdu): `status`/`hal`, `factories`, `quota`, `task code: <kaam>`, `run code`/`chalao`, `madad`. Sirf `run` mission ki wahi 1 request leta hai. ✅ tests
+- Mission done/blocked/failed par allowlist numbers ko notification; duplicate webhook dobara nahi chalta. ✅ tests
+- Token/number na ho to jawab outbox mein `not-configured` likha jata hai — fake "sent" kabhi nahi; Settings panel mein missing env names + webhook URL + log dikhta hai. ✅
+- ⏳ Live test baqi: Awais ko Meta app + business number + permanent token + app secret + verify token + apna allowlist number dena hai (exact steps `WHATSAPP-SETUP.md`). Pehle Meta ke test number par, asal personal number kabhi nahi.
+
 ## I. Engine (deterministic factory, probabilistic workers)
 - State machine: illegal transition refuse. Leased idempotent queue + heartbeat + checkpoint resume. ✅
 - Code factory sole writer per project; parallel sirf read-only (Research/QA/Security). ✅
@@ -112,7 +120,7 @@ Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified +
 1. ✅ **Postgres database** — Neon live, `storage: postgres`, proof mission redeploy ke baad bhi zinda
 2. ✅ **Antigravity backend + frontend** — live DONE 2026-12-26 (1 request, 8 steps, 3 skills); Builder default Antigravity, Helium backup; files download variants wired, live re-test baqi
 3. 🔄 **503 auto-recovery** — code+tests done (72/72), busy model par khud switch + complete; deploy + live-test baqi
-4. ⏳ **WhatsApp front door** — jo baghair token bane wo, baqi Awais se chahiye wala hissa saaf
+4. 🔄 **WhatsApp front door** — code+tests done (84/84), official Cloud API, baghair token honest `not-configured`; deploy + Awais ka Meta setup/number/token baqi (`WHATSAPP-SETUP.md`)
 5. ⏳ **Voice phone test** — Awais ke phone par exact steps ke saath
 - Har fix: tests → deploy (Allow card Awais ka) → live verify → agli fix.
 
@@ -133,7 +141,7 @@ Last updated: 2026-12-26 (Fix 1 Postgres live, Fix 2 Antigravity live-verified +
 ## R. Agle Bade Faisle (Awais ke)
 - Pehla asal client project kab aur kaun sa?
 - Boilerplate TypeScript mein banana hai ya zero-dep hi rakhen?
-- WhatsApp ke liye number/token ka bandobast.
+- WhatsApp ke liye Meta app + alag business number + permanent token ka bandobast (`WHATSAPP-SETUP.md`); pehle test number par.
 - Voice phone test ka result.
 
 ---
