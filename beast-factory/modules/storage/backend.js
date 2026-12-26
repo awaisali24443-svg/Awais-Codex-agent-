@@ -50,12 +50,21 @@ export class Store {
     writeFileSync(tmp, JSON.stringify(this.data, null, 1));
     renameSync(tmp, this.path); // atomic: suspension mid-write cannot corrupt
   }
-  insert(coll, rec) { const r = { id: randomUUID(), createdAt: new Date().toISOString(), ...rec }; this.data[coll].push(r);
+  insert(coll, rec) {
+    // id/createdAt are store-owned: a caller record can never override them
+    // (previously {...defaults, ...rec} let any rec silently forge a chosen
+    // id or backdate createdAt, corrupting identity/merge invariants).
+    const { id: _ignoredId, createdAt: _ignoredCreatedAt, ...rest } = rec || {};
+    const r = { ...rest, id: randomUUID(), createdAt: new Date().toISOString() };
+    this.data[coll].push(r);
     const cap = COLLECTION_CAPS[coll]; if (cap && this.data[coll].length > cap) this.data[coll] = this.data[coll].slice(-cap);
     this.save(); return r; }
   get(coll, id) { return this.data[coll].find((r) => r.id === id) || null; }
   all(coll, filter = () => true) { return this.data[coll].filter(filter); }
-  update(coll, id, patch) { const r = this.get(coll, id); if (!r) return null; Object.assign(r, patch, { updatedAt: new Date().toISOString() }); this.save(); return r; }
+  update(coll, id, patch) {
+    const r = this.get(coll, id); if (!r) return null;
+    const { id: _ignoredId, createdAt: _ignoredCreatedAt, ...rest } = patch || {}; // identity fields are immutable
+    Object.assign(r, rest, { updatedAt: new Date().toISOString() }); this.save(); return r; }
   log(type, detail = {}) { // append-only audit trail
     const entry = { id: randomUUID(), at: new Date().toISOString(), type, ...detail };
     this.data.runLog.push(entry); if (this.data.runLog.length > 500) this.data.runLog = this.data.runLog.slice(-500); // cap (Helium)
@@ -105,7 +114,11 @@ export function redactDbError(err, databaseUrl) {
   return msg.replace(/postgres(ql)?:\/\/\S+/gi, "[DATABASE_URL]").slice(0, 300);
 }
 
-const clone = (v) => JSON.parse(JSON.stringify(v));
+// clone(undefined) must not throw: mergeRecord copies locally-DELETED
+// fields (value undefined) — JSON.stringify(undefined) is undefined and
+// JSON.parse(undefined) throws, which previously crashed the whole
+// Postgres persist on such a merge.
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 // Key-order-insensitive equality: jsonb does not preserve key order, so a
 // plain JSON.stringify compare reports false differences after a round-trip.
 const canonical = (v) => Array.isArray(v) ? v.map(canonical)

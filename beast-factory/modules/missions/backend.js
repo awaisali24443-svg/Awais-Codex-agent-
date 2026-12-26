@@ -94,6 +94,7 @@ export class Engine {
     if (typeof objective !== "string" || !objective.trim()) throw new Error("objective is required");
     if (title.trim().length > 200) throw new Error("title too long (max 200 characters)");
     if (objective.trim().length > 4000) throw new Error("objective too long (max 4000 characters)");
+    if (context == null) context = ""; // JSON clients commonly send null for "no context"
     if (typeof context !== "string") throw new Error("context must be text");
     if (context.length > 20000) throw new Error("context too long (max 20000 characters)");
     if (!["task", "change-request", "regression", "team-service"].includes(kind)) throw new Error(`unknown mission kind: ${kind}`);
@@ -129,8 +130,9 @@ export class Engine {
 
   transition(mission, to, patch = {}) {
     if (!canTransition(mission.status, to)) throw new Error(`illegal transition ${mission.status} -> ${to}`);
+    const from = mission.status; // capture BEFORE update: store.update mutates the same object, so reading mission.status afterwards logged from===to
     const m = this.store.update("missions", mission.id, { status: to, ...patch });
-    this.store.log("mission.transition", { missionId: mission.id, from: mission.status, to });
+    this.store.log("mission.transition", { missionId: mission.id, from, to });
     // Notification hook (WhatsApp done/blocked): fire-and-forget here; the
     // server tracks the promise and awaits it before answering, so a
     // serverless freeze cannot silently drop the send. Hook errors never
@@ -243,7 +245,7 @@ export class Engine {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (!["blocked", "failed"].includes(m.status)) throw new Error(`only blocked/failed missions can be requeued (this one is ${m.status})`);
-    if ((m.requestCount || 0) >= 2) throw new Error("request cap reached (1 request + 1 repair already spent) — add a new mission instead");
+    if ((m.requestCount || 0) >= 2) { const e = new Error("request cap reached (1 request + 1 repair already spent) — add a new mission instead"); e.statusCode = 429; throw e; }
     const switchTo = modelId == null ? null : validateModelChoice(modelId); // allowlist
     const patch = { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null, antigravity: null };
     if (switchTo) { patch.modelId = switchTo; patch.resolvedModelId = switchTo; patch.modelSource = "recovery-switch"; }
