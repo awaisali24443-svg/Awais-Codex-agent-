@@ -287,3 +287,11 @@ test("hardening2-8: authed healthz carries storeBytes + collection counts; publi
     assert.ok("whatsappDedupe" in diag.collections && "artifacts" in diag.collections);
   } finally { app.close(); }
 });
+
+test("vercel.json applies security headers to static-served paths too", async () => {
+  const { readFileSync } = await import("node:fs");
+  const cfg = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  const keys = cfg.headers[0].headers.map((h) => h.key);
+  for (const k of ["Content-Security-Policy", "Permissions-Policy", "Cross-Origin-Opener-Policy", "X-Frame-Options"])
+    assert.ok(keys.includes(k), k);
+});
