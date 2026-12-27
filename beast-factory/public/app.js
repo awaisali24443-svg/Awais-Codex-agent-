@@ -214,6 +214,19 @@ function setActiveTab(tab) {
   });
 }
 document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => b.onclick = () => { setActiveTab(b.dataset.tab); closeDrawer(); });
+// Desktop sidebar layout (round 3): Sections menu lives INSIDE the
+// sidebar flow at >=860px so nothing fixed overlays the specialist
+// list; on mobile it moves back outside (fixed bottom nav must escape
+// the transformed drawer). Specialist list scrolls in its own region.
+const desktopMq = window.matchMedia("(min-width: 860px)");
+function placeSectionsMenu() {
+  const nav = $("#mobileNav"), side = $("#sidebar"), foot = side?.querySelector(".side-foot");
+  if (!nav || !side) return;
+  if (desktopMq.matches) { if (nav.parentElement !== side) side.insertBefore(nav, foot); nav.dataset.placed = "sidebar"; }
+  else if (nav.parentElement === side) { side.after(nav); nav.dataset.placed = "mobile"; }
+}
+placeSectionsMenu();
+desktopMq.addEventListener?.("change", placeSectionsMenu);
 setActiveTab("work");
 const statusBadgeClass = (s) => s === "done" ? "ok" : ["blocked", "failed"].includes(s) ? "bad" : s === "verify" ? "warn" : "";
 // Run THAT queued mission by id (never just "next in factory"), toast
@@ -860,7 +873,9 @@ function renderProjects() {
   if (!state.projects?.length) { el.innerHTML = '<p class="muted">No client projects yet — create the first one above.</p>'; return; }
   el.innerHTML = state.projects.map((p) => {
     const client = state.clients.find((c) => c.id === p.clientId);
-    const ms = state.missions.filter((m) => m.projectId === p.id);
+    const allMs = state.missions.filter((m) => m.projectId === p.id);
+    const ms = allMs.filter((m) => m.status !== "superseded");
+    const supersededCount = allMs.length - ms.length;
     const done = ms.filter((m) => m.status === "done").length;
     const approved = (gate) => state.approvals?.some((a) => a.projectId === p.id && a.gate === gate);
     const deployApproved = approved("deploy");
@@ -870,7 +885,7 @@ function renderProjects() {
     const pushReady = pushMissing.length === 0;
     const draftLabel = handoverDraftLabel(p, done, ms.length);
     return `<div class="mission"><strong>${esc(p.name)}</strong> <span class="badge">${esc(p.stage)}</span>
-      <small>${esc(client?.name || "")}${client?.business ? " · " + esc(client.business) : ""} · features: ${esc((p.intake?.features || []).join(", ") || "—")} · tasks ${done}/${ms.length} done · spec ${approved("spec") ? "approved ✓" : "not approved"} · deploy ${approved("deploy") ? "approved ✓" : "not approved"}</small>
+      <small>${esc(client?.name || "")}${client?.business ? " · " + esc(client.business) : ""} · features: ${esc((p.intake?.features || []).join(", ") || "—")} · tasks ${done}/${ms.length} done${supersededCount ? ` · ${supersededCount} superseded duplicate(s) (recorded, not counted)` : ""} · spec ${approved("spec") ? "approved ✓" : "not approved"} · deploy ${approved("deploy") ? "approved ✓" : "not approved"}</small>
       <div class="acts">
         <button data-pipe="${p.id}" class="primary small">▶ Run pipeline</button>
         ${approved("spec") ? "" : `<button data-gate="${p.id}:spec">✓ Approve spec</button>`}

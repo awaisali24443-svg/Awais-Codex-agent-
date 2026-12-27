@@ -11,7 +11,7 @@ import { redactSecrets } from "../security/backend.js";
 // aborts instead of double-spending.
 export const uniqueWorkerId = (base = "main-office") => `${base}:${randomUUID().slice(0, 8)}`;
 
-export const STATUSES = ["queued", "running", "verify", "done", "blocked", "failed"];
+export const STATUSES = ["queued", "running", "verify", "done", "blocked", "failed", "superseded"];
 // Provider-side failure (no model output was produced): 503 / UNAVAILABLE /
 // high demand / overloaded / timeout. Single source of truth for recovery
 // eligibility — UI, pipeline and requeue all use this, never ad-hoc regexes
@@ -95,7 +95,7 @@ export function workerRepairEligible(m) {
   if (!isWorkerBlocked(m) || isVerifyReject(m)) return false;
   return (m.workerRepairCount || 0) < WORKER_REPAIR_CAP;
 }
-const TRANSITIONS = { queued: ["running", "blocked"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed"], blocked: ["queued"], failed: ["queued"], done: [] };
+const TRANSITIONS = { queued: ["running", "blocked", "superseded"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed"], blocked: ["queued", "superseded"], failed: ["queued", "superseded"], done: [], superseded: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
 export class Engine {
@@ -248,6 +248,24 @@ export class Engine {
     // break the transition itself.
     if (this.onTransition) { try { this.onTransition(m, to); } catch {} }
     return m;
+  }
+
+  // Mark a stale duplicate pipeline mission superseded by the verified
+  // same-stage mission (2026-12-27 live: objective wording change made
+  // planning create a 2nd Deploy task; repair verified the original and
+  // the duplicate stayed queued, project stuck at 6/7). Recorded, never
+  // deleted, terminal — counts exclude it, UI notes it honestly.
+  supersedeMission(missionId, { byMissionId = null, reason = "" } = {}) {
+    const m = this.store.get("missions", missionId);
+    if (!m) throw new Error("mission not found");
+    if (m.status === "superseded") return m;
+    const out = this.transition(m, "superseded", {
+      supersededBy: byMissionId, supersededAt: new Date().toISOString(),
+      supersededReason: String(reason || "duplicate of verified same-stage mission").slice(0, 500),
+      lease: null, nextRetryAt: null,
+    });
+    this.store.log("mission.superseded", { missionId, byMissionId });
+    return out;
   }
 
   claimNext(workerId, { factory = null, projectId = null, leaseMs = 120000 } = {}) {

@@ -66,18 +66,53 @@ function setStage(store, project, stage) {
 // Objectives reference the verified upstream artifacts that buildContextPack
 // injects at run time (artifact chaining) — QA/Security/Video/Deploy never
 // get only a feature-name list again.
+export const PIPELINE_SINGLETONS = ["architect", "qa", "security", "deploy", "video"];
 export function planMissions(engine, project) {
   const features = project.intake?.features?.length ? project.intake.features : ["Core dashboard"];
   const created = [];
-  const add = (factory, title, objective, context = "") =>
-    created.push(engine.createMission({ projectId: project.id, factory, title, objective, context }).mission);
+  // Stable pipeline identity (2026-12-27 live duplicate): reuse the
+  // existing project mission for each stage regardless of objective
+  // wording — objective text is NOT identity. Singleton factories match
+  // by factory; code matches by feature title. New missions carry a
+  // stable pipeline idempotency key. Repair requeues the same mission;
+  // planning never creates a duplicate active pipeline task.
+  const existing = () => engine.store.all("missions", (m) => m.projectId === project.id && m.status !== "superseded");
+  const add = (factory, title, objective, context = "", keyPart = factory) => {
+    const prior = existing().find((m) => m.factory === factory
+      && (PIPELINE_SINGLETONS.includes(factory) || m.title === title));
+    if (prior) { created.push(prior); return; }
+    created.push(engine.createMission({ projectId: project.id, factory, title, objective, context,
+      idempotencyKey: `pipeline:${project.id}:${keyPart}` }).mission);
+  };
   add("architect", `Spec: ${project.name}`, `Complete architecture for ${project.name}: data model, tenancy, auth, screens, build order, risks.`, JSON.stringify(project.intake));
-  for (const f of features) add("code", `Build: ${f}`, `Build feature "${f}" for ${project.name} from the golden boilerplate, following the verified Architect spec in the upstream artifacts. Observable outcome + tests.`, `Feature of ${project.name}. Features: ${features.join(", ")}`);
+  features.forEach((f, i) => add("code", `Build: ${f}`, `Build feature "${f}" for ${project.name} from the golden boilerplate, following the verified Architect spec in the upstream artifacts. Observable outcome + tests.`, `Feature of ${project.name}. Features: ${features.join(", ")}`, `code:${i}:${f.trim().toLowerCase().slice(0, 80)}`));
   add("qa", `QA: ${project.name}`, `Walk every claimed feature as a first-time user, second tenant, phone layout, negative cases. Check against the verified upstream artifacts (spec + build evidence), not feature names.`, `Features to walk: ${features.join(", ")}`);
   add("security", `Security: ${project.name}`, `Audit auth, tenant isolation, secrets, RLS defaults and public claims for ${project.name} against the verified upstream artifacts.`, `Features in scope: ${features.join(", ")}`);
   add("deploy", `Deploy check: ${project.name}`, `Prepare deploy checklist and smoke-test plan for ${project.name} from the verified upstream artifacts (spec, build, QA, security, video). Complete when checklist + smoke plan + rollback note are ready; execution is the Push to GitHub button after verification. Do not block awaiting approval or env details when recorded gate state shows them settled.`, `Features shipping: ${features.join(", ")}`);
   add("video", `Handover video: ${project.name}`, `Training video script + captions plan for ${project.name} client handover, based on the verified build artifacts.`, `Features to show: ${features.join(", ")}`);
   return created;
+}
+
+// Existing-data cleanup, honest + recorded: when a verified (done)
+// same-stage mission exists, extra queued/blocked/failed duplicates of
+// that stage are marked superseded (reason + supersededBy), never
+// deleted. Running/verify duplicates are left alone (work in flight).
+export function reconcileProjectDuplicates(engine, projectId) {
+  const store = engine.store;
+  const ms = store.all("missions", (m) => m.projectId === projectId);
+  const superseded = [];
+  for (const factory of PIPELINE_SINGLETONS) {
+    const stage = ms.filter((m) => m.factory === factory && m.status !== "superseded");
+    const verified = stage.find((m) => m.status === "done");
+    if (!verified) continue;
+    for (const dup of stage) {
+      if (dup.id === verified.id || !["queued", "blocked", "failed"].includes(dup.status)) continue;
+      engine.supersedeMission(dup.id, { byMissionId: verified.id,
+        reason: `stale duplicate ${factory} task superseded by verified mission "${verified.title}"` });
+      superseded.push(dup.id);
+    }
+  }
+  return superseded;
 }
 
 // Stage only ever moves forward (Helium defect: re-running the pipeline
@@ -148,6 +183,8 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   let project = store.get("projects", projectId);
   if (!project) throw new Error("project not found");
   const report = { projectId, steps: [], nextAction: null };
+  const stale = reconcileProjectDuplicates(engine, projectId);
+  if (stale.length) report.steps.push(`superseded ${stale.length} stale duplicate task(s) already covered by a verified same-stage mission (recorded, not deleted)`);
   const missions = planMissions(engine, project);
   report.steps.push(`planned ${missions.length} missions`);
   // Explicit pipeline run = retry: requeue this project's blocked/failed
@@ -241,12 +278,12 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
     }
     return null;
   };
-  const unfinished = (factories) => projectMissions().filter((m) => factories.includes(m.factory) && m.status !== "done");
+  const unfinished = (factories) => projectMissions().filter((m) => factories.includes(m.factory) && !["done", "superseded"].includes(m.status));
   const waiting = (msg, next) => { report.steps.push(msg); if (next) report.nextAction = next; return finish(); };
 
   project = advanceStage(store, project, "spec");
   if (await runFactory("architect") === "step") return finish();
-  const arch = projectMissions().find((m) => m.factory === "architect");
+  const arch = projectMissions().find((m) => m.factory === "architect" && m.status !== "superseded");
   if (arch?.status !== "done")
     return waiting(`waiting: spec mission is ${arch?.status || "missing"}${arch?.blockedReason ? " — " + arch.blockedReason : ""}`,
       report.nextAction || "Use the ↻ Requeue & run / Repair & requeue button on the spec mission card, then ▶ Run pipeline button");
@@ -277,7 +314,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
     else return waiting("waiting: deploy approval", "Click ✓ Approve deploy button, then ▶ Run pipeline button");
   }
   if (await runFactory("deploy") === "step") return finish();
-  const dep = projectMissions().find((m) => m.factory === "deploy");
+  const dep = projectMissions().find((m) => m.factory === "deploy" && m.status !== "superseded");
   if (dep?.status !== "done")
     return waiting(`waiting: deploy check is ${dep?.status || "missing"}${dep?.blockedReason ? " — " + dep.blockedReason : ""}`,
       report.nextAction || "Click Repair & requeue on the Deploy mission card (project panel), then ▶ Run pipeline button; after verify, ⬆ Push to GitHub button");
@@ -296,12 +333,14 @@ export function generateHandover(store, projectId, { persist = false } = {}) {
   const p = store.get("projects", projectId);
   if (!p) throw new Error("project not found");
   const client = store.get("clients", p.clientId);
-  const missions = store.all("missions", (m) => m.projectId === projectId);
+  const allMissions = store.all("missions", (m) => m.projectId === projectId);
+  const missions = allMissions.filter((m) => m.status !== "superseded");
+  const supersededCount = allMissions.length - missions.length;
   const doneCount = missions.filter((m) => m.status === "done").length;
   const draft = STAGES.indexOf(p.stage) < STAGES.indexOf("handover");
   const bundle = {
     project: p.name, client: client?.name, generatedAt: new Date().toISOString(),
-    stage: p.stage, draft, doneCount, totalCount: missions.length,
+    stage: p.stage, draft, doneCount, totalCount: missions.length, supersededCount,
     label: draft
       ? `DRAFT — ${doneCount}/${missions.length} missions done, stage ${p.stage} (not final handover)`
       : `Final handover — ${doneCount}/${missions.length} missions done, stage ${p.stage}`,

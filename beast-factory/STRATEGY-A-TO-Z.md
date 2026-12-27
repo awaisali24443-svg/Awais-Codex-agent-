@@ -419,3 +419,49 @@ Fixes:
 - Tests 226 -> 230 (`test/hardening-round2.test.js` + layout assertion
   updated): gate injection, auto-repair to verify, cap + human-decision
   surfacing, layout/UI markers.
+
+## Hardening round 3 — duplicate repair task + desktop specialist list (2026-12-27)
+
+Live evidence: browser retest passed end-to-end (Deploy repair -> verify
+-> handover -> Push + PR #1), residuals: project 6/7 done with an extra
+queued Deploy mission (Deploy "2 active"), desktop left specialist list
+not visible/clickable under Sections menu.
+
+Root cause (duplicate): planMissions ran on every pipeline run and the
+Deploy objective text had changed in round 2; objective was part of the
+idempotency key, so planning created a second Deploy mission beside the
+blocked original. Repair correctly requeued the original; the duplicate
+stayed queued forever.
+
+Research basis (checked 2026-12-27): retries must carry the same logical
+identity — one stable idempotency key per intended effect, generated
+outside the retried path, attempts recorded durably
+(https://woml.org/blog/retry-safe-api-workflows/ ;
+https://blog.codewithfaisal.com/articles/background-job-idempotent-retries).
+Sidebar: fixed header/footer + flexible scrolling middle needs
+flex:1 + min-height:0 + overflow-y:auto on the list, and no fixed
+overlay reserving space via giant padding
+(https://www.simmanchith.com/how-to/html-css/scrolling-flexbox-overflowing-content.html ;
+https://css.dev/how-to/dashboard-layout).
+
+Fixes:
+- Stable pipeline identity: planMissions reuses the existing project
+  mission for each stage (singleton factories architect/qa/security/
+  deploy/video by factory; code by feature title) regardless of
+  objective wording, and stamps new missions with
+  `pipeline:<projectId>:<factory>[:feature]` idempotency keys. Repair
+  always requeues the same mission; planning never creates a duplicate
+  active pipeline task.
+- Stale duplicates already in live data: `reconcileProjectDuplicates`
+  runs at pipeline start — when a verified (done) same-stage mission
+  exists, extra queued/blocked/failed duplicates are marked
+  `superseded` with recorded reason + supersededBy id (never deleted,
+  never silently). Project counts exclude superseded from the
+  denominator and show an honest "N superseded duplicate(s)" note.
+  Superseded is terminal; merge rank keeps done supreme.
+- Desktop sidebar: Sections menu node moves into the sidebar flow at
+  >=860px (back outside on mobile, where fixed bottom nav must escape
+  the transformed drawer); sidebar is a flex column — head, specialist
+  list (flex:1, min-height:0, overflow-y:auto, overscroll contain),
+  menu, foot — no 296px padding reservation, nothing overlays the
+  list. Mobile unchanged. Look verdict remains Awais's.

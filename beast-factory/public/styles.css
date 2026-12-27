@@ -334,9 +334,6 @@ button{border-radius:999px}
   .toast{bottom:calc(84px + env(safe-area-inset-bottom))}
 }
 @media(min-width:860px){
-  #mobileNav{position:fixed;left:14px;bottom:14px;width:272px;z-index:41;
-    background:var(--panel2);border:1px solid var(--line-soft);border-radius:14px;padding:6px}
-  #sidebar{padding-bottom:300px}
   #main{margin-left:300px;margin-right:auto;max-width:760px}
 }
 .retry-line{color:var(--warn,#b45309);font-size:13px;margin-top:8px;line-height:1.5}
@@ -353,12 +350,14 @@ button{border-radius:999px}
 .decision-needed{color:var(--warn,#b45309);font-weight:600}
 @media(min-width:860px){
   #main{margin-left:300px;margin-right:0;max-width:1180px;width:calc(100% - 300px);padding:20px 28px 48px}
-  #sidebar{display:flex;flex-direction:column;overflow:hidden}
-  #factoryList{overflow-y:auto;flex:1 1 auto;min-height:0;padding-bottom:8px}
-  #sidebar .side-foot{flex:0 0 auto}
-  /* menu sits in sidebar column bottom; reserve its space in flow via
-     sidebar padding so list + foot never slide under it */
-  #sidebar{padding-bottom:296px}
+  /* Round 3: menu node is moved INTO sidebar flow (app.js
+     placeSectionsMenu) — nothing fixed overlays the specialist list.
+     Column: head, specialists (scroll region), menu, foot. */
+  #sidebar{display:flex;flex-direction:column;overflow:hidden;padding-bottom:16px}
+  #sidebar .side-head,#sidebar .side-sub{flex:0 0 auto}
+  #factoryList{overflow-y:auto;flex:1 1 auto;min-height:0;overscroll-behavior:contain;padding-bottom:8px;scrollbar-gutter:stable}
+  #sidebar #mobileNav{position:static;flex:0 0 auto;width:auto;margin:0;background:transparent;border:0;border-radius:0;padding:0}
+  #sidebar .side-foot{flex:0 0 auto;margin-top:12px}
   .simple-hero,.hero{max-width:820px;margin-left:auto;margin-right:auto}
 }
 @media(min-width:1500px){

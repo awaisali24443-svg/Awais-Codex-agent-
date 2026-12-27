@@ -105,7 +105,10 @@ test("round2-4: desktop layout markers — wide main, scrollable specialist list
   const desktop = css.slice(css.lastIndexOf("Hardening round 2 desktop layout"));
   assert.match(desktop, /#main\{margin-left:300px;margin-right:0;max-width:1180px;width:calc\(100% - 300px\)/);
   assert.match(desktop, /#factoryList\{overflow-y:auto;flex:1 1 auto/);
-  assert.match(desktop, /#sidebar\{padding-bottom:296px\}/);
+  // Round 3 superseded the 296px padding reservation (it crushed the
+  // specialist list): menu now in sidebar flow, static, no overlay.
+  assert.match(desktop, /#sidebar #mobileNav\{position:static/);
+  assert.ok(!desktop.includes("padding-bottom:296px"));
   assert.match(app, /data-worker-repair=/); assert.match(app, /data-worker-repair-project=/);
   assert.match(app, /Decision needed:/);
 });
