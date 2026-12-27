@@ -80,6 +80,21 @@ export function providerRetryWaiting(m, { now = Date.now() } = {}) {
   if (m.providerFailure.kind === "429") return false;
   return Boolean(m.nextRetryAt && now < Date.parse(m.nextRetryAt));
 }
+// Worker-BLOCKED repair (2026-12-27 live P1: Deploy worker returned
+// status=blocked claiming approval was awaited when the gate was already
+// approved; no button, pipeline looped). Distinct from provider ladder:
+// the model DID produce output, so repair = corrected context (blocker
+// reason + recorded gate state) and a bounded re-run. Hard cap 2 repair
+// rounds; never fake-verify, never infinite. Research basis: approval is
+// workflow state, escalation after failure thresholds with history
+// attached (STRATEGY-A-TO-Z.md hardening round 2).
+export const WORKER_REPAIR_CAP = 2;
+export const isWorkerBlocked = (m) => Boolean(m && ["blocked","failed"].includes(m.status)
+  && (m.workerBlocked || /^worker reported blocked:/i.test(String(m.blockedReason || ""))));
+export function workerRepairEligible(m) {
+  if (!isWorkerBlocked(m) || isVerifyReject(m)) return false;
+  return (m.workerRepairCount || 0) < WORKER_REPAIR_CAP;
+}
 const TRANSITIONS = { queued: ["running", "blocked"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed"], blocked: ["queued"], failed: ["queued"], done: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
@@ -120,7 +135,10 @@ export class Engine {
     const providerRecoveryRun = requestNumber <= PROVIDER_RETRY_CAP && Boolean(freshMission.providerRecovery?.approvedAt)
       && (freshMission.providerRecovery.approvedForRequest === requestNumber
         || (requestNumber === 3 && !freshMission.providerRecovery.approvedForRequest));
-    if (requestNumber > 2 && !providerRecoveryRun) return { ok: false, reason: `request cap: a mission gets 1 request + 1 repair request (+ bounded provider-retry ladder to ${PROVIDER_RETRY_CAP} total for structured provider failures only), no more` };
+    const workerRepairRun = Boolean(freshMission.workerRepair?.approvedAt)
+      && freshMission.workerRepair.approvedForRequest === requestNumber
+      && (freshMission.workerRepairCount || 0) <= WORKER_REPAIR_CAP;
+    if (requestNumber > 2 && !providerRecoveryRun && !workerRepairRun) return { ok: false, reason: `request cap: a mission gets 1 request + 1 repair request (+ bounded provider-retry ladder to ${PROVIDER_RETRY_CAP} total for structured provider failures, + ${WORKER_REPAIR_CAP} recorded worker-blocked repair rounds), no more` };
     const pf = this.preflight(lane, 1); // selected model's lane budget; one request = one unit
     if (!pf.ok) return pf;
     // Per-model daily cap: the lane budget is the rotation total (e.g. Brain
@@ -160,7 +178,10 @@ export class Engine {
     const providerRecoveryRun = requestCount <= PROVIDER_RETRY_CAP && Boolean(m.providerRecovery?.approvedAt)
       && (m.providerRecovery.approvedForRequest === requestCount
         || (requestCount === 3 && !m.providerRecovery.approvedForRequest));
-    if (requestCount > 2 && !providerRecoveryRun) { const e = new Error("request cap reached (1 request + 1 repair already spent; provider-retry ladder needs a recorded provider-recovery approval)"); e.statusCode = 429; throw e; }
+    const workerRepairRun = Boolean(m.workerRepair?.approvedAt)
+      && m.workerRepair.approvedForRequest === requestCount
+      && (m.workerRepairCount || 0) <= WORKER_REPAIR_CAP;
+    if (requestCount > 2 && !providerRecoveryRun && !workerRepairRun) { const e = new Error("request cap reached (1 request + 1 repair already spent; provider-retry ladder / worker-blocked repair need a recorded approval)"); e.statusCode = 429; throw e; }
     const requests = [...(m.requests || []), { n: requestCount, at: new Date().toISOString(), mock, model, modelId, lane, reason, skills }];
     const updated = this.store.update("missions", missionId, { requestCount, requests });
     this.store.log("mission.request", { missionId, requestCount, mock, model, modelId, lane, reason, skills });
@@ -205,7 +226,7 @@ export class Engine {
       clientId, projectId, factory, kind, title: title.trim(), objective: objective.trim(), context,
       status: "queued", statusAt: new Date().toISOString(), lane: f.lane, estimate, idempotencyKey: key,
       lease: null, attempts: 0, checkpoint: null, evidence: null, result: null, blockedReason: null,
-      requestCount: 0, requests: [], providerFailure: null, providerRetryCount: 0, nextRetryAt: null, verifyRejectedAt: null, skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [], antigravity: null,
+      requestCount: 0, requests: [], providerFailure: null, workerBlocked: null, workerRepairCount: 0, workerRepair: null, providerRetryCount: 0, nextRetryAt: null, verifyRejectedAt: null, skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [], antigravity: null,
       parentMissionId, rootMissionId: rootMissionId || parentMissionId || null, serviceRequestId, teamDepth, teamService,
     });
     this.store.log("mission.created", { missionId: mission.id, factory, lane: f.lane, estimate, modelId });
@@ -359,7 +380,7 @@ export class Engine {
   // it, so a stale flag can never grant recovery for a non-provider block.
   // Backoff nextRetryAt is stamped when the ladder is past first recovery
   // (requestCount>=3) and cap remains; injectable clock/random for tests.
-  blockMission(missionId, reason, { providerFailure = null, now = Date.now(), random = Math.random } = {}) {
+  blockMission(missionId, reason, { providerFailure = null, workerBlocked = null, now = Date.now(), random = Math.random } = {}) {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     const rc = m.requestCount || 0;
@@ -368,7 +389,8 @@ export class Engine {
     const nextRetryAt = pf && rc >= 3 && rc < PROVIDER_RETRY_CAP && pf.kind !== "429"
       ? new Date(now + providerRetryDelayMs(Math.max(m.providerRetryCount || 1, 1), random)).toISOString() : null;
     return this.transition(m, "blocked", { blockedReason: reason, lease: null,
-      providerFailure: pf, nextRetryAt, ...(pf ? { lastProviderFailure: pf } : {}) });
+      providerFailure: pf, nextRetryAt, workerBlocked: workerBlocked || null,
+      ...(pf ? { lastProviderFailure: pf } : {}) });
   }
   // Real-user retry: a blocked/failed mission (no key then, quota then,
   // model error then) can be queued again once the cause is fixed.
@@ -378,14 +400,19 @@ export class Engine {
   // provider-recovery requeue is allowed, then the bounded ladder
   // (rotation + backoff, cap 6 total). Project/progress are preserved —
   // same mission, same projectId. Switching itself spends NO quota.
-  requeueMission(missionId, { modelId = null, now = Date.now() } = {}) {
+  requeueMission(missionId, { modelId = null, now = Date.now(), workerRepair = false, repairContext = "" } = {}) {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (!["blocked", "failed"].includes(m.status)) throw new Error(`only blocked/failed missions can be requeued (this one is ${m.status})`);
     const switchTo = modelId == null ? null : validateModelChoice(modelId); // allowlist
     const rc = m.requestCount || 0;
     const providerRecovery = rc >= 2 && recoveryEligible(m, { now });
-    if (rc >= 2 && !providerRecovery) {
+    const workerRepairRun = workerRepair && workerRepairEligible(m);
+    if (workerRepair && isWorkerBlocked(m) && !workerRepairRun) {
+      const e = new Error(`worker-blocked repair cap reached (${WORKER_REPAIR_CAP} repair rounds spent) — a human decision or a new mission is needed, no more automatic repair`);
+      e.statusCode = 429; e.code = "worker_repair_cap"; throw e;
+    }
+    if (rc >= 2 && !providerRecovery && !workerRepairRun) {
       if (providerRetryWaiting(m, { now })) {
         const e = new Error(`provider retry waiting: backoff until ${m.nextRetryAt} (retry ${m.providerRetryCount || 0}, cap ${PROVIDER_RETRY_CAP} total requests) — requeue after that time`);
         e.statusCode = 429; e.code = "provider_retry_backoff"; e.nextRetryAt = m.nextRetryAt; throw e;
@@ -394,7 +421,17 @@ export class Engine {
       e.statusCode = 429; throw e;
     }
     const patch = { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null, antigravity: null,
-      providerFailure: null, nextRetryAt: null };
+      providerFailure: null, nextRetryAt: null, workerBlocked: null };
+    if (workerRepairRun) {
+      const round = (m.workerRepairCount || 0) + 1;
+      patch.workerRepairCount = round;
+      patch.workerRepair = { approvedAt: new Date(now).toISOString(), approvedForRequest: rc + 1, round,
+        cap: WORKER_REPAIR_CAP, cause: String(m.blockedReason || "").slice(0, 500) };
+      // Corrected context rides on the mission itself so the next context
+      // pack (and any crash-resume) carries blocker + gate state.
+      const note = String(repairContext || "").slice(0, 4000);
+      if (note) patch.context = `${m.context || ""}\n\nWORKER-BLOCKED REPAIR ROUND ${round}/${WORKER_REPAIR_CAP} — previous blocker: ${String(m.blockedReason || "").slice(0, 500)}\n${note}`.slice(-20000);
+    }
     if (providerRecovery) {
       // Ladder rotation wins over a caller-passed model: alternate models
       // (3.5 Flash Lite -> 3.1 Flash Lite -> Gemma 4 31B -> back) so a
@@ -409,7 +446,7 @@ export class Engine {
         fromRequestCount: rc, cause: String(m.blockedReason || "").slice(0, 200), modelId: target };
     } else if (switchTo) { patch.modelId = switchTo; patch.resolvedModelId = switchTo; patch.modelSource = "recovery-switch"; }
     const r = this.transition(m, "queued", patch);
-    this.store.log("mission.requeued", { missionId, was: m.blockedReason, modelId: patch.modelId || switchTo, providerRecovery,
+    this.store.log("mission.requeued", { missionId, was: m.blockedReason, modelId: patch.modelId || switchTo, providerRecovery, workerRepair: workerRepairRun, workerRepairRound: patch.workerRepairCount ?? m.workerRepairCount ?? 0,
       providerRetryCount: patch.providerRetryCount ?? m.providerRetryCount ?? 0 });
     return r;
   }

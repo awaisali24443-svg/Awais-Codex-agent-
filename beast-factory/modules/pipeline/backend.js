@@ -3,7 +3,8 @@
 //         -> handover -> maintenance. Gates need recorded approvals.
 import { runNext } from "../workers/backend.js";
 import { pushProjectToGitHub } from "../github/backend.js";
-import { recoveryEligible, providerRetryWaiting, PROVIDER_RETRY_CAP } from "../missions/backend.js";
+import { recoveryEligible, providerRetryWaiting, PROVIDER_RETRY_CAP, isWorkerBlocked, workerRepairEligible, WORKER_REPAIR_CAP } from "../missions/backend.js";
+import { buildGateState, formatGateState } from "../evidence/backend.js";
 
 export const STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
 
@@ -74,7 +75,7 @@ export function planMissions(engine, project) {
   for (const f of features) add("code", `Build: ${f}`, `Build feature "${f}" for ${project.name} from the golden boilerplate, following the verified Architect spec in the upstream artifacts. Observable outcome + tests.`, `Feature of ${project.name}. Features: ${features.join(", ")}`);
   add("qa", `QA: ${project.name}`, `Walk every claimed feature as a first-time user, second tenant, phone layout, negative cases. Check against the verified upstream artifacts (spec + build evidence), not feature names.`, `Features to walk: ${features.join(", ")}`);
   add("security", `Security: ${project.name}`, `Audit auth, tenant isolation, secrets, RLS defaults and public claims for ${project.name} against the verified upstream artifacts.`, `Features in scope: ${features.join(", ")}`);
-  add("deploy", `Deploy check: ${project.name}`, `Prepare deploy checklist and smoke test for ${project.name} from the verified upstream artifacts (spec, build, QA, security, video). Deploy itself needs Awais approval.`, `Features shipping: ${features.join(", ")}`);
+  add("deploy", `Deploy check: ${project.name}`, `Prepare deploy checklist and smoke-test plan for ${project.name} from the verified upstream artifacts (spec, build, QA, security, video). Complete when checklist + smoke plan + rollback note are ready; execution is the Push to GitHub button after verification. Do not block awaiting approval or env details when recorded gate state shows them settled.`, `Features shipping: ${features.join(", ")}`);
   add("video", `Handover video: ${project.name}`, `Training video script + captions plan for ${project.name} client handover, based on the verified build artifacts.`, `Features to show: ${features.join(", ")}`);
   return created;
 }
@@ -111,6 +112,37 @@ export function syncProjectArtifacts(store, projectId) {
   });
 }
 
+// Classify a worker-BLOCKED mission: bounded repair (false/stale blocker,
+// e.g. claiming approval that recorded gate state shows approved) vs a
+// real human decision (named input truly absent). UI + pipeline share
+// this so the exact decision/control is surfaced instead of a loop toast.
+export function classifyWorkerBlocker(store, mission, env = process.env) {
+  if (!isWorkerBlocked(mission)) return null;
+  const text = `${mission.workerBlocked?.summary || ""} ${mission.workerBlocked?.next || ""} ${mission.blockedReason || ""}`;
+  const gs = buildGateState(store, mission, env);
+  const asksApproval = /awaiting|waiting for|needs?|require[sd]?|final|production/i.test(text)
+    && /approval|approve|sign[- ]?off|env|environment|credential|secret|decision|confirm/i.test(text);
+  if (mission.factory === "deploy" && asksApproval && gs?.deployApproved && gs?.githubConfigured)
+    return { kind: "repair", reason: "blocker claims approval/env awaited, but recorded gate state shows deploy APPROVED and GitHub configured" };
+  if (/deploy approval|approval to deploy/i.test(text) && gs && !gs.deployApproved)
+    return { kind: "human-decision", decision: "Approve the deploy gate", control: "✓ Approve deploy button in the project panel, then ▶ Run pipeline button" };
+  if (/spec approval|approve (the )?spec/i.test(text) && gs && !gs.specApproved)
+    return { kind: "human-decision", decision: "Approve the spec gate", control: "✓ Approve spec button in the project panel, then ▶ Run pipeline button" };
+  if (/github.*(token|not configured|configure)/i.test(text) && gs && !gs.githubConfigured)
+    return { kind: "human-decision", decision: "Configure GitHub (server env GITHUB_TOKEN)", control: "Settings → GitHub section (Test connection button), then ▶ Run pipeline button" };
+  if (asksApproval && gs?.specApproved && gs?.deployApproved)
+    return { kind: "repair", reason: "blocker asks approval, but recorded gate state shows spec and deploy gates APPROVED" };
+  if (!workerRepairEligible(mission))
+    return { kind: "human-decision", decision: `Worker-blocked repair cap (${WORKER_REPAIR_CAP} rounds) spent — decide: ${String(mission.workerBlocked?.next || mission.blockedReason || "review blocker").slice(0, 300)}`,
+      control: "mission card in the specialist board (blocker text), then create a new task in the composer if still needed" };
+  return { kind: "repair", reason: "worker-reported blocker gets one bounded repair round with corrected context" };
+}
+export function workerRepairContext(store, mission, env = process.env) {
+  const gs = buildGateState(store, mission, env);
+  return [formatGateState(gs, mission.factory),
+    "Repair instruction: complete the mission objective with the facts above. Do not repeat the previous blocker unless a named input is truly absent; if blocked again, name that exact missing input in summary and next."].filter(Boolean).join("\n");
+}
+
 export async function runProjectPipeline(engine, projectId, opts = {}) {
   const store = engine.store;
   let project = store.get("projects", projectId);
@@ -131,10 +163,18 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
       report.nextAction = `waiting: provider retry at ${m.nextRetryAt} [${m.factory}] — Run pipeline again after that time`;
       continue;
     }
+    const cls = classifyWorkerBlocker(store, m, opts.env || process.env);
+    if (cls?.kind === "human-decision") {
+      report.steps.push(`decision needed [${m.factory}] "${m.title}": ${cls.decision}`);
+      report.nextAction = `Decision needed: ${cls.decision} — use the ${cls.control}`;
+      continue;
+    }
     try {
       const recover = recoveryEligible(m, { now: nowMs });
-      const rq = engine.requeueMission(m.id, { now: nowMs }); // rotation picks the model
-      report.steps.push(`requeued ${m.factory}: ${m.title}${recover ? ` (provider recovery → ${rq.modelId})` : ""}`);
+      const repair = cls?.kind === "repair";
+      const rq = engine.requeueMission(m.id, { now: nowMs, workerRepair: repair,
+        repairContext: repair ? workerRepairContext(store, m, opts.env || process.env) : "" });
+      report.steps.push(`requeued ${m.factory}: ${m.title}${recover ? ` (provider recovery → ${rq.modelId})` : ""}${repair ? ` (worker-blocked repair round ${rq.workerRepairCount}/${WORKER_REPAIR_CAP}: ${cls.reason})` : ""}`);
     } catch (e) {
       report.steps.push(`could not requeue ${m.factory}: ${m.title} — ${e.message}`);
     }
@@ -162,7 +202,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
       const held = projectMissions().find((m) => m.factory === factory && m.status === "verify");
       if (held) {
         report.steps.push(`waiting: verify ${factory} mission "${held.title}" (evidence in Verify column — pipeline does not self-certify)`);
-        report.nextAction = `Verify & close [${factory}] "${held.title}", then Run pipeline again`;
+        report.nextAction = `Click ✓ Verify & close on [${factory}] "${held.title}" mission card, then ▶ Run pipeline button`;
         return "held";
       }
       const running = projectMissions().find((m) => m.factory === factory && m.status === "running");
@@ -171,15 +211,21 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
         report.nextAction = `Wait for [${factory}] "${running.title}", then Run pipeline again`;
         return "held";
       }
-      if (stepBudget <= 0) { report.nextAction = "Run pipeline again for the next mission (step mode)"; return "step"; }
+      if (stepBudget <= 0) { report.nextAction = "Click ▶ Run pipeline button for the next mission (step mode)"; return "step"; }
       const r = await runNext(engine, { ...opts, factory, projectId }); // ONLY this project's missions
       if (!r.ok && r.reason === "queue_empty") return null;
       stepBudget--;
       if (!r.ok) {
         report.steps.push(`${factory}: ${r.reason}${r.detail ? " — " + r.detail : ""}`);
+        const blockedNow = store.get("missions", r.mission?.id) || projectMissions().find((m) => m.factory === factory && m.status === "blocked");
+        const clsNow = blockedNow ? classifyWorkerBlocker(store, blockedNow, opts.env || process.env) : null;
         report.nextAction = r.reason === "antigravity_running"
-          ? `Antigravity sandbox chal raha hai [${factory}] — thodi dair baad Run pipeline again`
-          : `Blocked [${factory}] mission: provider-recovery requeue on its card rotates model (bounded ladder, backoff), or Run pipeline again after nextRetryAt, then verify`;
+          ? `Antigravity sandbox chal raha hai [${factory}] — thodi dair baad ▶ Run pipeline button dabao`
+          : clsNow?.kind === "human-decision"
+            ? `Decision needed: ${clsNow.decision} — use the ${clsNow.control}`
+            : clsNow?.kind === "repair"
+              ? `Worker-blocked [${factory}]: click Repair & requeue button on its mission card (project panel), or ▶ Run pipeline button auto-repairs once (cap ${WORKER_REPAIR_CAP} rounds)`
+              : `Blocked [${factory}] mission: click Switch model, requeue & run button on its card (bounded ladder, backoff), or ▶ Run pipeline button after nextRetryAt, then ✓ Verify & close`;
         return "held";
       }
       const fresh = store.get("missions", r.mission.id);
@@ -190,7 +236,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
         continue;
       }
       report.steps.push(`waiting: verify ${factory} mission "${fresh.title}"${fresh.evidence?.status === "partial" ? " (partial — auto-verify refused)" : ""}`);
-      report.nextAction = `Verify & close [${factory}] "${fresh.title}", then Run pipeline again`;
+      report.nextAction = `Click ✓ Verify & close on [${factory}] "${fresh.title}" mission card, then ▶ Run pipeline button`;
       return "held";
     }
     return null;
@@ -203,11 +249,11 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   const arch = projectMissions().find((m) => m.factory === "architect");
   if (arch?.status !== "done")
     return waiting(`waiting: spec mission is ${arch?.status || "missing"}${arch?.blockedReason ? " — " + arch.blockedReason : ""}`,
-      report.nextAction || "Complete the spec mission, then Run pipeline again");
+      report.nextAction || "Use the ↻ Requeue & run / Repair & requeue button on the spec mission card, then ▶ Run pipeline button");
   project = advanceStage(store, project, "spec-approval");
   if (!hasApproval(store, projectId, "spec") && STAGES.indexOf(store.get("projects",projectId).stage) <= STAGES.indexOf("spec-approval")) {
     if (opts.autoApprove) approveGate(store, projectId, "spec", opts.approver || "Awais (demo)");
-    else return waiting("waiting: spec approval", "Approve spec gate, then Run pipeline again");
+    else return waiting("waiting: spec approval", "Click ✓ Approve spec button, then ▶ Run pipeline button");
   }
   project = advanceStage(store, project, "build");
   // Build first, alone: QA/Security/Video are gated until ALL code is done,
@@ -216,7 +262,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   const codePending = unfinished(["code"]);
   if (codePending.length)
     return waiting(`waiting: ${codePending.length} build mission(s) not done (${codePending.map((m) => `${m.factory}:${m.status}`).join(", ")}) — QA/Security/Video gated until build is verified`,
-      report.nextAction || "Verify build missions, then Run pipeline again");
+      report.nextAction || "Click ✓ Verify & close on each build mission card, then ▶ Run pipeline button");
   project = advanceStage(store, project, "qa");
   for (const factory of ["qa", "security", "video"]) {
     if (await runFactory(factory) === "step") return finish();
@@ -224,23 +270,23 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   const pending = unfinished(["qa", "security", "video"]);
   if (pending.length)
     return waiting(`waiting: ${pending.length} QA/security/video mission(s) not done (${pending.map((m) => `${m.factory}:${m.status}`).join(", ")})`,
-      report.nextAction || "Verify QA/security/video missions, then Run pipeline again");
+      report.nextAction || "Click ✓ Verify & close on the QA/security/video mission cards (or Repair & requeue on a blocked card), then ▶ Run pipeline button");
   project = advanceStage(store, project, "deploy-approval");
   if (!hasApproval(store, projectId, "deploy") && STAGES.indexOf(store.get("projects",projectId).stage) <= STAGES.indexOf("deploy-approval")) {
     if (opts.autoApprove) approveGate(store, projectId, "deploy", opts.approver || "Awais (demo)");
-    else return waiting("waiting: deploy approval", "Approve deploy gate, then Run pipeline again");
+    else return waiting("waiting: deploy approval", "Click ✓ Approve deploy button, then ▶ Run pipeline button");
   }
   if (await runFactory("deploy") === "step") return finish();
   const dep = projectMissions().find((m) => m.factory === "deploy");
   if (dep?.status !== "done")
     return waiting(`waiting: deploy check is ${dep?.status || "missing"}${dep?.blockedReason ? " — " + dep.blockedReason : ""}`,
-      report.nextAction || "Complete the deploy check, then Run pipeline again");
+      report.nextAction || "Click Repair & requeue on the Deploy mission card (project panel), then ▶ Run pipeline button; after verify, ⬆ Push to GitHub button");
   syncProjectArtifacts(store, projectId);
   const handover = generateHandover(store, projectId, { persist: true });
   project = advanceStage(store, project, "handover");
   report.steps.push("handover bundle generated");
   report.handover = handover;
-  report.nextAction = "Handover bundle tayyar hai — client ko do, phir maintenance change requests yahin se";
+  report.nextAction = "Handover bundle tayyar hai — ⬆ Push to GitHub button se push/PR karo, phir Handover bundle button se client ko do";
   return finish();
 }
 

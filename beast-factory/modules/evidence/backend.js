@@ -71,6 +71,28 @@ export function formatTeamContext(responses) {
     (r.evidence.length ? `\nEvidence: ${r.evidence.join("; ")}` : "")).join("\n---\n");
 }
 
+// Recorded gate state injected into EVERY project mission pack
+// (2026-12-27 live P1: Deploy worker claimed "awaiting Awais final
+// deployment approval" while deploy gate was approved — it was never
+// told). Approval is workflow state read from the store, not something
+// the model may guess. GitHub configured is boolean only, never token.
+export function buildGateState(store, mission, env = process.env) {
+  if (!mission.projectId) return null;
+  const approved = (gate) => store.all("approvals",
+    (a) => a.projectId === mission.projectId && a.gate === gate && a.decision === "approved").length > 0;
+  const project = store.get("projects", mission.projectId);
+  return { specApproved: approved("spec"), deployApproved: approved("deploy"),
+    githubConfigured: Boolean(env.GITHUB_TOKEN), stage: project?.stage || null };
+}
+export function formatGateState(gs, factory) {
+  if (!gs) return "";
+  const lines = [
+    `RECORDED GATE STATE (system truth — never contradict it, never ask for an approval marked approved): spec gate ${gs.specApproved ? "APPROVED" : "not approved"}; deploy gate ${gs.deployApproved ? "APPROVED" : "not approved"}; GitHub ${gs.githubConfigured ? "configured" : "not configured (push = dry-run preview)"}; project stage ${gs.stage || "unknown"}.`,
+  ];
+  if (factory === "deploy") lines.push(
+    "DEPLOY MISSION CONTRACT: your deliverable is the deploy CHECKLIST + SMOKE-TEST PLAN prepared from verified upstream artifacts. Execution is the separate Push to GitHub button in the project panel, clicked by Awais after this mission is verified — you do not deploy, push, or need production env values. This mission is COMPLETE (status done) when checklist + smoke plan + rollback note are ready. Return status blocked ONLY for a named input that is truly absent from the upstream artifacts, and name that exact input; awaiting approval or env details is NOT a valid blocker when the gate state above shows approval recorded / GitHub configured.");
+  return lines.join("\n");
+}
 export function buildContextPack(store, mission, env = process.env) {
   const f = factoryBySlug(mission.factory);
   const project = mission.projectId ? store.get("projects", mission.projectId) : null;
@@ -83,7 +105,9 @@ export function buildContextPack(store, mission, env = process.env) {
   const upstreamContext = formatUpstreamContext(upstreamArtifacts);
   const teamResponses = buildTeamResponses(store, mission);
   const teamContext = formatTeamContext(teamResponses);
+  const gateState = buildGateState(store, mission, env);
   return {
+    gateState, gateStateText: formatGateState(gateState, mission.factory),
     upstreamArtifacts, upstreamContext, teamResponses, teamContext,
     skills, skillsGuidance: skillsGuidanceBlock(skills),
     factory: f.slug, contract: f.mission, rules: f.rules, lane: mission.lane,
@@ -224,5 +248,5 @@ export function rawReplySnippet(text, apiKey = "") {
   return s.length > 300 ? `${s.slice(0, 300)}…` : s;
 }
 export function buildPrompt(pack) {
-  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):\n${pack.upstreamContext}\n` : ""}${pack.teamContext && !pack.checkTarget ? `TEAM RESPONSES (teammates already helped — build on these, do not redo them):\n${pack.teamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
+  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):\n${pack.upstreamContext}\n` : ""}${pack.teamContext && !pack.checkTarget ? `TEAM RESPONSES (teammates already helped — build on these, do not redo them):\n${pack.teamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.gateStateText ? `${pack.gateStateText}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
 }

@@ -273,6 +273,10 @@ function missionActs(m) {
       ? `<button data-requeue="${m.id}"${dis}>${wait ? esc(waitLabel) : "↻ Requeue &amp; run"}</button>` : "",
     ["blocked", "failed"].includes(m.status) && providerish && (rc < 3 || m.recoveryEligible || wait > 0)
       ? `<button data-recover="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "Switch model, requeue &amp; run"}</button>` : "",
+    m.workerRepairEligible && m.workerBlocker?.kind === "repair"
+      ? `<button data-worker-repair="${m.id}" class="primary small">Repair &amp; requeue (${m.workerRepairCount || 0}/${m.workerRepairCap || 2})</button>` : "",
+    m.workerBlocker?.kind === "human-decision"
+      ? `<span class="decision-needed">Decision needed: ${esc(m.workerBlocker.decision)} — use the ${esc(m.workerBlocker.control)}</span>` : "",
   ].join("");
 }
 let lastRenderedFactory = null;
@@ -374,6 +378,7 @@ function render() {
   });
   document.querySelectorAll("[data-requeue]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.requeue), null, b));
   document.querySelectorAll("[data-recover]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.recover, { modelId: "flash-lite-3-5" }), null, b));
+  document.querySelectorAll("[data-worker-repair]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.workerRepair, { workerRepair: true }), null, b));
   document.querySelectorAll("[data-poll]").forEach((b) => b.onclick = () => act(async () => {
     const r = await api(`/api/missions/${b.dataset.poll}/poll`, { method: "POST", body: "{}" }); await load();
     toast(r.ok ? "Antigravity finished — in Verify column." : r.reason === "antigravity_running" ? "Antigravity sandbox still working — auto-polling continues, no extra request spent." : `Poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "antigravity_running");
@@ -860,7 +865,7 @@ function renderProjects() {
     const approved = (gate) => state.approvals?.some((a) => a.projectId === p.id && a.gate === gate);
     const deployApproved = approved("deploy");
     const ghConfigured = Boolean(state.settings?.githubConfigured);
-    const blockedMs = ms.filter((m) => ["blocked", "failed"].includes(m.status) && (m.recoveryEligible || (m.requestCount || 0) < 2 || retryWaitMs(m.nextRetryAt)));
+    const blockedMs = ms.filter((m) => ["blocked", "failed"].includes(m.status) && (m.recoveryEligible || m.workerRepairEligible || m.workerBlocker || (m.requestCount || 0) < 2 || retryWaitMs(m.nextRetryAt)));
     const pushMissing = pushMissingFor(ms, deployApproved);
     const pushReady = pushMissing.length === 0;
     const draftLabel = handoverDraftLabel(p, done, ms.length);
@@ -877,7 +882,13 @@ function renderProjects() {
       ${pushReady ? (ghConfigured ? '<small>GitHub configured ✓ — push auto-creates a private repo.</small>' : '<small>GitHub not configured — push is a dry-run preview, nothing is pushed.</small>') : `<small class="push-missing">Push locked — missing: ${esc(pushMissing.join("; "))}.</small>`}
       ${p.github?.url ? `<div class="ev">GitHub: <a href="${safeUrl(p.github.url)}" target="_blank" rel="noopener">${esc(p.github.owner || "")}/${esc(p.github.repo || "")}</a> · branch ${esc(p.github.branch || "")} · commit ${esc(String(p.github.commitSha || "").slice(0, 12))}${p.github.pr ? ` · <a href="${safeUrl(p.github.pr.url)}" target="_blank" rel="noopener">PR #${esc(p.github.pr.number)} (${esc(p.github.pr.state || "open")})</a>` : ""}</div>` : ""}
       ${p.github?.prError ? `<div class="err">PR nahi ban saka: ${esc(p.github.prError)} — repo/branch push ho chuka hai, PR GitHub par manually banao.</div>` : ""}
-      ${blockedMs.map((m) => { const wait = retryWaitMs(m.nextRetryAt); return `<div class="ev">⚠ ${esc(m.factory)} blocked: ${esc(String(m.blockedReason || "").slice(0, 160))}${wait ? `<br><span class="retry-line">waiting: provider retry at ${esc(m.nextRetryAt)} · retry ${m.providerRetryCount || 0}/${m.providerRetryCap || 6} · ${esc(retryCountdown(m.nextRetryAt))}</span>` : ""} <button data-recover-project="${m.id}" class="primary small" ${wait ? `disabled title="Provider backoff — ${esc(retryCountdown(m.nextRetryAt))}"` : ""}>${wait ? `Retry at ${new Date(m.nextRetryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Switch model, requeue &amp; run"}</button></div>`; }).join("")}
+      ${blockedMs.map((m) => { const wait = retryWaitMs(m.nextRetryAt);
+        const ctl = m.workerBlocker?.kind === "human-decision"
+          ? `<br><span class="decision-needed">Decision needed: ${esc(m.workerBlocker.decision)} — use the ${esc(m.workerBlocker.control)}</span>`
+          : m.workerRepairEligible && m.workerBlocker?.kind === "repair"
+            ? ` <button data-worker-repair-project="${m.id}" class="primary small">Repair &amp; requeue (${m.workerRepairCount || 0}/${m.workerRepairCap || 2})</button>`
+            : ` <button data-recover-project="${m.id}" class="primary small" ${wait ? `disabled title="Provider backoff — ${esc(retryCountdown(m.nextRetryAt))}"` : ""}>${wait ? `Retry at ${new Date(m.nextRetryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Switch model, requeue &amp; run"}</button>`;
+        return `<div class="ev">⚠ ${esc(m.factory)} blocked: ${esc(String(m.blockedReason || "").slice(0, 160))}${wait ? `<br><span class="retry-line">waiting: provider retry at ${esc(m.nextRetryAt)} · retry ${m.providerRetryCount || 0}/${m.providerRetryCap || 6} · ${esc(retryCountdown(m.nextRetryAt))}</span>` : ""}${ctl}</div>`; }).join("")}
       <div class="voice-row"><input id="cr-${p.id}" placeholder="Change request — bug or new feature detail" aria-label="Change request detail" value="${esc(crDrafts[p.id]?.detail || "")}">
       <select id="crk-${p.id}" aria-label="Change request kind">${["bug", "feature", "improvement"].map((k) => `<option value="${k}" ${crDrafts[p.id]?.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select>
       <button data-cr="${p.id}">+ Change request</button></div>
@@ -908,6 +919,7 @@ function renderProjects() {
     toast(r.dryRun ? (r.note || "Dry-run preview — nothing pushed.") : `Pushed to ${r.owner}/${r.repo} · commit ${String(r.commitSha || "").slice(0, 12)}${r.pr ? ` · PR #${r.pr.number} (${r.pr.state || "open"})` : r.prError ? ` · PR failed: ${r.prError}` : ""}`, Boolean(r.prError));
   }, null, b));
   el.querySelectorAll("[data-recover-project]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.recoverProject, { modelId: "flash-lite-3-5" }), null, b));
+  el.querySelectorAll("[data-worker-repair-project]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.workerRepairProject, { workerRepair: true }), null, b));
   el.querySelectorAll("[data-report]").forEach((b) => b.onclick = () => act(async () => out(await api(`/api/projects/${b.dataset.report}/report`), "Progress report"), null, b));
   el.querySelectorAll("[data-handover]").forEach((b) => b.onclick = () => act(async () => { const r = await api(`/api/projects/${b.dataset.handover}/handover`); out(r, r.draft ? `Handover bundle — ${r.label || "DRAFT"}` : "Handover bundle"); }, null, b));
   el.querySelectorAll("[data-cr]").forEach((b) => b.onclick = () => act(async () => {

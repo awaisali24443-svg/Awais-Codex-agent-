@@ -74,10 +74,10 @@ test("batch2-3: mobile nav fixed-bottom under 859px, main clears sidebar >=860px
   assert.match(mobile, /#mobileNav\{position:fixed;left:0;right:0;bottom:0/, "fixed bottom nav on phones");
   assert.match(mobile, /env\(safe-area-inset-bottom\)/, "safe-area padding kept");
   const desktop = css.slice(css.lastIndexOf("@media(min-width:860px)"));
-  assert.match(desktop, /#main\{margin-left:300px;margin-right:auto;max-width:760px\}/, "main starts after 300px sidebar");
-  // 1024px: sidebar 300 + main min(760, 1024-300)=724 -> no overlap, fits.
-  assert.equal(Math.min(760, 1024 - 300), 724);
-  assert.ok(300 + 724 <= 1024);
+  // Hardening round 2 superseded the 760px cap (white-void evidence):
+  // main starts after the 300px sidebar and uses the remaining width.
+  assert.match(desktop, /#main\{margin-left:300px;margin-right:0;max-width:1180px;width:calc\(100% - 300px\)/);
+  assert.equal(1024 - 300, 724); assert.ok(300 + 724 <= 1024);
   // Nav lives OUTSIDE the transformed drawer, else fixed resolves against it.
   const sidebarAt = html.indexOf('id="sidebar"'), navAt = html.indexOf('id="mobileNav"');
   assert.ok(sidebarAt >= 0 && navAt > sidebarAt);

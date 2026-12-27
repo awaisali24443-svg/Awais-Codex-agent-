@@ -94,7 +94,9 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   }
   const isRepair = (mission.requestCount || 0) >= 1;
   const approvedFor = mission.providerRecovery?.approvedForRequest || ((mission.requestCount || 0) + 1);
-  const reserve = engine.reserveQuota(mission, { reason: mission.providerRecovery?.approvedAt && (mission.requestCount || 0) >= 2
+  const reserve = engine.reserveQuota(mission, { reason: mission.workerRepair?.approvedAt && mission.workerRepair.approvedForRequest === (mission.requestCount || 0) + 1
+      ? `worker-blocked repair round ${mission.workerRepair.round}/${mission.workerRepair.cap}: corrected context after worker-reported block`
+      : mission.providerRecovery?.approvedAt && (mission.requestCount || 0) >= 2
       ? (approvedFor >= 4 ? `provider-retry-${mission.providerRetryCount || approvedFor - 2}: bounded ladder after provider failure (cap ${PROVIDER_RETRY_CAP})`
         : "provider-recovery: manual requeue after provider failure (rotated model)")
       : isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission", lane: selected.lane, modelId: selected.modelId, model: selected.apiModel, modelRpd: selected.rpd });
@@ -289,7 +291,14 @@ function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, ke
     return { ok: false, reason: "invalid_evidence", errors: v.errors, autoQaRequest };
   }
   if (evidence.status === "blocked") {
-    engine.blockMission(mission.id, `worker reported blocked: ${evidence.summary}`);
+    // Structured worker-blocked flag + the worker's own next/risks, so UI
+    // and pipeline can classify repair vs human decision without parsing
+    // prose alone (2026-12-27: Deploy blocked, no control, loop toast).
+    engine.blockMission(mission.id, `worker reported blocked: ${evidence.summary}`, {
+      workerBlocked: { summary: String(evidence.summary || "").slice(0, 1000),
+        next: String(evidence.next || "").slice(0, 1000),
+        risks: (evidence.risks || []).slice(0, 10).map((r) => String(r).slice(0, 500)),
+        at: new Date().toISOString() } });
     return { ok: false, reason: "model_blocked", evidence };
   }
   engine.checkpoint(mission.id, "evidence-validated", { status: evidence.status, mock });

@@ -13,12 +13,12 @@ import { dirname, join } from "node:path";
 import { Store, today, COLLECTIONS } from "../modules/storage/backend.js";
 import { redactSecrets, createRateLimiter } from "../modules/security/backend.js";
 import { NeonStore, redactDbError } from "../modules/storage/backend.js";
-import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP } from "../modules/missions/backend.js";
+import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP, workerRepairEligible, WORKER_REPAIR_CAP } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice } from "../modules/models/backend.js";
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "../modules/voice/backend.js";
 import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
-import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover, pushProjectArtifactsToGitHub } from "../modules/pipeline/backend.js";
+import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover, pushProjectArtifactsToGitHub, classifyWorkerBlocker, workerRepairContext } from "../modules/pipeline/backend.js";
 import { githubConfigured, githubStatus, redactGithubError, createGitHubClient } from "../modules/github/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
@@ -350,6 +350,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...publicMission(m), voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
           recoveryEligible: recoveryEligible(m),
+          workerRepairEligible: workerRepairEligible(m), workerRepairCount: m.workerRepairCount || 0, workerRepairCap: WORKER_REPAIR_CAP,
+          workerBlocker: classifyWorkerBlocker(store, m, env),
           nextRetryAt: m.nextRetryAt || null, providerRetryCount: m.providerRetryCount || 0,
           providerRetryCap: PROVIDER_RETRY_CAP,
           effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) });
@@ -450,7 +452,13 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       const requeueMatch = path.match(/^\/api\/missions\/([\w-]+)\/requeue$/);
       if (requeueMatch && req.method === "POST") {
         const b = await body(req);
-        return json(res, 200, { mission: publicMission(engine.requeueMission(requeueMatch[1], { modelId: b.modelId ?? null })) });
+        const target = store.get("missions", requeueMatch[1]);
+        if (b.workerRepair) {
+          const cls = target ? classifyWorkerBlocker(store, target, env) : null;
+          if (cls?.kind === "human-decision") return json(res, 409, { error: `Decision needed: ${cls.decision} — use the ${cls.control}`, decision: cls.decision, control: cls.control });
+        }
+        return json(res, 200, { mission: publicMission(engine.requeueMission(requeueMatch[1], { modelId: b.modelId ?? null,
+          workerRepair: Boolean(b.workerRepair), repairContext: b.workerRepair && target ? workerRepairContext(store, target, env) : "" })) });
       }
       const pollMatch = path.match(/^\/api\/missions\/([\w-]+)\/poll$/);
       if (pollMatch && req.method === "POST") {

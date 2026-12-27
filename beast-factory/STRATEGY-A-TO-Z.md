@@ -373,3 +373,49 @@ assertion updated for the light-state call shape, same intent).
 - Honest limits unchanged: whole-document Postgres (no true DB
   transactions), boilerplate tenants in-memory, WhatsApp Agent payload
   shape unverified live, rate limits per-instance (above).
+
+## Hardening round 2 — worker-BLOCKED repair + gate-state injection (2026-12-27)
+
+Live evidence (19:52 PKT browser retest): Security provider-retry ladder
+completed + verified, GitHub configured/test OK, then Deploy mission
+worker-returned BLOCKED claiming awaiting final deployment approval +
+production env details despite deploy gate approved; no repair control,
+Run pipeline looped, handover/Push unreachable. Desktop: narrow main
+column, white void, specialist list covered by menu.
+
+Research basis (checked 2026-12-27): approval must be workflow state,
+not a message the agent guesses at; human intervention triggers are
+high-risk actions and exceeding failure thresholds, with run history
+attached on escalation; retries classified + capped per run so loops
+cannot burn budget (dev.to guardrails for workflow agents; agentdraft
+human-in-the-loop approval as persisted state machine; approval-gate
+design: approver sees structured state, pause/resume durable).
+
+Fixes:
+- **Gate-state injection**: every project mission context pack carries
+  recorded spec/deploy approval + GitHub-configured boolean + stage
+  (`buildGateState`/`formatGateState`, evidence module). Deploy contract
+  in prompt: deliverable = checklist + smoke-test plan + rollback note;
+  execution = Push to GitHub button after verification; blocked only
+  for a named truly-absent input. Plan objective updated to match.
+- **Worker-BLOCKED repair** (distinct from provider ladder): structured
+  `workerBlocked` flag (summary/next/risks) at block time; classifier
+  (`classifyWorkerBlocker`) separates false/stale blockers (approval
+  claimed but recorded approved -> repair) from real human decisions
+  (gate truly unapproved, GitHub unconfigured, repair cap spent ->
+  exact decision + exact button surfaced in UI/pipeline nextAction).
+  Repair = recorded round, corrected context (blocker + gate state)
+  appended to mission, hard cap 2 rounds, reserve/record caps honour
+  only the recorded approval; never fake-verify. Run pipeline
+  auto-repairs once per run; mission card + project panel show
+  "Repair & requeue (n/2)" or the decision text.
+- **Next-action honesty**: every pipeline nextAction names a clickable
+  control that exists (Verify & close / Approve spec|deploy / Repair &
+  requeue / Run pipeline / Push to GitHub buttons).
+- **Desktop layout**: >=860px main uses width beside 300px sidebar to
+  1180px (was 760px cap = white void); specialist list scrolls in its
+  own flex region with sidebar bottom padding reserving menu space (no
+  overlap). Mobile unchanged. Look verdict remains Awais's.
+- Tests 226 -> 230 (`test/hardening-round2.test.js` + layout assertion
+  updated): gate injection, auto-repair to verify, cap + human-decision
+  surfacing, layout/UI markers.
