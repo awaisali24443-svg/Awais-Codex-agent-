@@ -2,6 +2,7 @@
 // Stages: intake -> spec -> spec-approval -> build -> qa -> deploy-approval
 //         -> handover -> maintenance. Gates need recorded approvals.
 import { runNext } from "../workers/backend.js";
+import { pushProjectToGitHub } from "../github/backend.js";
 
 export const STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
 
@@ -281,4 +282,29 @@ export function clientProgressReport(store, projectId) {
     blocked: missions.filter((m) => m.status === "blocked").map((m) => ({ title: m.title, reason: m.blockedReason })),
     failed: missions.filter((m) => m.status === "failed").map((m) => ({ title: m.title, reason: m.blockedReason })),
   };
+}
+
+// GitHub push (2026-12-27): only after the deploy gate is approved, only
+// verified (done) mission artifacts, preview/dry-run when GITHUB_TOKEN is
+// absent. Explicit files may be supplied by the caller (real code files);
+// otherwise a README + verified-artifacts bundle is pushed — never raw
+// unverified output, never secrets (env inventory names only).
+export async function pushProjectArtifactsToGitHub(store, projectId, opts = {}) {
+  const p = store.get("projects", projectId);
+  if (!p) { const e = new Error("project not found"); e.statusCode = 404; throw e; }
+  let files = Array.isArray(opts.files) && opts.files.length ? opts.files : null;
+  if (!files) {
+    const done = store.all("missions", (m) => m.projectId === projectId && m.status === "done" && m.evidence);
+    if (!done.length) {
+      const e = new Error("no verified artifacts to push: complete and verify missions first");
+      e.statusCode = 409; throw e;
+    }
+    const client = store.get("clients", p.clientId);
+    files = [
+      { path: "README.md", content: `# ${p.name}\n\nClient: ${client?.name || ""}\nBuilt with WAIS Studio. Features: ${(p.intake?.features || []).join(", ")}\n\nDeploy needs Awais approval. Secrets live in server env only, never in this repo.\n` },
+      { path: "WAIS-ARTIFACTS.md", content: done.map((m) =>
+        `## ${m.factory}: ${m.title}\n\n${m.evidence.summary || ""}\n\n${(m.evidence.artifacts || []).map((a) => `- ${a}`).join("\n")}`).join("\n\n") + "\n" },
+    ];
+  }
+  return pushProjectToGitHub(store, projectId, { ...opts, files, hasDeployApproval: hasApproval });
 }

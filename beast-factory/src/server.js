@@ -17,7 +17,8 @@ import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice } from "../modules/models/backend.js";
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "../modules/voice/backend.js";
 import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
-import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover } from "../modules/pipeline/backend.js";
+import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover, pushProjectArtifactsToGitHub } from "../modules/pipeline/backend.js";
+import { githubConfigured, githubStatus, redactGithubError } from "../modules/github/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
@@ -169,7 +170,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
         // BF-09: public liveness is minimal; diagnostics need the key.
         if (!authed(req)) return json(res, 200, { ok: true, service: "beast-factory" });
-        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured });
+        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured, githubConfigured: githubConfigured(env) });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
@@ -270,7 +271,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           settings: { globalModelId: store.data.settings.globalModelId || null, factoryModels: store.data.settings.factoryModels || {},
             voice: resolveVoiceSettings(store, null),
             factoryVoice: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveVoiceSettings(store, f.slug)])),
-            globalKeyHint: store.data.settings.globalKeyHint, keyConfigured: Boolean(resolveApiKey(store, env).key), keySource: resolveApiKey(store, env).source, perFactoryKeysActive: false, mock: env.BEAST_MOCK === "1" },
+            globalKeyHint: store.data.settings.globalKeyHint, keyConfigured: Boolean(resolveApiKey(store, env).key), keySource: resolveApiKey(store, env).source, perFactoryKeysActive: false, mock: env.BEAST_MOCK === "1", githubConfigured: githubConfigured(env) },
           whatsapp: whatsappPanelState(store, env),
           teamStatus: teamBus.teamStatus(store), teamServices: teamBus.teamServices(),
           serviceRequests: teamBus.listServiceRequests(store).slice(-100),
@@ -386,6 +387,26 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (crMatch && req.method === "POST") {
         const b = await body(req);
         return json(res, 201, createChangeRequest(engine, { projectId: crMatch[1], kind: b.kind, detail: b.detail }));
+      }
+      if (path === "/api/github/status" && req.method === "GET")
+        return json(res, 200, { github: githubStatus(env) }); // boolean only, never the token
+      const ghPushMatch = path.match(/^\/api\/projects\/([\w-]+)\/github-push$/);
+      if (ghPushMatch && req.method === "POST") {
+        const b = await body(req);
+        try {
+          const r = await pushProjectArtifactsToGitHub(store, ghPushMatch[1], {
+            env, fetchImpl,
+            owner: typeof b.owner === "string" ? b.owner : undefined,
+            repo: typeof b.repo === "string" ? b.repo : undefined,
+            branch: typeof b.branch === "string" ? b.branch : undefined,
+            files: Array.isArray(b.files) ? b.files : undefined,
+            dryRun: b.dryRun === true,
+          });
+          broadcast("github", { projectId: ghPushMatch[1], dryRun: r.dryRun, repo: r.repo });
+          return json(res, 200, r);
+        } catch (e) {
+          return json(res, httpStatusForError(e), { error: redactGithubError(e, env), ...(e.code ? { code: e.code } : {}) });
+        }
       }
       const reportMatch = path.match(/^\/api\/projects\/([\w-]+)\/report$/);
       if (reportMatch && req.method === "GET") return json(res, 200, clientProgressReport(store, reportMatch[1]));

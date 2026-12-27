@@ -212,3 +212,32 @@ Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory
 ## Claude audit round (2026-12-26, 179/179)
 Fixed: boilerplate per-tenant token (hashed, issued once; shared key alone cannot pick a tenant; record id forgery closed), quota day = Pacific (Google reset), 55s run deadline (40s first call, recovery only with >=15s left), 429 classified (retryDelay + Pacific reset, no auto-retry burn), recordRequest idempotent per requestNumber + cap, double-run inFlight guard, gate approvals stage-checked + idempotent, WhatsApp dedupe pending/done (stale pending reprocessable — crash cannot lose task), voice Urdu-script commands mapped, refresh merges dirty local edits instead of overwriting.
 Honest defer: whole-document Postgres still no true DB transactions (per-table = real fix); boilerplate tenants in-memory (persist per client build); Agent provider payload shape unverified.
+
+## GitHub integration module (2026-12-27, local only — not pushed/deployed)
+- Goal: after Awais approves the deploy gate, WAIS Studio pushes verified
+  project artifacts to GitHub and reports repo URL + commit SHA; deployment
+  itself stays behind the existing deploy approval (no auto-deploy).
+- New isolated module `modules/github/` (backend/data/api/ui/test
+  descriptors, zero cross-factory imports): GitHub REST client over fetch,
+  token ONLY from server env `GITHUB_TOKEN`; never stored in the store,
+  never logged, redacted from every error; health/settings expose only
+  `githubConfigured` boolean (no token, no hint).
+- Client surface: status/configured, get repo, create repo (private by
+  default), create branch, upsert files via Contents API (create vs update
+  by existing sha), open PR, list recent workflow runs / deployments.
+  Missing token = fail closed with a clear error; pipeline push becomes a
+  dry-run preview naming repo/branch/files instead of a fake success.
+- Pipeline wiring: `pushProjectToGitHub` refuses unless the deploy gate is
+  approved for that project (409), refuses unverified/empty artifacts,
+  pushes to a named repo/branch (default branch `wais-studio/<slug>`),
+  records `project.github = {repo, branch, url, commitSha, at}` + run log.
+  HTTP: `GET /api/github/status`, `POST /api/projects/:id/github-push`
+  (access-key auth like every /api route).
+- PAT setup (Awais, later): fine-grained PAT, 90-day expiry, only the
+  repos WAIS Studio may touch; permissions Contents RW, Pull requests RW,
+  Metadata RO, plus Administration RW ONLY if WAIS Studio must create new
+  client repos. Put it in Vercel env as `GITHUB_TOKEN`, then redeploy.
+  Never paste the token in chat/code/store.
+- Honest limits: no live GitHub call has been made (no token yet); Vercel
+  deploy triggering/verification from the pushed repo is NOT wired —
+  push + workflow/deployment status read only. Live test after PAT lands.
