@@ -105,8 +105,9 @@ function projectAtDeployGate() {
   const { project } = createClientProject(store, {
     clientName: "Clinic", projectName: "Clinic Manager", intake: { features: ["Patients"] } });
   store.update("projects", project.id, { stage: "deploy-approval" });
-  store.insert("missions", { projectId: project.id, factory: "code", title: "Build: Patients",
-    status: "done", evidence: { status: "done", summary: "built", artifacts: ["app.js"] } });
+  for (const factory of ["code", "qa", "security", "video", "deploy"])
+    store.insert("missions", { projectId: project.id, factory, title: `${factory}: Patients`,
+      status: "done", evidence: { status: "done", summary: "built", artifacts: ["app.js"] } });
   return { store, project };
 }
 
@@ -134,6 +135,8 @@ test("github: approved push creates private repo, branch, files; records url+sha
     "GET /user": jsonRes(200, { login: "awais", id: 1, html_url: "https://github.com/awais" }),
     "GET /repos/awais/clinic-manager/branches/": (c) => c.path.endsWith("/main")
       ? jsonRes(200, { name: "main", commit: { sha: "base1" } }) : jsonRes(404, { message: "Branch not found" }),
+    "GET /repos/awais/clinic-manager/pulls": jsonRes(200, []),
+    "POST /repos/awais/clinic-manager/pulls": jsonRes(201, { number: 3, html_url: "https://github.com/awais/clinic-manager/pull/3", state: "open" }),
     "GET /repos/awais/clinic-manager": jsonRes(404, { message: "Not Found" }),
     "POST /user/repos": jsonRes(201, { name: "clinic-manager", full_name: "awais/clinic-manager",
       private: true, html_url: "https://github.com/awais/clinic-manager", default_branch: "main", owner: { login: "awais" } }),
@@ -147,6 +150,7 @@ test("github: approved push creates private repo, branch, files; records url+sha
   assert.equal(r.commitSha, "commit9");
   assert.equal(calls.find((c) => c.path === "/user/repos").body.private, true);
   assert.equal(store.get("projects", project.id).github.commitSha, "commit9");
+  assert.deepEqual(r.pr, { number: 3, url: "https://github.com/awais/clinic-manager/pull/3", state: "open", existing: false });
   assert.ok(!JSON.stringify(store.data).includes(FAKE), "token never enters the store");
 });
 

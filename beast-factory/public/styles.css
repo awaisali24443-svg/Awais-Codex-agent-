@@ -312,4 +312,33 @@ button{border-radius:999px}
 .menu-nav{display:flex;flex-direction:column;gap:2px}
 .menu-nav button{display:flex;gap:10px;align-items:center;background:none;border:0;padding:10px;border-radius:10px;text-align:left;cursor:pointer;color:inherit;font:inherit}
 .menu-nav button.active{background:rgba(127,127,127,.15)}
-#mobileNav{position:static}
+
+/* UI batch 2 (2026-12-27): nav + main layout fixes.
+   #mobileNav now lives OUTSIDE #sidebar in the DOM: inside the drawer its
+   fixed positioning would resolve against the transformed sidebar (a
+   transformed ancestor is the containing block for fixed descendants), so
+   a "fixed bottom" nav would slide off-screen with the closed drawer.
+   Reasoning at 360px: nav is a fixed bottom row (5 tabs, safe-area pad),
+   main keeps 96px bottom padding so content/composer clear it, toast sits
+   above it. At 1024px: sidebar is a fixed 300px column; #main starts at
+   margin-left:300px (no overlap) with max-width:760px, so used width is
+   min(760, 1024-300)=724px and wider screens cap at 760px. The menu is
+   fixed at the sidebar column's bottom; sidebar gets bottom padding so
+   the specialist list can scroll clear of it. */
+@media(max-width:859px){
+  #mobileNav{position:fixed;left:0;right:0;bottom:0;z-index:45;flex-direction:row;margin:0;
+    padding:6px 6px calc(6px + env(safe-area-inset-bottom));
+    background:var(--panel2);border-top:1px solid var(--line)}
+  #mobileNav button{flex:1;flex-direction:column;gap:2px;justify-content:center;align-items:center;
+    min-height:52px;padding:6px 2px;font-size:12px;text-align:center}
+  .toast{bottom:calc(84px + env(safe-area-inset-bottom))}
+}
+@media(min-width:860px){
+  #mobileNav{position:fixed;left:14px;bottom:14px;width:272px;z-index:41;
+    background:var(--panel2);border:1px solid var(--line-soft);border-radius:14px;padding:6px}
+  #sidebar{padding-bottom:300px}
+  #main{margin-left:300px;margin-right:auto;max-width:760px}
+}
+.retry-line{color:var(--warn,#b45309);font-size:13px;margin-top:8px;line-height:1.5}
+.push-missing{color:var(--warn,#b45309)}
+#draftCount{text-align:right;font-size:12px;margin:2px 0 0}

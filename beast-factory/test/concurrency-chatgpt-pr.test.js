@@ -124,8 +124,8 @@ test("BF-04 duplicate webhook runs once; BF-18 failed notify retries", async () 
 test("BF-17 x-forwarded-for trusted only behind known proxy", () => {
   const req = { headers: { "x-forwarded-for": "1.2.3.4, 5.6.7.8" }, socket: { remoteAddress: "9.9.9.9" } };
   assert.equal(clientIpFor(req, {}), "9.9.9.9", "bare bind: socket wins, spoof ignored");
-  assert.equal(clientIpFor(req, { VERCEL: "1" }), "1.2.3.4");
-  assert.equal(clientIpFor(req, { BEAST_TRUST_PROXY: "1" }), "1.2.3.4");
+  assert.equal(clientIpFor(req, { VERCEL: "1" }), "5.6.7.8", "last hop = platform-appended; earlier hops are client-spoofable");
+  assert.equal(clientIpFor(req, { BEAST_TRUST_PROXY: "1" }), "5.6.7.8");
 });
 
 test("BF-02 per-model RPD arbitration: last Helium unit, excess released", async () => {

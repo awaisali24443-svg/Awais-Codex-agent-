@@ -3,7 +3,7 @@
 //         -> handover -> maintenance. Gates need recorded approvals.
 import { runNext } from "../workers/backend.js";
 import { pushProjectToGitHub } from "../github/backend.js";
-import { recoveryEligible } from "../missions/backend.js";
+import { recoveryEligible, providerRetryWaiting, PROVIDER_RETRY_CAP } from "../missions/backend.js";
 
 export const STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
 
@@ -123,11 +123,18 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   // blocks (503/timeout) requeue onto 3.5 Flash Lite via the recorded
   // provider-recovery path — never a silent dead-end (2026-12-27: Security
   // 503 sat blocked while pipeline said "verify, then run again").
+  const nowMs = typeof opts.now === "function" ? opts.now() : (opts.now ?? Date.now());
   for (const m of store.all("missions", (x) => x.projectId === projectId && ["blocked", "failed"].includes(x.status))) {
+    if (providerRetryWaiting(m, { now: nowMs })) {
+      // Bounded ladder backoff: honest waiting, not a dead-end verify ask.
+      report.steps.push(`waiting: provider retry at ${m.nextRetryAt} [${m.factory}] "${m.title}" (backoff after provider failure, retry ${m.providerRetryCount || 0}, cap ${PROVIDER_RETRY_CAP} total requests)`);
+      report.nextAction = `waiting: provider retry at ${m.nextRetryAt} [${m.factory}] — Run pipeline again after that time`;
+      continue;
+    }
     try {
-      const recover = recoveryEligible(m);
-      engine.requeueMission(m.id, recover ? { modelId: "flash-lite-3-5" } : {});
-      report.steps.push(`requeued ${m.factory}: ${m.title}${recover ? " (provider recovery → 3.5 Flash Lite)" : ""}`);
+      const recover = recoveryEligible(m, { now: nowMs });
+      const rq = engine.requeueMission(m.id, { now: nowMs }); // rotation picks the model
+      report.steps.push(`requeued ${m.factory}: ${m.title}${recover ? ` (provider recovery → ${rq.modelId})` : ""}`);
     } catch (e) {
       report.steps.push(`could not requeue ${m.factory}: ${m.title} — ${e.message}`);
     }
@@ -146,6 +153,12 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   const runFactory = async (factory) => {
     let guard = 0;
     while (guard++ < 50) {
+      const backoff = projectMissions().find((m) => m.factory === factory && providerRetryWaiting(m, { now: nowMs }));
+      if (backoff) {
+        report.steps.push(`waiting: provider retry at ${backoff.nextRetryAt} [${factory}] "${backoff.title}" (backoff after provider failure)`);
+        report.nextAction = `waiting: provider retry at ${backoff.nextRetryAt} [${factory}] — Run pipeline again after that time`;
+        return "held";
+      }
       const held = projectMissions().find((m) => m.factory === factory && m.status === "verify");
       if (held) {
         report.steps.push(`waiting: verify ${factory} mission "${held.title}" (evidence in Verify column — pipeline does not self-certify)`);
@@ -166,7 +179,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
         report.steps.push(`${factory}: ${r.reason}${r.detail ? " — " + r.detail : ""}`);
         report.nextAction = r.reason === "antigravity_running"
           ? `Antigravity sandbox chal raha hai [${factory}] — thodi dair baad Run pipeline again`
-          : `Blocked [${factory}] mission: use "Switch to 3.5 Flash Lite & requeue" on its card (or Run pipeline again — provider 503/timeout blocks requeue automatically), then verify`;
+          : `Blocked [${factory}] mission: provider-recovery requeue on its card rotates model (bounded ladder, backoff), or Run pipeline again after nextRetryAt, then verify`;
         return "held";
       }
       const fresh = store.get("missions", r.mission.id);
@@ -238,8 +251,14 @@ export function generateHandover(store, projectId, { persist = false } = {}) {
   if (!p) throw new Error("project not found");
   const client = store.get("clients", p.clientId);
   const missions = store.all("missions", (m) => m.projectId === projectId);
+  const doneCount = missions.filter((m) => m.status === "done").length;
+  const draft = STAGES.indexOf(p.stage) < STAGES.indexOf("handover");
   const bundle = {
     project: p.name, client: client?.name, generatedAt: new Date().toISOString(),
+    stage: p.stage, draft, doneCount, totalCount: missions.length,
+    label: draft
+      ? `DRAFT — ${doneCount}/${missions.length} missions done, stage ${p.stage} (not final handover)`
+      : `Final handover — ${doneCount}/${missions.length} missions done, stage ${p.stage}`,
     features: p.intake?.features || [],
     evidence: missions.filter((m) => m.status === "done").map((m) => ({ factory: m.factory, title: m.title, summary: m.evidence?.summary, artifacts: m.evidence?.artifacts || [] })),
     envInventory: ["GEMINI_API_KEY (server env only)", "BEAST_ACCESS_KEY", "BEAST_VAULT_SECRET", "PORT"],
@@ -298,22 +317,45 @@ export function clientProgressReport(store, projectId) {
 // absent. Explicit files may be supplied by the caller (real code files);
 // otherwise a README + verified-artifacts bundle is pushed — never raw
 // unverified output, never secrets (env inventory names only).
+// Real push gate: deploy approval AND qa+security+video+deploy missions
+// verified (done). Dry-run preview is allowed earlier, labelled partial
+// with this missing list ("security not verified" etc.).
+export function pushGateMissing(store, projectId) {
+  const missing = [];
+  for (const factory of ["qa", "security", "video", "deploy"]) {
+    const ms = store.all("missions", (m) => m.projectId === projectId && m.factory === factory);
+    if (!ms.some((m) => m.status === "done"))
+      missing.push(`${factory} not verified${ms.length ? ` (${ms.map((m) => m.status).join(", ")})` : " (no mission)"}`);
+  }
+  return missing;
+}
 export async function pushProjectArtifactsToGitHub(store, projectId, opts = {}) {
   const p = store.get("projects", projectId);
   if (!p) { const e = new Error("project not found"); e.statusCode = 404; throw e; }
+  const missingMissions = pushGateMissing(store, projectId);
   let files = Array.isArray(opts.files) && opts.files.length ? opts.files : null;
   if (!files) {
     const done = store.all("missions", (m) => m.projectId === projectId && m.status === "done" && m.evidence);
-    if (!done.length) {
-      const e = new Error("no verified artifacts to push: complete and verify missions first");
-      e.statusCode = 409; throw e;
+    if (!done.length && !opts.dryRun) {
+      // Real push: gate error (with missing list) if incomplete, else the
+      // honest no-artifacts error. Preview may still show the bundle shape.
+      if (missingMissions.length && hasApproval(store, projectId, "deploy")) {
+        const e = new Error(`push gate incomplete: ${missingMissions.join("; ")} — verify those missions before a real push (dry-run preview is available)`);
+        e.statusCode = 409; e.code = "push_gate_incomplete"; e.missing = missingMissions; throw e;
+      }
+      if (hasApproval(store, projectId, "deploy")) {
+        const e = new Error("no verified artifacts to push: complete and verify missions first");
+        e.statusCode = 409; throw e;
+      }
+      // No approval + no artifacts: fall through with preview-shaped files;
+      // the github module refuses the real push on approval, or previews.
     }
     const client = store.get("clients", p.clientId);
     files = [
       { path: "README.md", content: `# ${p.name}\n\nClient: ${client?.name || ""}\nBuilt with WAIS Studio. Features: ${(p.intake?.features || []).join(", ")}\n\nDeploy needs Awais approval. Secrets live in server env only, never in this repo.\n` },
-      { path: "WAIS-ARTIFACTS.md", content: done.map((m) =>
-        `## ${m.factory}: ${m.title}\n\n${m.evidence.summary || ""}\n\n${(m.evidence.artifacts || []).map((a) => `- ${a}`).join("\n")}`).join("\n\n") + "\n" },
+      { path: "WAIS-ARTIFACTS.md", content: (done.length ? done.map((m) =>
+        `## ${m.factory}: ${m.title}\n\n${m.evidence.summary || ""}\n\n${(m.evidence.artifacts || []).map((a) => `- ${a}`).join("\n")}`).join("\n\n") : "No verified artifacts yet — partial preview only.") + "\n" },
     ];
   }
-  return pushProjectToGitHub(store, projectId, { ...opts, files, hasDeployApproval: hasApproval });
+  return pushProjectToGitHub(store, projectId, { ...opts, files, missingMissions, hasDeployApproval: hasApproval });
 }

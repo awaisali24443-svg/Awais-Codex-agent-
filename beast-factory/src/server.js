@@ -6,19 +6,19 @@
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeEqual, createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { Store, today } from "../modules/storage/backend.js";
 import { NeonStore, redactDbError } from "../modules/storage/backend.js";
-import { Engine, recoveryEligible } from "../modules/missions/backend.js";
+import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice } from "../modules/models/backend.js";
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "../modules/voice/backend.js";
 import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover, pushProjectArtifactsToGitHub } from "../modules/pipeline/backend.js";
-import { githubConfigured, githubStatus, redactGithubError } from "../modules/github/backend.js";
+import { githubConfigured, githubStatus, redactGithubError, createGitHubClient } from "../modules/github/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
@@ -38,11 +38,14 @@ export function httpStatusForError(e) {
 // BF-17: x-forwarded-for is only trustworthy behind a known proxy
 // (Vercel sets it; BEAST_TRUST_PROXY=1 opts in elsewhere). On a bare
 // bind any client could spoof it to dodge/frame the auth lockout, so
-// the socket address is used there.
+// the socket address is used there. Behind the proxy the LAST hop is
+// the one the platform appended — earlier hops are client-supplied and
+// spoofable, so they must never key the lockout.
 export function clientIpFor(req, env = process.env) {
   const trustProxy = env.VERCEL === "1" || env.BEAST_TRUST_PROXY === "1";
   const raw = trustProxy ? (req.headers["x-forwarded-for"] || req.socket?.remoteAddress) : req.socket?.remoteAddress;
-  return String(raw || "unknown").split(",")[0].trim();
+  const hops = String(raw || "unknown").split(",").map((x) => x.trim()).filter(Boolean);
+  return hops[hops.length - 1] || "unknown";
 }
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 import { SKILLS_DATA, isStarter, skillsForFactory } from "../modules/skills/backend.js";
@@ -59,7 +62,8 @@ export const defaultDataPath = (env = process.env) =>
   env.BEAST_DATA || (isServerless(env) ? "/tmp/beast-factory-store.json" : join(root, "data/store.json"));
 export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // BF-06: production refuses to run unauthenticated, whatever flags say.
-  const isProd = env.VERCEL === "1" || env.NODE_ENV === "production";
+  const isProd = isProductionEnv(env);
+  const effectiveMock = () => env.BEAST_MOCK === "1" && !isProd; // mock refused in production
   if (isProd && !env.BEAST_ACCESS_KEY)
     throw new Error("BEAST_ACCESS_KEY is required in production (BEAST_ALLOW_NO_AUTH is ignored there)");
   store = store || (env.DATABASE_URL
@@ -103,14 +107,23 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     authFails.set(ip, rec);
     if (authFails.size > 1000) authFails.delete(authFails.keys().next().value);
   };
+  const suppliedKey = (req) => req.headers["x-access-key"] || (req.headers.authorization || "").replace(/^Bearer /, "") || "";
   const authed = (req) => {
     const required = env.BEAST_ACCESS_KEY;
     if (!required) return !isProd && env.BEAST_ALLOW_NO_AUTH === "1"; // explicit local dev only
-    const given = req.headers["x-access-key"] || (req.headers.authorization || "").replace(/^Bearer /, "");
+    const given = suppliedKey(req);
     if (!given) return false;
-    const a = Buffer.from(String(given)), b = Buffer.from(String(required));
-    if (a.length !== b.length) return false; // byte length: timingSafeEqual throws on mismatch
+    // Hash-compare: sha256 both sides so neither length nor prefix leaks
+    // through timing, and timingSafeEqual always sees equal lengths.
+    const a = createHash("sha256").update(String(given)).digest();
+    const b = createHash("sha256").update(String(required)).digest();
     return timingSafeEqual(a, b);
+  };
+  // Public mission shape: lease token never leaves the server.
+  const publicMission = (m) => {
+    if (!m || typeof m !== "object") return m;
+    const { lease, ...rest } = m;
+    return { ...rest, lease: lease ? { owner: lease.owner, fence: lease.fence, expiresAt: lease.expiresAt, heartbeatAt: lease.heartbeatAt } : null };
   };
   const SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
     // CSP (Helium defect): same-origin only; inline styles allowed for the
@@ -169,8 +182,20 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         try { await store.ready(); }
         catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
         // BF-09: public liveness is minimal; diagnostics need the key.
-        if (!authed(req)) return json(res, 200, { ok: true, service: "beast-factory" });
-        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: env.BEAST_MOCK === "1", keyConfigured: Boolean(resolveApiKey(store, env).key), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured, githubConfigured: githubConfigured(env) });
+        // Key oracle closed: a supplied WRONG key counts toward the same
+        // lockout as /api, lockout is respected here too, and diagnostics
+        // are served only to a correct key while not locked. No min-length
+        // enforcement (would lock Awais out) — short keys surface a warning.
+        if (suppliedKey(req)) {
+          if (authLocked(req)) return json(res, 429, { ok: false, error: "too many failed access-key attempts — locked for 5 minutes" });
+          if (!authed(req)) {
+            noteAuthFail(req);
+            if (authLocked(req)) return json(res, 429, { ok: false, error: "too many failed access-key attempts — locked for 5 minutes" });
+            return json(res, 200, { ok: true, service: "beast-factory" });
+          }
+          authFails.delete(clientIp(req));
+        } else if (!authed(req)) return json(res, 200, { ok: true, service: "beast-factory" });
+        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: effectiveMock(), keyConfigured: Boolean(resolveApiKey(store, env).key), keyStrengthWarning: Boolean(env.BEAST_ACCESS_KEY && String(env.BEAST_ACCESS_KEY).length < 32), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured, githubConfigured: githubConfigured(env) });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
@@ -197,8 +222,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const raw = await rawBody(req);
         // Fail closed (Helium defect): without WHATSAPP_APP_SECRET anyone
         // could spoof webhook POSTs. Explicit dev flag is the only bypass.
-        if (!env.WHATSAPP_APP_SECRET && env.WHATSAPP_ALLOW_UNSIGNED_WEBHOOK !== "1")
-          return json(res, 503, { error: "WhatsApp Cloud webhook not configured: WHATSAPP_APP_SECRET is not set on the server (unsigned webhooks are rejected; Personal Agent poll is unaffected)" });
+        const unsignedAllowed = env.WHATSAPP_ALLOW_UNSIGNED_WEBHOOK === "1" && !isProd; // refused in production
+        if (!env.WHATSAPP_APP_SECRET && !unsignedAllowed)
+          return json(res, 503, { error: `WhatsApp Cloud webhook not configured: WHATSAPP_APP_SECRET is not set on the server (unsigned webhooks are rejected${env.WHATSAPP_ALLOW_UNSIGNED_WEBHOOK === "1" && isProd ? "; WHATSAPP_ALLOW_UNSIGNED_WEBHOOK is refused in production" : ""}; Personal Agent poll is unaffected)` });
         const sig = verifySignature(raw, req.headers["x-hub-signature-256"], env.WHATSAPP_APP_SECRET);
         if (sig === false) return json(res, 401, { error: "invalid webhook signature" });
         let payload; try { payload = JSON.parse(raw.toString("utf8") || "{}"); } catch { return json(res, 400, { error: "webhook body must be JSON" }); }
@@ -256,8 +282,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/api/state" && req.method === "GET") {
         await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []); // BF-18: state poll also drives due retries
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
-        const stripNotes = (m) => ({ ...m, voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
+        const stripNotes = (m) => ({ ...publicMission(m), voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
           recoveryEligible: recoveryEligible(m),
+          nextRetryAt: m.nextRetryAt || null, providerRetryCount: m.providerRetryCount || 0,
+          providerRetryCap: PROVIDER_RETRY_CAP,
           effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) });
         const modelUse = {};
         for (const q of store.all("quotaLedger", (x) => x.day === today() && x.status !== "released" && x.modelId)) modelUse[q.modelId] = (modelUse[q.modelId] || 0) + 1;
@@ -267,12 +295,16 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           server: { serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral() },
           models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
           effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])),
-          missions: store.all("missions").map(stripNotes), clients: store.all("clients"), projects: store.all("projects"),
+          // Latest 200 missions only (board shows newest 20/column anyway);
+          // missionsTotal lets the UI say so honestly.
+          missions: store.all("missions").slice(-200).map(stripNotes),
+          missionsTotal: store.all("missions").length,
+          clients: store.all("clients"), projects: store.all("projects"),
           changeRequests: store.all("changeRequests"), skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })), mines: skillsData.mines, skillStates,
           settings: { globalModelId: store.data.settings.globalModelId || null, factoryModels: store.data.settings.factoryModels || {},
             voice: resolveVoiceSettings(store, null),
             factoryVoice: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveVoiceSettings(store, f.slug)])),
-            globalKeyHint: store.data.settings.globalKeyHint, keyConfigured: Boolean(resolveApiKey(store, env).key), keySource: resolveApiKey(store, env).source, perFactoryKeysActive: false, mock: env.BEAST_MOCK === "1", githubConfigured: githubConfigured(env) },
+            globalKeyHint: store.data.settings.globalKeyHint, keyConfigured: Boolean(resolveApiKey(store, env).key), keySource: resolveApiKey(store, env).source, perFactoryKeysActive: false, mock: effectiveMock(), githubConfigured: githubConfigured(env) },
           whatsapp: whatsappPanelState(store, env),
           teamStatus: teamBus.teamStatus(store), teamServices: teamBus.teamServices(),
           serviceRequests: teamBus.listServiceRequests(store).slice(-100),
@@ -299,6 +331,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const b = await body(req);
         if (typeof b.name !== "string" || !b.name.trim()) return json(res, 400, { error: "artifact name is required" });
         if (b.content != null && typeof b.content !== "string") return json(res, 400, { error: "artifact content must be text" });
+        if (b.projectId != null && (typeof b.projectId !== "string" || !store.get("projects", b.projectId)))
+          return json(res, 400, { error: "projectId not found" });
+        if (b.missionId != null && (typeof b.missionId !== "string" || !store.get("missions", b.missionId)))
+          return json(res, 400, { error: "missionId not found" });
         const a = registerArtifact(store, { name: b.name, content: b.content || "",
           missionId: typeof b.missionId === "string" ? b.missionId : null,
           projectId: typeof b.projectId === "string" ? b.projectId : null,
@@ -325,9 +361,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       if (path === "/api/run-next" && req.method === "POST") {
         const b = await body(req);
-        const r = await runNext(engine, { factory: b.factory || null, projectId: typeof b.projectId === "string" ? b.projectId : null, env, fetchImpl });
+        // missionId = run THAT queued mission (409 if not queued, via runNext).
+        const r = await runNext(engine, { factory: b.factory || null,
+          projectId: typeof b.projectId === "string" ? b.projectId : null,
+          missionId: typeof b.missionId === "string" && b.missionId ? b.missionId : null, env, fetchImpl });
         broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: r.mission?.id || null });
-        return json(res, 200, { ok: r.ok, reason: r.reason || null, detail: r.detail || null, mission: r.mission || null, evidence: r.evidence || null });
+        return json(res, 200, { ok: r.ok, reason: r.reason || null, detail: r.detail || null, mission: publicMission(r.mission) || null, evidence: r.evidence || null });
       }
       const verifyMatch = path.match(/^\/api\/missions\/([\w-]+)\/verify$/);
       if (verifyMatch && req.method === "POST") {
@@ -338,12 +377,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           return json(res, 400, { error: "pass must be a boolean: true to verify & close, false to send back for repair" });
         if (b.notes != null && typeof b.notes !== "string")
           return json(res, 400, { error: "notes must be a string when provided" });
-        return json(res, 200, { mission: engine.verifyMission(verifyMatch[1], { pass: b.pass, notes: (b.notes || "").slice(0, 500) }) });
+        return json(res, 200, { mission: publicMission(engine.verifyMission(verifyMatch[1], { pass: b.pass, notes: (b.notes || "").slice(0, 500) })) });
       }
       const requeueMatch = path.match(/^\/api\/missions\/([\w-]+)\/requeue$/);
       if (requeueMatch && req.method === "POST") {
         const b = await body(req);
-        return json(res, 200, { mission: engine.requeueMission(requeueMatch[1], { modelId: b.modelId ?? null }) });
+        return json(res, 200, { mission: publicMission(engine.requeueMission(requeueMatch[1], { modelId: b.modelId ?? null })) });
       }
       const pollMatch = path.match(/^\/api\/missions\/([\w-]+)\/poll$/);
       if (pollMatch && req.method === "POST") {
@@ -352,7 +391,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         // NOT a model request: quota/requestCount do not move.
         const r = await pollAntigravityMission(engine, pollMatch[1], { env, fetchImpl });
         broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: pollMatch[1] });
-        return json(res, 200, { ok: r.ok, reason: r.reason || null, detail: r.detail || null, mission: r.mission || store.get("missions", pollMatch[1]), evidence: r.evidence || null });
+        return json(res, 200, { ok: r.ok, reason: r.reason || null, detail: r.detail || null, mission: publicMission(r.mission || store.get("missions", pollMatch[1])), evidence: r.evidence || null });
       }
       const filesMatch = path.match(/^\/api\/missions\/([\w-]+)\/files$/);
       if (filesMatch && req.method === "GET") {
@@ -377,6 +416,11 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       const pipeMatch = path.match(/^\/api\/projects\/([\w-]+)\/run-pipeline$/);
       if (pipeMatch && req.method === "POST") {
         const b = await body(req);
+        // Gate integrity: autoApprove/autoVerify over HTTP would let any
+        // key-holder self-certify gates. Demo flags only with explicit
+        // BEAST_ALLOW_DEMO_FLAGS=1 AND never in production.
+        if ((b.autoApprove || b.autoVerify) && !(env.BEAST_ALLOW_DEMO_FLAGS === "1" && !isProd))
+          return json(res, 400, { error: "autoApprove/autoVerify refused: gates need recorded human approval/verify (demo flags require BEAST_ALLOW_DEMO_FLAGS=1 outside production)" });
         return json(res, 200, await runProjectPipeline(engine, pipeMatch[1], { env, fetchImpl, autoApprove: Boolean(b.autoApprove), autoVerify: Boolean(b.autoVerify), step: Boolean(b.step) }));
       }
       const gateMatch = path.match(/^\/api\/projects\/([\w-]+)\/approve$/);
@@ -391,17 +435,28 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       if (path === "/api/github/status" && req.method === "GET")
         return json(res, 200, { github: githubStatus(env) }); // boolean only, never the token
+      if (path === "/api/github/test" && req.method === "GET") {
+        // Settings "Test connection": authed (route sits behind the access
+        // key), 10s timeout inside the GitHub client, login or redacted
+        // error only — the token never leaves the server.
+        if (!githubConfigured(env))
+          return json(res, 200, { ok: false, configured: false, error: "GitHub not configured: GITHUB_TOKEN is not set on the server (Vercel env)." });
+        try {
+          const u = await createGitHubClient({ env, fetchImpl }).getAuthenticatedUser();
+          return json(res, 200, { ok: true, configured: true, login: u.login });
+        } catch (e) {
+          return json(res, 200, { ok: false, configured: true, error: redactGithubError(e, env) });
+        }
+      }
       const ghPushMatch = path.match(/^\/api\/projects\/([\w-]+)\/github-push$/);
       if (ghPushMatch && req.method === "POST") {
         const b = await body(req);
         try {
+          // Blast radius: HTTP client cannot choose owner/repo/branch/files
+          // (that would push arbitrary content anywhere the PAT reaches).
+          // Only dryRun is honoured; target + files derive from the project.
           const r = await pushProjectArtifactsToGitHub(store, ghPushMatch[1], {
-            env, fetchImpl,
-            owner: typeof b.owner === "string" ? b.owner : undefined,
-            repo: typeof b.repo === "string" ? b.repo : undefined,
-            branch: typeof b.branch === "string" ? b.branch : undefined,
-            files: Array.isArray(b.files) ? b.files : undefined,
-            dryRun: b.dryRun === true,
+            env, fetchImpl, dryRun: b.dryRun === true,
           });
           broadcast("github", { projectId: ghPushMatch[1], dryRun: r.dryRun, repo: r.repo });
           return json(res, 200, r);
@@ -448,6 +503,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const b = await body(req);
         const m = store.get("missions", noteMatch[1]);
         if (!m) return json(res, 404, { error: "mission not found" });
+        if ((m.voiceNotes || []).length >= 20) return json(res, 409, { error: "voice note limit reached (max 20 per mission)" });
         if (b.dataUrl && String(b.dataUrl).length > 3_000_000) return json(res, 400, { error: "voice note too large (max ~2MB audio)" });
         // Only real audio data URLs are stored — anything else (e.g. a quote
         // breakout) is rejected, never rendered back into the page.
@@ -533,7 +589,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     } catch (e) {
       const status = httpStatusForError(e);
       if (status >= 500) console.error(`[${reqCtx.getStore()?.requestId}]`, redactDbError(e, env.DATABASE_URL));
-      return json(res, status, { error: status >= 500 && !/Postgres|storage|not configured/.test(e.message) ? "internal error" : redactDbError(e, env.DATABASE_URL), requestId: reqCtx.getStore()?.requestId, ...(e.code ? { code: e.code } : {}), ...(e.candidates ? { candidates: e.candidates } : {}), ...(e.missing ? { missing: e.missing } : {}), ...(e.modelFallback ? { modelFallback: e.modelFallback } : {}) });
+      return json(res, status, { error: status >= 500 && !/Postgres|storage|not configured/.test(e.message) ? "internal error" : redactDbError(e, env.DATABASE_URL), requestId: reqCtx.getStore()?.requestId, ...(e.code ? { code: e.code } : {}), ...(e.candidates ? { candidates: e.candidates } : {}), ...(e.missing ? { missing: e.missing } : {}), ...(e.nextRetryAt ? { nextRetryAt: e.nextRetryAt } : {}), ...(e.modelFallback ? { modelFallback: e.modelFallback } : {}) });
     }
   });
   const server = createServer(handler);

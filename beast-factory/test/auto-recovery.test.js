@@ -59,7 +59,7 @@ test("auto-recovery: brain 503 -> Flash Lite completes, 2 honest requests", asyn
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "architect", title: "Spec", objective: "design", modelId: "helium" });
   const { fetchImpl, calls } = fakeGemini({ "gemini-helium": 503 });
-  const r = await runNext(engine, { factory: "architect", env, fetchImpl });
+  const r = await runNext(engine, { factory: "architect", env, fetchImpl, sleepImpl: async () => {} });
   assert.equal(r.ok, true); assert.equal(r.autoRecovery.fromModelId, "helium");
   assert.equal(r.autoRecovery.toModelId, "flash-lite-3-5"); assert.equal(r.autoRecovery.cause, "503");
   const m = store.get("missions", mission.id);
@@ -77,7 +77,7 @@ test("auto-recovery: Antigravity create 503 -> Helium completes", async () => {
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "code", title: "Build", objective: "build it" }); // builder default antigravity
   const { fetchImpl } = fakeGemini({ antigravity: 503 });
-  const r = await runNext(engine, { factory: "code", env, fetchImpl, pollWindowMs: 10, pollIntervalMs: 1 });
+  const r = await runNext(engine, { factory: "code", env, fetchImpl, pollWindowMs: 10, pollIntervalMs: 1, sleepImpl: async () => {} });
   assert.equal(r.ok, true); assert.equal(r.autoRecovery.fromModelId, "antigravity");
   assert.equal(r.autoRecovery.toModelId, "helium");
   const m = store.get("missions", mission.id);
@@ -88,7 +88,7 @@ test("auto-recovery: fallback also 503 -> blocked; one manual provider-recovery 
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "architect", title: "Spec", objective: "design", modelId: "helium" });
   const { fetchImpl, calls } = fakeGemini({ "gemini-helium": 503, "gemini-3.5-flash-lite": 503 });
-  const r = await runNext(engine, { factory: "architect", env, fetchImpl });
+  const r = await runNext(engine, { factory: "architect", env, fetchImpl, sleepImpl: async () => {} });
   assert.equal(r.ok, false); assert.equal(calls.length, 2);
   const m = store.get("missions", mission.id);
   assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 2);
@@ -103,7 +103,7 @@ test("auto-recovery: 400 never retries (validation error blocks at 1 request)", 
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "architect", title: "Spec", objective: "design", modelId: "helium" });
   const { fetchImpl, calls } = fakeGemini({ "gemini-helium": 400 });
-  const r = await runNext(engine, { factory: "architect", env, fetchImpl });
+  const r = await runNext(engine, { factory: "architect", env, fetchImpl, sleepImpl: async () => {} });
   assert.equal(r.ok, false); assert.equal(calls.length, 1);
   const m = store.get("missions", mission.id);
   assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 1); assert.equal(m.autoRecovery, undefined);
@@ -113,7 +113,7 @@ test("auto-recovery: timeout retries; repair-round failure does not", async () =
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "research", title: "R", objective: "research" }); // workhorse flash-lite-3-5
   const { fetchImpl } = fakeGemini({ "gemini-3.5-flash-lite": "timeout" });
-  const r = await runNext(engine, { factory: "research", env, fetchImpl });
+  const r = await runNext(engine, { factory: "research", env, fetchImpl, sleepImpl: async () => {} });
   assert.equal(r.ok, true); assert.equal(r.autoRecovery.cause, "timed out");
   assert.equal(r.autoRecovery.toModelId, "flash-lite-3-1");
   // repair round: mission already spent 1 request, verify-reject, then 503

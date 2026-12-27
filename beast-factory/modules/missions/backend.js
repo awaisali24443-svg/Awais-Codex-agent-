@@ -19,17 +19,65 @@ export const STATUSES = ["queued", "running", "verify", "done", "blocked", "fail
 // effectiveModel!==flash-lite conditions each hid it).
 export const PROVIDER_FAILURE_RE = /Gemini API 503\b|\b503\b[^\n]*(high demand|unavailable|overloaded)|high demand|\bUNAVAILABLE\b|overloaded|timed out|timeout/i;
 export const isProviderFailure = (reason) => PROVIDER_FAILURE_RE.test(String(reason || ""));
-// A blocked/failed mission may use ONE manual provider-recovery requeue
-// (switch to 3.5 Flash Lite) even after the normal 1+repair requests were
-// both spent on provider failures with no output. Once that recovery run
-// is spent (providerRecovery.usedAt + requestCount>=3) it is gone — no
-// fourth request, ever.
-export function recoveryEligible(m) {
+export const isProductionEnv = (env = process.env) => env.VERCEL === "1" || env.NODE_ENV === "production";
+// Bounded provider-retry ladder (2026-12-27 live: Security Flash Lite 503'd
+// again on request 3 and had NO path left). Structured provider failures
+// only (503 / 429-short / timeout, no output): rotate alternate models,
+// exponential backoff 1m -> 3m -> 8m + jitter, HARD cap 6 total requests.
+// Never infinite, never for verify-rejects or other non-provider failures.
+// Basis: Google AI Studio troubleshooting — exponential backoff + jitter
+// for transient errors only (https://aistudio.google.com/docs/troubleshooting).
+export const PROVIDER_RETRY_CAP = 6;
+export const PROVIDER_RETRY_MODELS = ["flash-lite-3-5", "flash-lite-3-1", "gemma-4-31b"];
+export const PROVIDER_RETRY_BACKOFF_MS = [60_000, 180_000, 480_000];
+export function providerRetryDelayMs(providerRetryCount = 1, random = Math.random) {
+  const base = PROVIDER_RETRY_BACKOFF_MS[Math.min(Math.max(providerRetryCount - 1, 0), PROVIDER_RETRY_BACKOFF_MS.length - 1)];
+  return base + Math.floor(random() * 15_000); // jitter 0-15s
+}
+export function nextProviderRetryModel(lastModelId) {
+  const i = PROVIDER_RETRY_MODELS.indexOf(lastModelId);
+  return i < 0 ? PROVIDER_RETRY_MODELS[0] : PROVIDER_RETRY_MODELS[(i + 1) % PROVIDER_RETRY_MODELS.length];
+}
+const STRUCTURED_KINDS = ["503", "timeout", "429-short", "429"];
+export const isVerifyReject = (m) => Boolean(m?.verifyRejectedAt)
+  || /^verification failed/i.test(String(m?.blockedReason || ""))
+  || /^repair round:/i.test(String(m?.blockedReason || ""));
+// Eligibility is STRUCTURED first: workers set mission.providerFailure only
+// on the provider-error path. Legacy missions (pre-flag) fall back to the
+// blockedReason text — but a verify-reject note containing "503" must NEVER
+// grant recovery. Legacy missions already at request 3+ (live Security
+// mission, 2026-12-27) enter the ladder only on the exact system-generated
+// provider prefix "model request failed: Gemini API 503/429" — user text
+// cannot forge that blockedReason (verify-rejects are excluded above and
+// carry a different prefix). 429 model errors at cap are eligible for the
+// first recovery; only 429-short continues up the ladder. PerDay quota
+// never retries. Backoff: past the first recovery, eligible only once
+// now >= nextRetryAt.
+export function recoveryEligible(m, { now = Date.now() } = {}) {
   if (!m || !["blocked", "failed"].includes(m.status)) return false;
-  if (!isProviderFailure(m.blockedReason)) return false;
-  if ((m.requestCount || 0) >= 3) return false;
-  if (m.providerRecovery?.usedAt && (m.requestCount || 0) >= 3) return false;
+  const rc = m.requestCount || 0;
+  if (rc >= PROVIDER_RETRY_CAP) return false;
+  if (isVerifyReject(m)) return false;
+  const pf = m.providerFailure;
+  let structured = Boolean(pf && STRUCTURED_KINDS.includes(pf.kind));
+  if (structured && pf.kind === "429" && rc >= 3) structured = false; // only 429-short ladders
+  const legacyReason = String(m.blockedReason || "");
+  const legacy429 = /Gemini API 429\b/.test(legacyReason) && !/PerDay|per[- ]day/i.test(legacyReason);
+  const legacyExactProvider = /^model request failed: Gemini API (503|429)\b/.test(legacyReason)
+    && !/PerDay|per[- ]day/i.test(legacyReason);
+  const legacy = legacyExactProvider || (rc < 3 && (isProviderFailure(legacyReason) || legacy429));
+  if (!structured && !legacy) return false;
+  if (rc >= 3 && m.nextRetryAt && now < Date.parse(m.nextRetryAt)) return false; // in backoff
   return true;
+}
+// True when a structured provider block is simply waiting out its backoff
+// (pipeline reports "waiting: provider retry at ..." instead of dead-end).
+export function providerRetryWaiting(m, { now = Date.now() } = {}) {
+  if (!m || !["blocked", "failed"].includes(m.status)) return false;
+  if ((m.requestCount || 0) < 3 || (m.requestCount || 0) >= PROVIDER_RETRY_CAP) return false;
+  if (!m.providerFailure || !STRUCTURED_KINDS.includes(m.providerFailure.kind)) return false;
+  if (m.providerFailure.kind === "429") return false;
+  return Boolean(m.nextRetryAt && now < Date.parse(m.nextRetryAt));
 }
 const TRANSITIONS = { queued: ["running", "blocked"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed"], blocked: ["queued"], failed: ["queued"], done: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
@@ -68,8 +116,10 @@ export class Engine {
     if (unspent) return { ok: true, entry: unspent, reused: true, requestNumber: unspent.requestNumber };
     const requestNumber = entries.length + 1;
     const freshMission = this.store.get("missions", mission.id) || mission;
-    const providerRecoveryRun = requestNumber === 3 && Boolean(freshMission.providerRecovery?.approvedAt);
-    if (requestNumber > 2 && !providerRecoveryRun) return { ok: false, reason: "request cap: a mission gets 1 request + 1 repair request (+1 provider-failure recovery only), no more" };
+    const providerRecoveryRun = requestNumber <= PROVIDER_RETRY_CAP && Boolean(freshMission.providerRecovery?.approvedAt)
+      && (freshMission.providerRecovery.approvedForRequest === requestNumber
+        || (requestNumber === 3 && !freshMission.providerRecovery.approvedForRequest));
+    if (requestNumber > 2 && !providerRecoveryRun) return { ok: false, reason: `request cap: a mission gets 1 request + 1 repair request (+ bounded provider-retry ladder to ${PROVIDER_RETRY_CAP} total for structured provider failures only), no more` };
     const pf = this.preflight(lane, 1); // selected model's lane budget; one request = one unit
     if (!pf.ok) return pf;
     // Per-model daily cap: the lane budget is the rotation total (e.g. Brain
@@ -106,8 +156,10 @@ export class Engine {
     // same reserved request must not inflate count past the 2-cap.
     if (requestNumber && (m.requests || []).some((r) => r.n === requestNumber)) return m;
     const requestCount = requestNumber || (m.requestCount || 0) + 1;
-    const providerRecoveryRun = requestCount === 3 && Boolean(m.providerRecovery?.approvedAt);
-    if (requestCount > 2 && !providerRecoveryRun) { const e = new Error("request cap reached (1 request + 1 repair already spent)"); e.statusCode = 429; throw e; }
+    const providerRecoveryRun = requestCount <= PROVIDER_RETRY_CAP && Boolean(m.providerRecovery?.approvedAt)
+      && (m.providerRecovery.approvedForRequest === requestCount
+        || (requestCount === 3 && !m.providerRecovery.approvedForRequest));
+    if (requestCount > 2 && !providerRecoveryRun) { const e = new Error("request cap reached (1 request + 1 repair already spent; provider-retry ladder needs a recorded provider-recovery approval)"); e.statusCode = 429; throw e; }
     const requests = [...(m.requests || []), { n: requestCount, at: new Date().toISOString(), mock, model, modelId, lane, reason, skills }];
     const updated = this.store.update("missions", missionId, { requestCount, requests });
     this.store.log("mission.request", { missionId, requestCount, mock, model, modelId, lane, reason, skills });
@@ -152,7 +204,7 @@ export class Engine {
       clientId, projectId, factory, kind, title: title.trim(), objective: objective.trim(), context,
       status: "queued", statusAt: new Date().toISOString(), lane: f.lane, estimate, idempotencyKey: key,
       lease: null, attempts: 0, checkpoint: null, evidence: null, result: null, blockedReason: null,
-      requestCount: 0, requests: [], skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [], antigravity: null,
+      requestCount: 0, requests: [], providerFailure: null, providerRetryCount: 0, nextRetryAt: null, verifyRejectedAt: null, skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [], antigravity: null,
       parentMissionId, rootMissionId: rootMissionId || parentMissionId || null, serviceRequestId, teamDepth, teamService,
     });
     this.store.log("mission.created", { missionId: mission.id, factory, lane: f.lane, estimate, modelId });
@@ -273,7 +325,7 @@ export class Engine {
     if (!m) throw new Error("mission not found");
     if (m.lease?.owner !== workerId) throw new Error("lease not held by this worker");
     if (token && m.lease?.token !== token) throw new Error("lease fence mismatch: claim was taken over");
-    const done = this.transition(m, "verify", { evidence, lease: null, skillsApplied: evidence.skills_applied || null });
+    const done = this.transition(m, "verify", { evidence, lease: null, providerFailure: null, nextRetryAt: null, skillsApplied: evidence.skills_applied || null });
     this.store.log("mission.skills_applied", { missionId, skills: (evidence.skills_applied || []).map((x) => x.skill), requestCount: m.requestCount || 0 });
     return done;
   }
@@ -288,42 +340,72 @@ export class Engine {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (m.status !== "verify") throw new Error("mission is not in verify");
-    if (verdict.pass) return this.transition(m, "done", { result: { verifiedAt: new Date().toISOString(), notes: verdict.notes || "" } });
+    if (verdict.pass) return this.transition(m, "done", { providerFailure: null, nextRetryAt: null, result: { verifiedAt: new Date().toISOString(), notes: verdict.notes || "" } });
     // Repair round is spent by REQUESTS, not attempts: a crash-resume
     // increments attempts without a new request and must not eat the repair.
-    if ((m.requestCount || 0) >= 2) return this.transition(m, "failed", { blockedReason: `verification failed after repair round: ${verdict.notes || ""}` });
-    return this.transition(m, "queued", { blockedReason: `repair round: ${verdict.notes || ""}`, antigravity: null }); // one repair round only; fresh interaction if Antigravity
+    // A verify-reject is NEVER a provider failure, even if the notes
+    // mention 503: clear the structured flag and stamp the reject.
+    const rejectPatch = { providerFailure: null, nextRetryAt: null, verifyRejectedAt: new Date().toISOString() };
+    if ((m.requestCount || 0) >= 2) return this.transition(m, "failed", { ...rejectPatch, blockedReason: `verification failed after repair round: ${verdict.notes || ""}` });
+    return this.transition(m, "queued", { ...rejectPatch, blockedReason: `repair round: ${verdict.notes || ""}`, antigravity: null }); // one repair round only; fresh interaction if Antigravity
   }
-  blockMission(missionId, reason) {
+  // opts.providerFailure ({kind:"503"|"timeout"|"429-short"|"429", ...}) is
+  // set ONLY by the workers' provider-error path. Every other block clears
+  // it, so a stale flag can never grant recovery for a non-provider block.
+  // Backoff nextRetryAt is stamped when the ladder is past first recovery
+  // (requestCount>=3) and cap remains; injectable clock/random for tests.
+  blockMission(missionId, reason, { providerFailure = null, now = Date.now(), random = Math.random } = {}) {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
-    return this.transition(m, "blocked", { blockedReason: reason, lease: null });
+    const rc = m.requestCount || 0;
+    const pf = providerFailure && STRUCTURED_KINDS.includes(providerFailure.kind)
+      ? { ...providerFailure, at: new Date(now).toISOString(), requestCount: rc } : null;
+    const nextRetryAt = pf && rc >= 3 && rc < PROVIDER_RETRY_CAP && pf.kind !== "429"
+      ? new Date(now + providerRetryDelayMs(Math.max(m.providerRetryCount || 1, 1), random)).toISOString() : null;
+    return this.transition(m, "blocked", { blockedReason: reason, lease: null,
+      providerFailure: pf, nextRetryAt, ...(pf ? { lastProviderFailure: pf } : {}) });
   }
   // Real-user retry: a blocked/failed mission (no key then, quota then,
   // model error then) can be queued again once the cause is fixed.
   // Normal cap: 1 request + 1 repair. ONE exception (2026-12-27): when the
   // spent requests died on provider failure (503/timeout/overloaded, no
   // output — e.g. brain 503 then Flash Lite auto-recovery 503), a manual
-  // "Switch to 3.5 Flash Lite & requeue" is allowed as a single recorded
-  // provider-recovery run (request 3). Project/progress are preserved —
+  // provider-recovery requeue is allowed, then the bounded ladder
+  // (rotation + backoff, cap 6 total). Project/progress are preserved —
   // same mission, same projectId. Switching itself spends NO quota.
-  requeueMission(missionId, { modelId = null } = {}) {
+  requeueMission(missionId, { modelId = null, now = Date.now() } = {}) {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (!["blocked", "failed"].includes(m.status)) throw new Error(`only blocked/failed missions can be requeued (this one is ${m.status})`);
     const switchTo = modelId == null ? null : validateModelChoice(modelId); // allowlist
-    const providerRecovery = (m.requestCount || 0) >= 2 && recoveryEligible(m);
-    if ((m.requestCount || 0) >= 2 && !providerRecovery) { const e = new Error("request cap reached (1 request + 1 repair already spent) — add a new mission instead"); e.statusCode = 429; throw e; }
-    const patch = { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null, antigravity: null };
+    const rc = m.requestCount || 0;
+    const providerRecovery = rc >= 2 && recoveryEligible(m, { now });
+    if (rc >= 2 && !providerRecovery) {
+      if (providerRetryWaiting(m, { now })) {
+        const e = new Error(`provider retry waiting: backoff until ${m.nextRetryAt} (retry ${m.providerRetryCount || 0}, cap ${PROVIDER_RETRY_CAP} total requests) — requeue after that time`);
+        e.statusCode = 429; e.code = "provider_retry_backoff"; e.nextRetryAt = m.nextRetryAt; throw e;
+      }
+      const e = new Error(`request cap reached (1 request + 1 repair already spent${rc >= PROVIDER_RETRY_CAP ? `; provider-retry ladder cap ${PROVIDER_RETRY_CAP} reached` : ""}) — add a new mission instead`);
+      e.statusCode = 429; throw e;
+    }
+    const patch = { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null, antigravity: null,
+      providerFailure: null, nextRetryAt: null };
     if (providerRecovery) {
-      // Recovery run always lands on Flash Lite unless caller chose a model.
-      const target = switchTo || "flash-lite-3-5";
+      // Ladder rotation wins over a caller-passed model: alternate models
+      // (3.5 Flash Lite -> 3.1 Flash Lite -> Gemma 4 31B -> back) so a
+      // model-specific 503 streak is not retried on the same model.
+      const lastModelId = m.requests?.at(-1)?.modelId || m.resolvedModelId || m.modelId || null;
+      const target = nextProviderRetryModel(lastModelId);
+      const providerRetryCount = (m.providerRetryCount || 0) + 1;
       patch.modelId = target; patch.resolvedModelId = target; patch.modelSource = "provider-recovery";
-      patch.providerRecovery = { approvedAt: new Date().toISOString(), usedAt: new Date().toISOString(),
-        fromRequestCount: m.requestCount || 0, cause: String(m.blockedReason || "").slice(0, 200), modelId: target };
+      patch.providerRetryCount = providerRetryCount;
+      patch.providerRecovery = { approvedAt: new Date(now).toISOString(), usedAt: new Date(now).toISOString(),
+        approvedForRequest: rc + 1, providerRetryCount, rotationFrom: lastModelId,
+        fromRequestCount: rc, cause: String(m.blockedReason || "").slice(0, 200), modelId: target };
     } else if (switchTo) { patch.modelId = switchTo; patch.resolvedModelId = switchTo; patch.modelSource = "recovery-switch"; }
     const r = this.transition(m, "queued", patch);
-    this.store.log("mission.requeued", { missionId, was: m.blockedReason, modelId: patch.modelId || switchTo, providerRecovery });
+    this.store.log("mission.requeued", { missionId, was: m.blockedReason, modelId: patch.modelId || switchTo, providerRecovery,
+      providerRetryCount: patch.providerRetryCount ?? m.providerRetryCount ?? 0 });
     return r;
   }
 }

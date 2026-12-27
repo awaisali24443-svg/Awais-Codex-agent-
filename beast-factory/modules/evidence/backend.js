@@ -101,9 +101,24 @@ export function validateEvidence(ev, expectedSkills = null) {
   if (!ev || typeof ev !== "object") return { ok: false, errors: ["evidence is not an object"] };
   if (!["done", "partial", "blocked"].includes(ev.status)) errors.push("status must be done|partial|blocked");
   if (typeof ev.summary !== "string" || !ev.summary.trim()) errors.push("summary is required");
+  // Caps (hardening): oversize evidence is rejected with a clear error,
+  // never silently truncated into the store / state document.
+  if (typeof ev.summary === "string" && ev.summary.length > 8000) errors.push("summary too long (max 8000 characters)");
   if (!Array.isArray(ev.evidence) || ev.evidence.length === 0) errors.push("evidence[] must contain at least one observable proof");
   if (!Array.isArray(ev.artifacts)) errors.push("artifacts[] is required");
   if (!Array.isArray(ev.risks)) errors.push("risks[] is required");
+  const capList = (name, list, maxItems, maxChars) => {
+    if (!Array.isArray(list)) return;
+    if (list.length > maxItems) errors.push(`${name}[] too many items (max ${maxItems})`);
+    for (const x of list) {
+      if (typeof x !== "string") { errors.push(`${name}[] entries must be text`); break; }
+      if (x.length > maxChars) { errors.push(`${name}[] entry too long (max ${maxChars} characters)`); break; }
+    }
+  };
+  capList("artifacts", ev.artifacts, 100, 500);
+  capList("evidence", ev.evidence, 100, 1000);
+  capList("risks", ev.risks, 50, 500);
+  if (ev.next != null && (typeof ev.next !== "string" || ev.next.length > 1000)) errors.push("next must be text (max 1000 characters)");
   // Skills applied must be reported and must match the injected set exactly.
   // Edge: user rejected every starter and adopted none -> injected set is
   // empty, so an empty skills_applied is the honest match (previously every
@@ -111,9 +126,12 @@ export function validateEvidence(ev, expectedSkills = null) {
   if (!Array.isArray(ev.skills_applied) || (ev.skills_applied.length === 0 && !(Array.isArray(expectedSkills) && expectedSkills.length === 0))) {
     errors.push("skills_applied[] is required: report which injected skills were used and how");
   } else {
+    if (ev.skills_applied.length > 50) errors.push("skills_applied[] too many items (max 50)");
     for (const x of ev.skills_applied) {
       if (typeof x?.skill !== "string" || !x.skill.trim()) errors.push("skills_applied entry missing skill name");
+      else if (x.skill.length > 200) errors.push("skills_applied skill name too long (max 200 characters)");
       else if (typeof x?.how !== "string" || !x.how.trim()) errors.push(`skills_applied "${x.skill}" missing how it affected the output`);
+      else if (x.how.length > 1000) errors.push(`skills_applied "${x.skill}" how too long (max 1000 characters)`);
     }
     if (expectedSkills) {
       const want = expectedSkills.map((x) => x.name).sort();

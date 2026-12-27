@@ -114,7 +114,7 @@ test("antigravity: poll endpoint + files proxy + failed interaction blocks", asy
   assert.equal(r.ok, false); assert.equal(r.reason, "model_error");
   const m = store.get("missions", mission.id);
   assert.equal(m.status, "blocked"); assert.match(m.blockedReason, /sandbox exploded/);
-  assert.match(m.blockedReason, /Switch to 3\.5 Flash Lite/);
+  assert.match(m.blockedReason, /provider-recovery requeue/);
   // requeue clears interaction so repair creates a fresh one
   const rq = engine.requeueMission(m.id);
   assert.equal(rq.antigravity, null);

@@ -241,3 +241,73 @@ Honest defer: whole-document Postgres still no true DB transactions (per-table =
 - Honest limits: no live GitHub call has been made (no token yet); Vercel
   deploy triggering/verification from the pushed repo is NOT wired —
   push + workflow/deployment status read only. Live test after PAT lands.
+
+## Backend hardening batch 1 + provider-retry ladder (2026-12-27, local only — coordinator pushes once)
+
+Research decisions (sources recorded, not re-derived):
+- GitHub PR flow per REST docs https://docs.github.com/en/rest/pulls/pulls
+  (list open PRs by head `owner:branch` + base, create only if none, 422 =
+  list again) and fine-grained PAT permissions (Contents/Pull requests RW,
+  Metadata RO; Administration/Repository creation only because WAIS Studio
+  creates client repos). Token stays env-only `GITHUB_TOKEN`.
+- Vercel deploy triggering from a pushed client repo needs a separate
+  `VERCEL_TOKEN` — `GITHUB_TOKEN` is insufficient; not wired yet. Flag:
+  Vercel Hobby is non-commercial; client SaaS hosting needs a plan check
+  before selling deployments.
+- Neon per-table Postgres deferred until measured pain (whole-document
+  store + merge arbitration stands); hybrid strangler migration later,
+  not a big-bang rewrite.
+- Gemini retry per https://aistudio.google.com/docs/troubleshooting —
+  exponential backoff + jitter, transient errors only (503/429-short/
+  timeout). PerDay quota never retries.
+
+What changed:
+- `/healthz` key oracle closed: wrong supplied key counts toward lockout,
+  lockout respected, diagnostics only for correct key while unlocked;
+  hash-compare (sha256 + timingSafeEqual, no length leak); short key
+  (<32 chars) surfaces `keyStrengthWarning` instead of locking Awais out.
+  `clientIpFor` uses the LAST x-forwarded-for hop (platform-appended).
+- Gate integrity: HTTP `run-pipeline` rejects autoApprove/autoVerify
+  unless `BEAST_ALLOW_DEMO_FLAGS=1` outside production; `BEAST_MOCK` and
+  `WHATSAPP_ALLOW_UNSIGNED_WEBHOOK` refused in production (fail closed).
+- GitHub push blast radius: HTTP route ignores client owner/repo/branch/
+  files (only dryRun). Real push requires deploy approval AND
+  qa+security+video+deploy verified; dry-run preview allowed earlier,
+  labelled partial with missing list (e.g. "security not verified").
+  NOTE: live push on 2026-12-27 succeeded before Security was verified
+  under the old approval-only gate — the new gate closes that.
+  `.github/workflows/**` + `.git/**` blocked, secret scan refuses
+  credential-shaped content (path only in error), default-branch push
+  refused, 10s fetch timeout, GitHub `data.errors` preserved.
+- PR after push: ensurePullRequest (list-open -> existing, else create,
+  422 -> relist); record carries `pr {number,url,state,existing}` or
+  `prError`; PR failure never throws after files landed.
+- Duplicate repo collision: existing repo whose description is not
+  "WAIS Studio client project: <name>" (or recorded by another project)
+  is not reused — slug + `-` + projectId prefix instead; recorded repo
+  kept on re-push.
+- Caps/validation: evidence caps (summary 8000, artifacts 100x500,
+  evidence 100x1000, risks 50x500, skills how 1000), voice notes max
+  20/mission, artifact projectId/missionId must exist, `/api/state` +
+  team timeline strip lease token (timeline also voice dataUrl).
+- Recovery eligibility is structured: `mission.providerFailure` set only
+  on the workers' provider-error path; legacy text fallback only before
+  first recovery and never for verify-rejects (notes containing "503"
+  grant nothing). 429 model errors eligible at cap; PerDay never.
+- Delayed fallback: 503 sleeps 2-5s+jitter before fallback when deadline
+  leaves >=15s; Retry-After/retryDelay + quotaId parsed; 429-short may
+  delayed-fallback, 429 PerDay never. Ledger unchanged (1+1+ladder).
+- Bounded provider-retry ladder (live evidence 2026-12-27: Security
+  Flash Lite 503'd again on request 3 with no path left): structured
+  provider failures only, rotate 3.5 Flash Lite -> 3.1 Flash Lite ->
+  Gemma 4 31B -> back, backoff 1m -> 3m -> 8m + jitter stored as
+  `nextRetryAt`, hard cap 6 total requests, each attempt in quota ledger
+  (`provider-retry-N`). `recoveryEligible` only at/after `nextRetryAt`
+  past first recovery; `/api/state` exposes `nextRetryAt`,
+  `providerRetryCount`, `providerRetryCap`. Pipeline reports
+  "waiting: provider retry at <time>" during backoff. Never infinite,
+  never fake verify, non-provider failures never eligible.
+- WhatsApp webhook: max 20 messages per payload; non-allowlisted senders
+  dropped without reply.
+- Run-by-mission: `POST /api/run-next {missionId}` claims that specific
+  queued mission (lease/quota unchanged), 409 if not queued, 404 unknown.

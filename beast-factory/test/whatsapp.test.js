@@ -67,15 +67,17 @@ test("whatsapp: webhook POST bad signature 401; good signature routes command", 
   app.close();
 });
 
-test("whatsapp: allowlist empty = nobody; stranger gets refusal, no data", async () => {
+test("whatsapp: allowlist empty = nobody; stranger dropped without reply, no data", async () => {
   const { store, engine } = fresh();
   engine.createMission({ factory: "code", title: "Secret client work", objective: "x" });
   let r = await processInbound(engine, payload(AWAIS, "status"), { env: {} });
   assert.equal(r.results[0].allowed, false);
-  assert.doesNotMatch(store.all("whatsappOutbox")[0].text, /Secret client work/);
+  assert.equal(r.results[0].dropped, true);
+  assert.equal(store.all("whatsappOutbox").length, 0, "no reply to non-allowlisted sender");
   r = await processInbound(engine, payload("14155550100", "status", "wamid.2"), { env: { WHATSAPP_ALLOWED_NUMBERS: AWAIS } });
   assert.equal(r.results[0].allowed, false);
-  assert.match(store.all("whatsappOutbox")[1].text, /allowlist/);
+  assert.equal(r.results[0].dropped, true);
+  assert.equal(store.all("whatsappOutbox").length, 0, "stranger gets silence, no data");
 });
 
 test("whatsapp: commands status/quota/factories/task (EN + Roman Urdu), zero quota", async () => {

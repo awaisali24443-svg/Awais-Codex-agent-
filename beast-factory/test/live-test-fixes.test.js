@@ -40,7 +40,7 @@ test("recovery: brain-lane Security 503 + fallback 503 stays recovery-eligible, 
   const { mission } = engine.createMission({ factory: "security", title: "Security: test",
     objective: "audit", modelId: "helium", projectId: project.id });
   const { fetchImpl, calls } = scriptedGemini([503, 503, "ok"]);
-  const r1 = await runNext(engine, { factory: "security", env, fetchImpl });
+  const r1 = await runNext(engine, { factory: "security", env, fetchImpl, sleepImpl: async () => {} });
   assert.equal(r1.ok, false); assert.equal(calls.length, 2);
   const blocked = store.get("missions", mission.id);
   assert.equal(blocked.status, "blocked"); assert.equal(blocked.requestCount, 2);
@@ -52,7 +52,7 @@ test("recovery: brain-lane Security 503 + fallback 503 stays recovery-eligible, 
   assert.equal(rq.status, "queued"); assert.equal(rq.projectId, project.id, "project/progress preserved");
   assert.ok(rq.providerRecovery?.approvedAt, "provider-recovery run recorded");
 
-  const r2 = await runNext(engine, { factory: "security", env, fetchImpl });
+  const r2 = await runNext(engine, { factory: "security", env, fetchImpl, sleepImpl: async () => {} });
   assert.equal(r2.ok, true); assert.equal(calls.length, 3);
   const done = store.get("missions", mission.id);
   assert.equal(done.status, "verify"); assert.equal(done.requestCount, 3);
@@ -60,7 +60,7 @@ test("recovery: brain-lane Security 503 + fallback 503 stays recovery-eligible, 
   assert.equal(recoveryEligible(done), false);
 });
 
-test("recovery: non-provider cap still refuses; spent provider recovery never allows a fourth", async () => {
+test("recovery: non-provider cap still refuses; provider ladder allows bounded fourth, cap 6 refuses", async () => {
   const store = new Store(null); const engine = new Engine(store);
   const { mission } = engine.createMission({ factory: "security", title: "S", objective: "audit" });
   store.update("missions", mission.id, { status: "blocked", requestCount: 2,
@@ -71,6 +71,10 @@ test("recovery: non-provider cap still refuses; spent provider recovery never al
   store.update("missions", mission.id, { status: "blocked", requestCount: 3,
     blockedReason: "model request failed: Gemini API 503 high demand",
     providerRecovery: { approvedAt: "2026-12-27T00:00:00Z", usedAt: "2026-12-27T00:00:00Z" } });
+  // Bounded ladder (27 Dec live defect): request 3 provider 503 may retry
+  // on a rotated model, but the hard cap of 6 still refuses.
+  assert.equal(recoveryEligible(store.get("missions", mission.id)), true);
+  store.update("missions", mission.id, { requestCount: 6 });
   assert.equal(recoveryEligible(store.get("missions", mission.id)), false);
   assert.throws(() => engine.requeueMission(mission.id, { modelId: "flash-lite-3-5" }), /request cap/);
 });
@@ -120,7 +124,9 @@ test("settings + project UI: githubConfigured surfaces in /api/state; GitHub sec
   assert.ok(html.includes('id="githubState"') && html.includes("GitHub token settings"), "Settings GitHub section");
   assert.ok(js.includes("state.settings.githubConfigured"), "settings render reads githubConfigured");
   assert.ok(js.includes("data-github-push") && js.includes("Push to GitHub"), "push button in project UI");
-  assert.ok(js.includes('disabled title="Approve deploy gate first"'), "disabled with honest reason before approval");
+  // UI batch 2: disabled with the full missing list (qa/security/video/
+  // deploy + deploy approval), superseding the approval-only title.
+  assert.ok(js.includes('disabled title="Push locked — missing:'), "disabled with missing list before gate complete");
   assert.ok(js.includes("dry-run preview"), "not-configured = dry-run preview label");
   assert.ok(js.includes("/github-push"), "button calls the push route");
   assert.ok(js.includes("r.commitSha") && js.includes("r.owner"), "result repo + SHA shown");

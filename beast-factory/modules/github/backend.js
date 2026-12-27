@@ -57,6 +57,37 @@ function cleanPath(v) {
   }
   return s;
 }
+// Push blast-radius guards: workflow files can run arbitrary CI with repo
+// secrets, .git/** is never content. Secret scan refuses credential-shaped
+// values, listing the PATH only — the value never reaches an error/log.
+const SECRET_PATTERNS = [
+  ["github fine-grained PAT", /github_pat_[A-Za-z0-9_]{20,}/],
+  ["github token", /\bgh[pousr]_[A-Za-z0-9]{20,}\b/],
+  ["bearer token", /Bearer\s+[A-Za-z0-9._~+/=-]{20,}/],
+  ["google api key", /AIza[0-9A-Za-z_-]{20,}/],
+  ["private key", /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/],
+  ["credential assignment", /(?:^|\n)\s*(?:export\s+)?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH)[A-Za-z0-9_]*\s*[:=]\s*["']?(?!example|placeholder|changeme|your[-_]|xxx|<)[A-Za-z0-9._~+/=-]{20,}/i],
+];
+export function scanForSecrets(content) {
+  const text = String(content ?? "");
+  for (const [label, re] of SECRET_PATTERNS) if (re.test(text)) return label;
+  return null;
+}
+export function assertPushableFile(path, content) {
+  const p = cleanPath(path);
+  if (p === ".git" || p.startsWith(".git/") || p === ".github/workflows" || p.startsWith(".github/workflows/")) {
+    const e = new Error(`refused push path: ${p} (.github/workflows/** and .git/** are never pushed by WAIS Studio)`);
+    e.statusCode = 400; e.code = "blocked_push_path"; throw e;
+  }
+  if (typeof content === "string") {
+    const label = scanForSecrets(content);
+    if (label) {
+      const e = new Error(`secret scan refused push: ${p} contains a credential-shaped value (${label}) — remove it, secrets live in server env only`);
+      e.statusCode = 400; e.code = "secret_scan_refused"; throw e;
+    }
+  }
+  return p;
+}
 export const slugifyRepo = (name) =>
   String(name || "wais-studio-project").toLowerCase().replace(/[^a-z0-9_.-]+/g, "-")
     .replace(/^[-.]+|[-.]+$/g, "").slice(0, 100) || "wais-studio-project";
@@ -82,6 +113,7 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
           ...(body !== undefined ? { "content-type": "application/json" } : {}),
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        signal: AbortSignal.timeout(10_000),
       });
     } catch (err) {
       const e = new Error(`GitHub request failed: ${redactGithubError(err, env)}`);
@@ -95,6 +127,12 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
       const e = new Error(redactGithubError(`GitHub ${method} ${path} -> ${res.status}: ${detail}`, env));
       e.statusCode = res.status === 401 || res.status === 403 ? 502 : (res.status === 404 ? 404 : 502);
       e.githubStatus = res.status;
+      if (data?.errors !== undefined) {
+        // Preserve GitHub's structured errors (e.g. PR 422 detail), scrubbed.
+        try { e.errors = JSON.parse(redactGithubError(JSON.stringify(data.errors), env)); }
+        catch { e.errors = data.errors; }
+        e.githubErrors = e.errors;
+      }
       throw e;
     }
     return data;
@@ -113,7 +151,7 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
     async getRepo(owner, repo) {
       const r = await request("GET", repoPath(owner, repo));
       return { owner: r.owner?.login, name: r.name, fullName: r.full_name, private: r.private,
-        htmlUrl: r.html_url, defaultBranch: r.default_branch, cloneUrl: r.clone_url };
+        description: r.description || "", htmlUrl: r.html_url, defaultBranch: r.default_branch, cloneUrl: r.clone_url };
     },
     // Private by default — a client repo is never public by accident.
     async createRepo({ name, description = "", private: isPrivate = true, autoInit = true } = {}) {
@@ -124,7 +162,7 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
         auto_init: autoInit !== false,
       });
       return { owner: r.owner?.login, name: r.name, fullName: r.full_name, private: r.private,
-        htmlUrl: r.html_url, defaultBranch: r.default_branch };
+        description: r.description || "", htmlUrl: r.html_url, defaultBranch: r.default_branch };
     },
     async getBranch(owner, repo, branch) {
       const b = await request("GET", `${repoPath(owner, repo)}/branches/${encodeURIComponent(cleanBranch(branch))}`);
@@ -140,7 +178,7 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
     },
     // Contents API upsert: GET existing sha (update) or create fresh.
     async upsertFile(owner, repo, { path, content, message, branch } = {}) {
-      const p = cleanPath(path);
+      const p = assertPushableFile(path, content);
       if (typeof content !== "string") { const e = new Error(`file content must be text: ${p}`); e.statusCode = 400; throw e; }
       if (Buffer.byteLength(content, "utf8") > MAX_FILE_BYTES) {
         const e = new Error(`file too large for Contents API (max ${MAX_FILE_BYTES} bytes): ${p}`); e.statusCode = 400; throw e;
@@ -170,6 +208,31 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
       });
       return { number: r.number, htmlUrl: r.html_url, state: r.state };
     },
+    // PR after push (docs: https://docs.github.com/en/rest/pulls/pulls):
+    // list open PRs for head owner:branch -> base first (idempotent
+    // re-push), create only if none; a 422 on create (race / already
+    // exists) lists again before giving up.
+    async listPullRequests(owner, repo, { head, base, state = "open" } = {}) {
+      const q = new URLSearchParams({ state });
+      if (head) q.set("head", `${cleanName(owner, "owner")}:${cleanBranch(head)}`);
+      if (base) q.set("base", cleanBranch(base));
+      const r = await request("GET", `${repoPath(owner, repo)}/pulls?${q}`);
+      return (Array.isArray(r) ? r : []).map((pr) => ({ number: pr.number, url: pr.html_url, state: pr.state }));
+    },
+    async ensurePullRequest(owner, repo, { title, head, base, body = "" } = {}) {
+      const existing = await this.listPullRequests(owner, repo, { head, base });
+      if (existing.length) return { ...existing[0], existing: true };
+      try {
+        const pr = await this.createPullRequest(owner, repo, { title, head, base, body });
+        return { number: pr.number, url: pr.htmlUrl, state: pr.state, existing: false };
+      } catch (e) {
+        if (e.githubStatus === 422) {
+          const again = await this.listPullRequests(owner, repo, { head, base }).catch(() => []);
+          if (again.length) return { ...again[0], existing: true };
+        }
+        throw e;
+      }
+    },
     async listWorkflowRuns(owner, repo, { branch, perPage = 10 } = {}) {
       const q = new URLSearchParams({ per_page: String(Math.min(50, Math.max(1, perPage | 0 || 10))) });
       if (branch) q.set("branch", cleanBranch(branch));
@@ -190,44 +253,79 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
 // route can bypass the gate by calling the module directly.
 export async function pushProjectToGitHub(store, projectId, {
   env = process.env, fetchImpl, owner, repo, branch, files, hasDeployApproval, dryRun = false,
+  missingMissions = [],
 } = {}) {
   const project = store.get("projects", projectId);
   if (!project) { const e = new Error("project not found"); e.statusCode = 404; throw e; }
-  if (typeof hasDeployApproval !== "function" || !hasDeployApproval(store, projectId, "deploy")) {
+  const missing = Array.isArray(missingMissions) ? missingMissions : [];
+  const approved = typeof hasDeployApproval === "function" && hasDeployApproval(store, projectId, "deploy");
+  // Explicit dry-run preview is allowed before gates complete, labelled
+  // partial with the missing list. A REAL push needs deploy approval AND
+  // qa+security+video+deploy verified (pipeline computes missingMissions;
+  // 2026-12-27 live push succeeded before Security verified under the old
+  // approval-only gate — this closes it).
+  if (!dryRun && !approved) {
     const e = new Error("deploy approval required before GitHub push — approve the deploy gate first");
-    e.statusCode = 409; e.code = "deploy_approval_required"; throw e;
+    e.statusCode = 409; e.code = "deploy_approval_required"; e.missing = missing; throw e;
   }
-  const repoName = cleanName(repo || slugifyRepo(project.name), "repo name");
-  const branchName = cleanBranch(branch || `wais-studio/${slugifyRepo(project.name)}`);
+  if (!dryRun && githubConfigured(env) && missing.length) {
+    const e = new Error(`push gate incomplete: ${missing.join("; ")} — verify those missions before a real push (dry-run preview is available)`);
+    e.statusCode = 409; e.code = "push_gate_incomplete"; e.missing = missing; throw e;
+  }
+  // Re-push keeps the recorded repo/branch (no collision re-check).
+  const recorded = project.github?.repo ? project.github : null;
+  const keepRecorded = recorded && (!repo || repo === recorded.repo);
+  let repoName = cleanName(keepRecorded ? recorded.repo : (repo || slugifyRepo(project.name)), "repo name");
+  const branchName = cleanBranch(branch || (keepRecorded && recorded.branch) || `wais-studio/${slugifyRepo(project.name)}`);
   const list = Array.isArray(files) ? files : [];
   if (!list.length) { const e = new Error("no files to push: verified artifacts required"); e.statusCode = 400; throw e; }
   if (list.length > MAX_FILES) { const e = new Error(`too many files (max ${MAX_FILES})`); e.statusCode = 400; throw e; }
-  const paths = list.map((f) => cleanPath(f?.path));
+  const paths = list.map((f) => assertPushableFile(f?.path, f?.content));
 
   if (dryRun || !githubConfigured(env)) {
     // Honest preview: names exactly what WOULD happen; pushes nothing.
+    const partial = missing.length > 0 || !approved;
     return { dryRun: true, configured: githubConfigured(env), projectId,
-      repo: repoName, branch: branchName, files: paths,
-      note: githubConfigured(env)
-        ? "dry-run preview — nothing pushed"
-        : "GITHUB_TOKEN not set on the server — preview only, nothing pushed. Add the PAT to Vercel env GITHUB_TOKEN and redeploy." };
+      repo: repoName, branch: branchName, files: paths, partial, missing,
+      ...(!approved ? { deployApprovalMissing: true } : {}),
+      note: (partial ? `partial preview — missing: ${[...(!approved ? ["deploy approval"] : []), ...missing].join("; ")}. ` : "")
+        + (githubConfigured(env)
+          ? "dry-run preview — nothing pushed"
+          : "GITHUB_TOKEN not set on the server — preview only, nothing pushed. Add the PAT to Vercel env GITHUB_TOKEN and redeploy.") };
   }
 
   const gh = createGitHubClient({ env, fetchImpl });
-  const login = owner ? cleanName(owner, "owner") : (await gh.getAuthenticatedUser()).login;
-  let repoInfo;
-  try { repoInfo = await gh.getRepo(login, repoName); }
-  catch (e) {
-    if (e.githubStatus !== 404) throw e;
-    repoInfo = await gh.createRepo({ name: repoName, private: true,
-      description: `WAIS Studio client project: ${project.name}` });
-  }
-  if (branchName !== repoInfo.defaultBranch) {
-    try { await gh.getBranch(login, repoName, branchName); }
+  const login = owner ? cleanName(owner, "owner")
+    : (keepRecorded && recorded.owner) || (await gh.getAuthenticatedUser()).login;
+  const expectedDescription = `WAIS Studio client project: ${project.name}`;
+  const otherProjectUses = (name) => store.all("projects",
+    (x) => x.id !== projectId && x.github?.repo === name && (!x.github.owner || x.github.owner === login)).length > 0;
+  let repoInfo = null;
+  // Duplicate-name collision: an existing repo that is not recognisably
+  // THIS project (description mismatch, no github record here) or is
+  // recorded by another project must not receive this project's files —
+  // fall back to slug + "-" + projectId prefix instead.
+  for (const candidate of keepRecorded ? [repoName]
+      : [repoName, `${repoName.slice(0, 93)}-${projectId.slice(0, 6)}`, `${repoName.slice(0, 87)}-${projectId.slice(0, 12)}`]) {
+    repoName = cleanName(candidate, "repo name");
+    try { repoInfo = await gh.getRepo(login, repoName); }
     catch (e) {
       if (e.githubStatus !== 404) throw e;
-      await gh.createBranch(login, repoName, branchName, repoInfo.defaultBranch);
+      repoInfo = await gh.createRepo({ name: repoName, private: true, description: expectedDescription });
+      break;
     }
+    if (keepRecorded || (repoInfo.description === expectedDescription && !otherProjectUses(repoName))) break;
+    repoInfo = null; // collision: try the suffixed name
+  }
+  if (!repoInfo) { const e = new Error(`repo name collision for ${repoName}: could not find a free WAIS Studio repo name`); e.statusCode = 409; throw e; }
+  if (branchName === repoInfo.defaultBranch) {
+    const e = new Error(`refused push to default branch "${branchName}" — WAIS Studio pushes to a wais-studio/* branch and opens a PR`);
+    e.statusCode = 409; e.code = "default_branch_refused"; throw e;
+  }
+  try { await gh.getBranch(login, repoName, branchName); }
+  catch (e) {
+    if (e.githubStatus !== 404) throw e;
+    await gh.createBranch(login, repoName, branchName, repoInfo.defaultBranch);
   }
   const pushed = [];
   for (const f of list) {
@@ -237,9 +335,20 @@ export async function pushProjectToGitHub(store, projectId, {
     }));
   }
   const commitSha = pushed[pushed.length - 1]?.commitSha || null;
+  // PR after push: failure is partial (prError), never a throw after files
+  // already landed — the push record must still be saved honestly.
+  let pr = null, prError = null;
+  try {
+    pr = await gh.ensurePullRequest(login, repoName, {
+      title: `WAIS Studio: ${project.name}`, head: branchName, base: repoInfo.defaultBranch,
+      body: `Verified WAIS Studio artifacts for ${project.name}. QA/security/video/deploy missions verified; deploy approval recorded. Secrets live in server env only.`,
+    });
+  } catch (e) { prError = redactGithubError(e, env); }
   const record = { owner: login, repo: repoName, branch: branchName,
-    url: repoInfo.htmlUrl, commitSha, files: paths, at: new Date().toISOString() };
+    url: repoInfo.htmlUrl, commitSha, files: paths, at: new Date().toISOString(),
+    ...(pr ? { pr } : {}), ...(prError ? { prError } : {}) };
   store.update("projects", projectId, { github: record });
-  store.log("github.pushed", { projectId, repo: `${login}/${repoName}`, branch: branchName, commitSha, files: paths.length });
+  store.log("github.pushed", { projectId, repo: `${login}/${repoName}`, branch: branchName, commitSha, files: paths.length,
+    pr: pr?.number || null, prError: prError || null });
   return { dryRun: false, configured: true, projectId, ...record, pushed };
 }

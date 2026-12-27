@@ -262,9 +262,15 @@ export async function retryFailedNotifications(store, { env = process.env, fetch
 
 // Full inbound processing (server calls this after signature check):
 // log, dedupe by Meta message id, allowlist, route, reply via outbox.
+export const WHATSAPP_WEBHOOK_MAX_MESSAGES = 20;
 export async function processInbound(engine, payload, { env = process.env, fetchImpl = fetch, runNextImpl = null, signatureVerified = null } = {}) {
   const store = engine.store;
-  const { messages, ignored } = parseWebhook(payload);
+  const parsed = parseWebhook(payload);
+  // Cap per payload: a flooded/batched webhook can never run unbounded
+  // commands (each "run" spends a mission request).
+  const messages = parsed.messages.slice(0, WHATSAPP_WEBHOOK_MAX_MESSAGES);
+  const truncated = parsed.messages.length - messages.length;
+  const ignored = parsed.ignored;
   const results = [];
   for (const m of messages) {
     if (m.id && !claimDedupe(store, `cloud:${m.id}`)) {
@@ -278,11 +284,16 @@ export async function processInbound(engine, payload, { env = process.env, fetch
     });
     trimLog(store, "whatsappMessages");
     store.log("whatsapp.inbound", { from: maskNumber(m.from), allowed, signatureVerified });
+    if (!allowed) {
+      // Non-allowlisted senders are dropped WITHOUT reply: no data, no
+      // confirmation the number is live, no outbox spam.
+      if (m.id) completeDedupe(store, `cloud:${m.id}`);
+      results.push({ id: m.id, allowed: false, dropped: true });
+      continue;
+    }
     let reply;
     try {
-      reply = allowed
-        ? await handleCommand(engine, m.text, { env, runNextImpl })
-        : "◆ WAIS Studio: ye number allowlist mein nahi hai. Owner se rabta karein.";
+      reply = await handleCommand(engine, m.text, { env, runNextImpl });
     } catch (e) {
       // A throwing command (e.g. runNext blowing up) must NEVER lose the
       // inbound message: its dedupe key is already claimed, so a webhook
@@ -295,7 +306,7 @@ export async function processInbound(engine, payload, { env = process.env, fetch
     if (m.id) completeDedupe(store, `cloud:${m.id}`);
     results.push({ id: m.id, allowed, replyStatus: out.status });
   }
-  return { processed: results.length, ignored, results };
+  return { processed: results.length, ignored, truncated, results };
 }
 
 // State for the control-room panel: names/booleans only, masked numbers,

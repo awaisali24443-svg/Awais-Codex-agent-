@@ -337,7 +337,13 @@ export function missionTimeline(store, missionId) {
   for (const e of store.all("runLog", (x) => ids.has(x.missionId) || requests.some((r) => r.id === x.requestId)))
     events.push({ at: e.at, type: e.type, missionId: e.missionId || null, requestId: e.requestId || null });
   events.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-  return { rootMissionId: rootId, mission: root,
+  // Strip lease token + voice audio dataUrl: timeline is a read view, the
+  // claim token and raw audio never leave through it.
+  const { lease, voiceNotes, ...rootPub } = root;
+  const missionPub = { ...rootPub,
+    lease: lease ? { owner: lease.owner, fence: lease.fence, expiresAt: lease.expiresAt, heartbeatAt: lease.heartbeatAt } : null,
+    voiceNotes: (voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })) };
+  return { rootMissionId: rootId, mission: missionPub,
     missions: missions.map((m) => ({ id: m.id, factory: m.factory, title: m.title, status: m.status,
       parentMissionId: m.parentMissionId || null, serviceRequestId: m.serviceRequestId || null,
       teamDepth: m.teamDepth || 0, requestCount: m.requestCount || 0 })),
