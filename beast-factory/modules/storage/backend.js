@@ -147,7 +147,10 @@ const same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical
 // take max, checkpoint/lease take the newer, quota dedupes by
 // idempotencyKey (BF-02), WhatsApp dedupe by key (BF-04). Two claims on
 // one mission: earlier claimedAt wins, loser sees token mismatch (BF-01).
-const STATUS_RANK = { queued: 0, running: 1, blocked: 2, failed: 2, verify: 3, superseded: 3, done: 4 };
+// superseded ranks above verify: it is terminal, so an equal-timestamp
+// merge must not resurrect a superseded verify-state duplicate. Done
+// still wins explicitly in mergeRecord before rank is consulted.
+const STATUS_RANK = { queued: 0, running: 1, blocked: 2, failed: 2, verify: 3, superseded: 4, done: 5 };
 const PHASE_RANK = { released: 0, reserved: 1, dispatched: 2, spent: 3, failed: 3 };
 function unionArrays(a, b) {
   const seen = new Set(), out = [];

@@ -454,11 +454,18 @@ Fixes:
   active pipeline task.
 - Stale duplicates already in live data: `reconcileProjectDuplicates`
   runs at pipeline start — when a verified (done) same-stage mission
-  exists, extra queued/blocked/failed duplicates are marked
-  `superseded` with recorded reason + supersededBy id (never deleted,
-  never silently). Project counts exclude superseded from the
-  denominator and show an honest "N superseded duplicate(s)" note.
-  Superseded is terminal; merge rank keeps done supreme.
+  exists, extra duplicates in any non-running, non-done state
+  (queued/blocked/failed/verify) are marked `superseded` with recorded
+  reason + supersededBy id (never deleted, never silently).
+  Verify-state added 2026-12-27 after live retest: duplicate Deploy
+  awaiting verify beside the verified one kept the project at 6/7
+  ("2 active"); awaiting-verify is not in flight once a verified
+  same-stage result exists — its output stays on the record, it just
+  stops counting/blocking. Running duplicates and the verified
+  mission are never superseded. Project counts exclude superseded
+  from the denominator and show an honest "N superseded duplicate(s)"
+  note. Superseded is terminal; merge rank places it above verify
+  (done still supreme) so merges cannot resurrect it.
 - Desktop sidebar: Sections menu node moves into the sidebar flow at
   >=860px (back outside on mobile, where fixed bottom nav must escape
   the transformed drawer); sidebar is a flex column — head, specialist

@@ -94,9 +94,16 @@ export function planMissions(engine, project) {
 }
 
 // Existing-data cleanup, honest + recorded: when a verified (done)
-// same-stage mission exists, extra queued/blocked/failed duplicates of
-// that stage are marked superseded (reason + supersededBy), never
-// deleted. Running/verify duplicates are left alone (work in flight).
+// same-stage mission exists, extra duplicates of that stage in any
+// non-running, non-done state (queued/blocked/failed/verify) are marked
+// superseded (reason + supersededBy), never deleted. Verify-state
+// duplicates are included: live retest 2026-12-27 left the duplicate
+// Deploy awaiting verify beside the verified one (project stuck 6/7,
+// Deploy "2 active") because only queued/blocked/failed were handled.
+// Awaiting-verify output is preserved on the record; it simply no
+// longer counts or blocks. Running duplicates are left alone (work in
+// flight), and the verified mission itself is never superseded.
+export const SUPERSEDABLE_DUPLICATE_STATES = ["queued", "blocked", "failed", "verify"];
 export function reconcileProjectDuplicates(engine, projectId) {
   const store = engine.store;
   const ms = store.all("missions", (m) => m.projectId === projectId);
@@ -106,7 +113,7 @@ export function reconcileProjectDuplicates(engine, projectId) {
     const verified = stage.find((m) => m.status === "done");
     if (!verified) continue;
     for (const dup of stage) {
-      if (dup.id === verified.id || !["queued", "blocked", "failed"].includes(dup.status)) continue;
+      if (dup.id === verified.id || !SUPERSEDABLE_DUPLICATE_STATES.includes(dup.status)) continue;
       engine.supersedeMission(dup.id, { byMissionId: verified.id,
         reason: `stale duplicate ${factory} task superseded by verified mission "${verified.title}"` });
       superseded.push(dup.id);

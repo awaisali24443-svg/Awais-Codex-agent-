@@ -6,7 +6,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
 import { Engine } from "../modules/missions/backend.js";
-import { createClientProject, planMissions, reconcileProjectDuplicates, runProjectPipeline, approveGate, generateHandover } from "../modules/pipeline/backend.js";
+import { createClientProject, planMissions, reconcileProjectDuplicates, runProjectPipeline, approveGate, generateHandover, SUPERSEDABLE_DUPLICATE_STATES } from "../modules/pipeline/backend.js";
+import { canTransition } from "../modules/missions/backend.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
@@ -88,4 +89,68 @@ test("round3-4: desktop sidebar — menu in flow, specialist list scroll region,
 test("round3-5: project counts exclude superseded with honest note", () => {
   assert.ok(js.includes('m.status !== "superseded"'), "counts filter superseded");
   assert.ok(js.includes("superseded duplicate(s) (recorded, not counted)"), "honest UI note");
+});
+
+test("round3-6: verify-state duplicate superseded — live 6/7 becomes 6/6, handover clean", async () => {
+  const store = new Store(null); const engine = new Engine(store);
+  const p = project(store, engine);
+  const planned = planMissions(engine, p);
+  for (const m of planned) store.update("missions", m.id, { status: "done", evidence: { status: "done", summary: "ok", artifacts: ["a"], evidence: ["e"] } });
+  // Exact live shape: duplicate Deploy finished and awaits verify beside
+  // the verified Deploy; project showed 6/7, Deploy "2 active".
+  const dup = store.insert("missions", { projectId: p.id, clientId: p.clientId, factory: "deploy", kind: "task",
+    title: "Deploy check: dup-test", objective: "new wording", status: "verify", idempotencyKey: "deploy:verify:dup",
+    evidence: { status: "done", summary: "dup output", artifacts: ["x"], evidence: ["y"] },
+    requestCount: 1, requests: [{ n: 1 }] });
+  store.update("projects", p.id, { stage: "qa" });
+  approveGate(store, p.id, "deploy");
+  const report = await runProjectPipeline(engine, p.id, { env: {} });
+  const after = store.get("missions", dup.id);
+  assert.equal(after.status, "superseded", "verify duplicate superseded, not left active");
+  assert.equal(after.supersededBy, planned.find((m) => m.factory === "deploy").id);
+  assert.match(after.supersededReason, /stale duplicate deploy/);
+  assert.ok(after.supersededAt, "recorded timestamp");
+  assert.equal(after.evidence.summary, "dup output", "awaiting-verify output preserved on record, not deleted");
+  assert.ok(report.steps.some((s) => /superseded 1 stale duplicate/.test(s)), "pipeline reports it honestly");
+  const ms = store.all("missions", (m) => m.projectId === p.id && m.status !== "superseded");
+  assert.equal(ms.filter((m) => m.status === "done").length, 6);
+  assert.equal(ms.length, 6, "counts 6/6, not 6/7");
+  assert.equal(ms.filter((m) => m.factory === "deploy" && ["queued", "running", "verify"].includes(m.status)).length, 0, "Deploy no longer 2 active");
+  const bundle = generateHandover(store, p.id);
+  assert.equal(bundle.doneCount, 6); assert.equal(bundle.totalCount, 6);
+  assert.equal(bundle.supersededCount, 1, "honest superseded note in handover");
+  assert.equal(bundle.draft, false, "handover not draft");
+});
+
+test("round3-7: every non-running duplicate state superseded uniformly; running/done/verified untouched", () => {
+  assert.deepEqual(SUPERSEDABLE_DUPLICATE_STATES, ["queued", "blocked", "failed", "verify"]);
+  assert.equal(canTransition("verify", "superseded"), true);
+  assert.equal(canTransition("running", "superseded"), false, "in-flight work never cut");
+  assert.equal(canTransition("done", "superseded"), false, "verified mission never superseded");
+  for (const state of SUPERSEDABLE_DUPLICATE_STATES) {
+    const store = new Store(null); const engine = new Engine(store);
+    const p = project(store, engine);
+    const planned = planMissions(engine, p);
+    const verified = planned.find((m) => m.factory === "deploy");
+    const dup = store.insert("missions", { projectId: p.id, factory: "deploy", kind: "task", title: "Deploy check: dup-test",
+      objective: "x", status: state, idempotencyKey: `legacy-${state}`, requestCount: 0, requests: [] });
+    assert.deepEqual(reconcileProjectDuplicates(engine, p.id), [], `${state}: no supersede without verified same-stage`);
+    assert.equal(store.get("missions", dup.id).status, state);
+    store.update("missions", verified.id, { status: "done", evidence: { status: "done", summary: "ok", artifacts: ["a"], evidence: ["e"] } });
+    assert.deepEqual(reconcileProjectDuplicates(engine, p.id), [dup.id], `${state}: superseded once verified exists`);
+    assert.equal(store.get("missions", dup.id).status, "superseded");
+    assert.equal(store.get("missions", dup.id).supersededBy, verified.id);
+    assert.equal(store.get("missions", verified.id).status, "done", "verified untouched");
+    assert.deepEqual(reconcileProjectDuplicates(engine, p.id), [], `${state}: idempotent second run`);
+  }
+  // Running duplicate + a second done duplicate: neither superseded.
+  const store = new Store(null); const engine = new Engine(store);
+  const p = project(store, engine);
+  const planned = planMissions(engine, p);
+  store.update("missions", planned.find((m) => m.factory === "deploy").id,
+    { status: "done", evidence: { status: "done", summary: "ok", artifacts: ["a"], evidence: ["e"] } });
+  const running = store.insert("missions", { projectId: p.id, factory: "deploy", kind: "task", title: "Deploy check: dup-test",
+    objective: "x", status: "running", idempotencyKey: "legacy-running", requestCount: 1, requests: [{ n: 1 }] });
+  assert.deepEqual(reconcileProjectDuplicates(engine, p.id), [], "running duplicate untouched even with verified present");
+  assert.equal(store.get("missions", running.id).status, "running");
 });

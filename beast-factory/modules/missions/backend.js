@@ -95,7 +95,10 @@ export function workerRepairEligible(m) {
   if (!isWorkerBlocked(m) || isVerifyReject(m)) return false;
   return (m.workerRepairCount || 0) < WORKER_REPAIR_CAP;
 }
-const TRANSITIONS = { queued: ["running", "blocked", "superseded"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed"], blocked: ["queued", "superseded"], failed: ["queued", "superseded"], done: [], superseded: [] };
+// verify -> superseded: a duplicate awaiting verify beside a verified
+// (done) same-stage mission is stale, not in flight (2026-12-27 live
+// 6/7). Running has no superseded edge: in-flight work is never cut.
+const TRANSITIONS = { queued: ["running", "blocked", "superseded"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed", "superseded"], blocked: ["queued", "superseded"], failed: ["queued", "superseded"], done: [], superseded: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
 export class Engine {
