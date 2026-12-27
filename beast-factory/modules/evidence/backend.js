@@ -3,6 +3,7 @@ import { factoryBySlug, UPSTREAM_DEPENDENCIES, FRESH_CONTEXT_FACTORIES } from ".
 export { UPSTREAM_DEPENDENCIES };
 import { resolveModel } from "../models/backend.js";
 import { createHash } from "node:crypto";
+import { redactSecrets } from "../security/backend.js";
 // BF-11 artifact registry: real versioned records (hash, parent, producer,
 // status, capped content) instead of bare strings in evidence.
 export const ARTIFACT_CONTENT_CAP = 200_000;
@@ -214,12 +215,8 @@ export function parseEvidence(text) {
 // reply is diagnosable from the mission card. Sanitized: the API key (exact
 // value and key-shaped strings) and control characters never reach the UI.
 export function rawReplySnippet(text, apiKey = "") {
-  let s = String(text || "");
-  if (apiKey) s = s.split(apiKey).join("[redacted]");
+  let s = redactSecrets(String(text || ""), [apiKey]);
   s = s
-    .replace(/AIza[0-9A-Za-z_-]{10,}/g, "[redacted]")
-    .replace(/(api[_-]?key|x-goog-api-key|authorization)\s*[:=]\s*\S+/gi, "$1=[redacted]")
-    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
     .replace(/[\u0000-\u001F\u007F]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();

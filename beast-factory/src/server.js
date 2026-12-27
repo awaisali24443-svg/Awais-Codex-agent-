@@ -10,7 +10,8 @@ import { timingSafeEqual, createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { Store, today } from "../modules/storage/backend.js";
+import { Store, today, COLLECTIONS } from "../modules/storage/backend.js";
+import { redactSecrets, createRateLimiter } from "../modules/security/backend.js";
 import { NeonStore, redactDbError } from "../modules/storage/backend.js";
 import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
@@ -107,6 +108,31 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     authFails.set(ip, rec);
     if (authFails.size > 1000) authFails.delete(authFails.keys().next().value);
   };
+  // Hardening 2: per-IP token buckets on expensive authed ops. In-memory
+  // = per-instance on serverless (effective limit scales with instance
+  // count; STRATEGY notes the shared-store upgrade). Denial is an honest
+  // 429 + Retry-After, before any quota/provider work starts. Env can
+  // tune capacities (ops/tests); defaults: run 30/min, push 10/min,
+  // whatsapp-agent poll 30/min. Concurrency cap 4 in-flight/IP across
+  // these ops so one client cannot pin every serverless slot.
+  const capFromEnv = (name, dflt) => { const n = Math.floor(Number(env[name])); return Number.isFinite(n) && n > 0 ? n : dflt; };
+  const limiters = {
+    run: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_RUN_PER_MIN", 30) }),
+    push: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_PUSH_PER_MIN", 10) }),
+    waPoll: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_WA_POLL_PER_MIN", 30) }),
+  };
+  const expensiveOp = (method, path) => {
+    if (method !== "POST") return null;
+    if (path === "/api/run-next" || /^\/api\/projects\/[\w-]+\/run-pipeline$/.test(path)
+      || /^\/api\/missions\/[\w-]+\/poll$/.test(path)
+      || /^\/api\/factories\/[a-z-]+\/(run|request-service)$/.test(path)
+      || path === "/api/team/requests" || /^\/api\/team\/requests\/[\w-]+\/execute$/.test(path)) return "run";
+    if (/^\/api\/projects\/[\w-]+\/github-push$/.test(path)) return "push";
+    if (path === "/api/whatsapp/agent/poll") return "waPoll";
+    return null;
+  };
+  const inFlightByIp = new Map();
+  const MAX_CONCURRENT_EXPENSIVE = capFromEnv("BEAST_RATE_LIMIT_MAX_CONCURRENT", 4);
   const suppliedKey = (req) => req.headers["x-access-key"] || (req.headers.authorization || "").replace(/^Bearer /, "") || "";
   const authed = (req) => {
     const required = env.BEAST_ACCESS_KEY;
@@ -125,14 +151,24 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     const { lease, ...rest } = m;
     return { ...rest, lease: lease ? { owner: lease.owner, fence: lease.fence, expiresAt: lease.expiresAt, heartbeatAt: lease.heartbeatAt } : null };
   };
-  const SEC = { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
-    // CSP (Helium defect): same-origin only; inline styles allowed for the
-    // control room's style attributes, no inline/eval scripts, no framing.
-    "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" };
+  // Security headers (hardening 2 adds Permissions-Policy, COOP/CORP,
+  // and HSTS on https/prod only — HSTS over plain-http localhost would
+  // pin a dev origin to https and break local testing).
+  const secHeaders = (req) => {
+    const trustProxy = env.VERCEL === "1" || env.BEAST_TRUST_PROXY === "1";
+    const https = isProd || (trustProxy && String(req?.headers?.["x-forwarded-proto"] || "").split(",").pop().trim() === "https");
+    return { "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "x-frame-options": "DENY",
+      "permissions-policy": "microphone=(self), camera=(), geolocation=(), payment=()",
+      "cross-origin-opener-policy": "same-origin", "cross-origin-resource-policy": "same-origin",
+      ...(https ? { "strict-transport-security": "max-age=31536000; includeSubDomains" } : {}),
+      // CSP (Helium defect): same-origin only; inline styles allowed for the
+      // control room's style attributes, no inline/eval scripts, no framing.
+      "content-security-policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" };
+  };
   // Mutating responses wait for the Postgres write to land — success means
   // persisted. A failed flush is an honest 500, never a fake success.
   const reqCtx = new AsyncLocalStorage(); // declared before onTransition uses it at runtime
-  const json = async (res, code, obj) => {
+  const json = async (res, code, obj, extraHeaders = {}) => {
     const pending = reqCtx.getStore()?.pendingWhatsApp;
     if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && pending?.size)
       await Promise.allSettled([...pending]);
@@ -140,7 +176,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       try { await store.flush(); }
       catch (e) { code = 500; obj = { error: `storage write failed: ${redactDbError(e, env.DATABASE_URL)}` }; }
     }
-    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...SEC });
+    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...secHeaders(reqCtx.getStore()?.req), ...extraHeaders });
     res.end(JSON.stringify(obj));
   };
   const body = (req) => new Promise((resolve, reject) => {
@@ -174,7 +210,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     req.on("error", reject);
   });
 
-  const handler = (req, res) => reqCtx.run({ method: req.method, pendingWhatsApp: new Set(), requestId: randomUUID() }, async () => {
+  const handler = (req, res) => reqCtx.run({ method: req.method, req, pendingWhatsApp: new Set(), requestId: randomUUID() }, async () => {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
     try {
@@ -195,16 +231,20 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           }
           authFails.delete(clientIp(req));
         } else if (!authed(req)) return json(res, 200, { ok: true, service: "beast-factory" });
-        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: effectiveMock(), keyConfigured: Boolean(resolveApiKey(store, env).key), keyStrengthWarning: Boolean(env.BEAST_ACCESS_KEY && String(env.BEAST_ACCESS_KEY).length < 32), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured, githubConfigured: githubConfigured(env) });
+        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: effectiveMock(), keyConfigured: Boolean(resolveApiKey(store, env).key), keyStrengthWarning: Boolean(env.BEAST_ACCESS_KEY && String(env.BEAST_ACCESS_KEY).length < 32), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured, githubConfigured: githubConfigured(env),
+          // Store growth metrics (hardening 2): measurement gate for the
+          // per-table Postgres migration — decide on bytes, not vibes.
+          storeBytes: Buffer.byteLength(JSON.stringify(store.data)),
+          collections: Object.fromEntries(COLLECTIONS.map((c) => [c, (store.data[c] || []).length])) });
       }
-      if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
-      if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
+      if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
+      if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
       const modUi = path.match(/^\/modules\/([a-z-]+)\/ui\.js$/);
-      if (modUi && existsSync(join(root, "modules", modUi[1], "ui.js"))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "modules", modUi[1], "ui.js"), "utf8")); }
+      if (modUi && existsSync(join(root, "modules", modUi[1], "ui.js"))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "modules", modUi[1], "ui.js"), "utf8")); }
       const facUi = path.match(/^\/modules\/factories\/([a-z-]+)\/(ui|data)\.js$/);
-      if (facUi && isFactoryUiSlug(facUi[1]) && existsSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`), "utf8")); }
-      if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...SEC }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
-      if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...SEC }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
+      if (facUi && isFactoryUiSlug(facUi[1]) && existsSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`), "utf8")); }
+      if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
+      if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...secHeaders(req) }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "WAIS Studio", short_name: "WAIS Studio", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
       if (!path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       // WhatsApp webhook: Meta cannot send our access key. GET = hub
@@ -215,7 +255,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const mode = url.searchParams.get("hub.mode"), token = url.searchParams.get("hub.verify_token"), challenge = url.searchParams.get("hub.challenge");
         if (!env.WHATSAPP_VERIFY_TOKEN) return json(res, 503, { error: "WhatsApp webhook not configured: WHATSAPP_VERIFY_TOKEN is not set on the server" });
         if (mode !== "subscribe" || token !== env.WHATSAPP_VERIFY_TOKEN || !challenge) return json(res, 403, { error: "webhook verification failed" });
-        res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store", ...SEC });
+        res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store", ...secHeaders(req) });
         return res.end(challenge);
       }
       if (path === WHATSAPP_WEBHOOK_PATH && req.method === "POST") {
@@ -238,6 +278,21 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (authLocked(req)) return json(res, 429, { error: "too many failed access-key attempts — locked for 5 minutes" });
       if (!authed(req)) { noteAuthFail(req); return json(res, 401, { error: "access key required (x-access-key header)" }); }
       authFails.delete(clientIp(req));
+      const opGroup = expensiveOp(req.method, path);
+      if (opGroup) {
+        const ip = clientIp(req);
+        if ((inFlightByIp.get(ip) || 0) >= MAX_CONCURRENT_EXPENSIVE)
+          return json(res, 429, { error: `too many expensive operations already running from this client (max ${MAX_CONCURRENT_EXPENSIVE} concurrent) — wait for one to finish`, retryAfterSec: 5 },
+            { "retry-after": "5" });
+        const verdict = limiters[opGroup].take(ip);
+        if (!verdict.ok)
+          return json(res, 429, { error: `rate limit: ${opGroup} operations are capped at ${limiters[opGroup].capacity}/min per client — retry after ${verdict.retryAfterSec}s`, retryAfterSec: verdict.retryAfterSec },
+            { "retry-after": String(verdict.retryAfterSec) });
+        inFlightByIp.set(ip, (inFlightByIp.get(ip) || 0) + 1);
+        let released = false;
+        const release = () => { if (!released) { released = true; const n = (inFlightByIp.get(ip) || 1) - 1; n > 0 ? inFlightByIp.set(ip, n) : inFlightByIp.delete(ip); } };
+        res.on("finish", release); res.on("close", release);
+      }
       try { await store.refresh(); } // latest Postgres document, every request
       catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
 
@@ -279,7 +334,18 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       const timelineMatch = path.match(/^\/api\/missions\/([\w-]+)\/timeline$/);
       if (timelineMatch && req.method === "GET")
         return json(res, 200, teamBus.missionTimeline(store, timelineMatch[1]));
+      if (path === "/api/catalogue" && req.method === "GET") {
+        // Static catalogue split out of /api/state (hardening 2): skills
+        // are the bulk of the poll payload and change only on deploy.
+        // Authed (behind access key above), privately cacheable 1h.
+        return json(res, 200, {
+          skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })),
+          mines: skillsData.mines, factories: FACTORIES, lanes: LANES,
+          models: catalogueForClient(env),
+        }, { "cache-control": "private, max-age=3600" });
+      }
       if (path === "/api/state" && req.method === "GET") {
+        const light = url.searchParams.get("light") === "1"; // poll payload: no skills/mines (UI merges /api/catalogue)
         await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []); // BF-18: state poll also drives due retries
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...publicMission(m), voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
@@ -300,7 +366,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           missions: store.all("missions").slice(-200).map(stripNotes),
           missionsTotal: store.all("missions").length,
           clients: store.all("clients"), projects: store.all("projects"),
-          changeRequests: store.all("changeRequests"), skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })), mines: skillsData.mines, skillStates,
+          changeRequests: store.all("changeRequests"),
+          ...(light ? {} : { skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })), mines: skillsData.mines }),
+          skillStates,
           settings: { globalModelId: store.data.settings.globalModelId || null, factoryModels: store.data.settings.factoryModels || {},
             voice: resolveVoiceSettings(store, null),
             factoryVoice: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveVoiceSettings(store, f.slug)])),
@@ -313,7 +381,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         });
       }
       if (path === "/api/events") { // SSE live log, replay from run_log offset
-        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", ...SEC });
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive", ...secHeaders(req) });
         const offset = Math.max(0, Math.floor(Number(url.searchParams.get("offset")) || 0));
         const entries = store.all("runLog").slice(offset);
         for (const e of entries) res.write(`event: log\ndata: ${JSON.stringify(e)}\n\n`);
@@ -348,7 +416,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         if (artMatch[2]) {
           res.writeHead(200, { "content-type": "text/plain; charset=utf-8",
             "content-disposition": `attachment; filename="${a.name.replace(/[^\w.-]+/g, "_").slice(0, 80)}-v${a.version}.txt"`,
-            "cache-control": "no-store", "x-artifact-sha256": a.sha256, ...SEC });
+            "cache-control": "no-store", "x-artifact-sha256": a.sha256, ...secHeaders(req) });
           return res.end(a.content || "");
         }
         return json(res, 200, { artifact: a });
@@ -402,11 +470,11 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         if (!key) return json(res, 400, { error: "key not configured: set GEMINI_API_KEY on the server" });
         try {
           const f = await downloadAntigravityFiles({ apiKey: key, environmentId: m.antigravity.environmentId, fetchImpl });
-          res.writeHead(200, { "content-type": f.contentType, "content-disposition": `attachment; filename="beast-${m.id.slice(0, 8)}-sandbox-files.tar"`, "cache-control": "no-store", "x-beast-files-variant": f.variant || "unknown", ...SEC });
+          res.writeHead(200, { "content-type": f.contentType, "content-disposition": `attachment; filename="beast-${m.id.slice(0, 8)}-sandbox-files.tar"`, "cache-control": "no-store", "x-beast-files-variant": f.variant || "unknown", ...secHeaders(req) });
           return res.end(f.body);
         } catch (e) {
           // Honest: all documented variants failed; error lists each status.
-          return json(res, 502, { error: `sandbox files download failed (unverified live): ${e.message}` });
+          return json(res, 502, { error: `sandbox files download failed (unverified live): ${redactSecrets(e.message, [key])}` });
         }
       }
       if (path === "/api/projects" && req.method === "POST") {
@@ -588,8 +656,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       return json(res, 404, { error: "not found" });
     } catch (e) {
       const status = httpStatusForError(e);
-      if (status >= 500) console.error(`[${reqCtx.getStore()?.requestId}]`, redactDbError(e, env.DATABASE_URL));
-      return json(res, status, { error: status >= 500 && !/Postgres|storage|not configured/.test(e.message) ? "internal error" : redactDbError(e, env.DATABASE_URL), requestId: reqCtx.getStore()?.requestId, ...(e.code ? { code: e.code } : {}), ...(e.candidates ? { candidates: e.candidates } : {}), ...(e.missing ? { missing: e.missing } : {}), ...(e.nextRetryAt ? { nextRetryAt: e.nextRetryAt } : {}), ...(e.modelFallback ? { modelFallback: e.modelFallback } : {}) });
+      if (status >= 500) console.error(`[${reqCtx.getStore()?.requestId}]`, redactSecrets(redactDbError(e, env.DATABASE_URL)));
+      return json(res, status, { error: status >= 500 && !/Postgres|storage|not configured/.test(e.message) ? "internal error" : redactSecrets(redactDbError(e, env.DATABASE_URL)), requestId: reqCtx.getStore()?.requestId, ...(e.code ? { code: e.code } : {}), ...(e.candidates ? { candidates: e.candidates } : {}), ...(e.missing ? { missing: e.missing } : {}), ...(e.nextRetryAt ? { nextRetryAt: e.nextRetryAt } : {}), ...(e.modelFallback ? { modelFallback: e.modelFallback } : {}) });
     }
   });
   const server = createServer(handler);

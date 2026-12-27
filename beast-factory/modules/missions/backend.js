@@ -4,6 +4,7 @@ import { LANES, factoryBySlug } from "../../src/config.js";
 import { validateModelChoice, modelById } from "../models/backend.js";
 import { today } from "../storage/backend.js";
 import { randomUUID } from "node:crypto";
+import { redactSecrets } from "../security/backend.js";
 // BF-01: every runner gets a unique worker id by default; a claim carries
 // a random token + fence (attempt number). After flush+refresh the token
 // is re-checked before any model call — a lost cross-instance claim
@@ -213,6 +214,10 @@ export class Engine {
 
   transition(mission, to, patch = {}) {
     if (!canTransition(mission.status, to)) throw new Error(`illegal transition ${mission.status} -> ${to}`);
+    // Hardening 2: blockedReason is provider/user text stored + shown +
+    // notified — secret shapes never reach storage (single choke point
+    // covers blockMission, verify-reject, provider ladder).
+    if (typeof patch.blockedReason === "string") patch = { ...patch, blockedReason: redactSecrets(patch.blockedReason) };
     const from = mission.status; // capture BEFORE update: store.update mutates the same object, so reading mission.status afterwards logged from===to
     const m = this.store.update("missions", mission.id, { status: to, statusAt: new Date().toISOString(), ...patch });
     this.store.log("mission.transition", { missionId: mission.id, from, to });

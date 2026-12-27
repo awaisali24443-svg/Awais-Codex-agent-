@@ -5,6 +5,8 @@ import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, bui
 import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP } from "../missions/backend.js";
 import { createAntigravityInteraction, pollAntigravityInteraction, summarizeSteps, interactionOutputText, interactionState, ANTIGRAVITY_AGENT_ID } from "../antigravity/backend.js";
 export { encryptSecret, decryptSecret, resolveApiKey } from "../auth-vault/backend.js";
+import { redactSecrets } from "../security/backend.js";
+import { createServiceRequest } from "../team-bus/backend.js";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export { buildPrompt, UPSTREAM_DEPENDENCIES, buildUpstreamArtifacts, formatUpstreamContext, buildContextPack, validateEvidence, parseEvidence, rawReplySnippet } from "../evidence/backend.js";
 export { ANTIGRAVITY_AGENT_ID, summarizeSteps, interactionOutputText, interactionState, createAntigravityInteraction, pollAntigravityInteraction, ANTIGRAVITY_FILES_VARIANTS, downloadAntigravityFiles } from "../antigravity/backend.js";
@@ -241,7 +243,7 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
 
 function blockModelError(engine, mission, e, what, { now = Date.now, random = Math.random } = {}) {
   engine.spendQuota(mission);
-  const detail = e.name === "TimeoutError" || e.name === "AbortError" ? `${what} request timed out` : e.message;
+  const detail = redactSecrets(e.name === "TimeoutError" || e.name === "AbortError" ? `${what} request timed out` : e.message);
   const pf = classifyProviderError(e);
   const quota429 = /Gemini API 429\b/.test(detail);
   const retry = e.retryDelaySec ?? detail.match(/retryDelay"?\s*[:=]\s*"?([0-9.]+)s/i)?.[1];
@@ -257,7 +259,35 @@ function blockModelError(engine, mission, e, what, { now = Date.now, random = Ma
 function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, key, mock }) {
   engine.spendQuota(mission);
   const v = validateEvidence(evidence, pack.skills);
-  if (!v.ok) { engine.blockMission(mission.id, `evidence validation failed: ${v.errors.join("; ")}${rawText !== null ? ` — raw reply start: ${rawReplySnippet(rawText, key)}` : ""}`); return { ok: false, reason: "invalid_evidence", errors: v.errors }; }
+  if (!v.ok) {
+    engine.blockMission(mission.id, `evidence validation failed: ${v.errors.join("; ")}${rawText !== null ? ` — raw reply start: ${rawReplySnippet(rawText, key)}` : ""}`);
+    // Bounded autonomous Team Bus (hardening 2): this ONE explicit
+    // trigger — evidence-validation failure — lets Main Office auto-file
+    // a single QA regression-check request for the blocked mission.
+    // Recorded (trigger + history), depth-capped + cycle-checked by
+    // createServiceRequest, deduped per mission, and NOT executed:
+    // spending the helper's request stays a human/Main Office action.
+    // Any refusal (qa self-loop, max depth, cycle) is logged, never
+    // thrown — the mission is already honestly blocked.
+    let autoQaRequest = null;
+    const already = engine.store.all("serviceRequests",
+      (r) => r.parentMissionId === mission.id && r.trigger === "auto-evidence-validation")[0];
+    if (already) autoQaRequest = { id: already.id, deduplicated: true };
+    else {
+      try {
+        const { request } = createServiceRequest(engine, {
+          missionId: mission.id, serviceId: "qa.regression-check",
+          trigger: "auto-evidence-validation",
+          need: `Evidence validation failed for mission "${mission.title}" (${mission.factory}): ${v.errors.join("; ").slice(0, 500)}. Fresh-context check: what is wrong with the returned evidence/output and what exact fix makes it valid?`,
+        });
+        autoQaRequest = { id: request.id, status: request.status };
+        engine.store.log("team.autoQaRequested", { missionId: mission.id, requestId: request.id, trigger: "auto-evidence-validation" });
+      } catch (e) {
+        engine.store.log("team.autoQaSkipped", { missionId: mission.id, reason: redactSecrets(e.message).slice(0, 200) });
+      }
+    }
+    return { ok: false, reason: "invalid_evidence", errors: v.errors, autoQaRequest };
+  }
   if (evidence.status === "blocked") {
     engine.blockMission(mission.id, `worker reported blocked: ${evidence.summary}`);
     return { ok: false, reason: "model_blocked", evidence };

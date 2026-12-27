@@ -154,9 +154,20 @@ function restoreOpen(root, openIdx) {
   const ds = root.querySelectorAll("details");
   for (const i of openIdx) if (ds[i]) ds[i].open = true;
 }
+// Catalogue (skills/mines/factories/lanes/models) is static per deploy:
+// fetch ONCE, then poll /api/state?light=1 (no skills payload) and merge.
+// If the catalogue fetch fails, fall back to the full /api/state — the
+// skills tab must never break because the split endpoint hiccuped.
+let catalogue = null;
 async function load() {
-  state = await api("/api/state");
+  if (!catalogue) { try { catalogue = await api("/api/catalogue"); } catch { catalogue = null; } }
+  state = await api(catalogue ? "/api/state?light=1" : "/api/state");
   if (pendingAccessKey) { localStorage.setItem("beastAccessKey", pendingAccessKey); pendingAccessKey = ""; }
+  if (catalogue && !state.skills) {
+    state.skills = catalogue.skills; state.mines = catalogue.mines;
+    state.factories = state.factories || catalogue.factories;
+    state.lanes = state.lanes || catalogue.lanes;
+  }
   const fromHash = factoryFromHash();
   if (state.factories.some((x) => x.slug === fromHash)) setCurrentFactory(fromHash);
   else setCurrentFactory("main-office"); // unknown slug -> Main Office

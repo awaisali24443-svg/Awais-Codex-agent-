@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "
 // (renameSync also quarantines a corrupt store file — see constructor)
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
+import { redactSecrets } from "../security/backend.js";
 
 export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe"];
 // Growth caps (BF-14/audit): bounded collections trim oldest; missions/
@@ -126,7 +127,7 @@ export function redactDbError(err, databaseUrl) {
       if (u.username && decodeURIComponent(u.username).length >= 3) msg = msg.split(decodeURIComponent(u.username)).join("[redacted]");
     } catch {}
   }
-  return msg.replace(/postgres(ql)?:\/\/\S+/gi, "[DATABASE_URL]").slice(0, 300);
+  return redactSecrets(msg).slice(0, 300);
 }
 
 // clone(undefined) must not throw: mergeRecord copies locally-DELETED

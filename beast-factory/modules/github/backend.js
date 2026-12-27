@@ -10,6 +10,7 @@
 // - This module never deploys anything; it pushes code and reads status.
 //   Deployment stays behind Awais's deploy approval + the host (Vercel).
 
+import { redactSecrets } from "../security/backend.js";
 const API_BASE = "https://api.github.com";
 const MAX_FILE_BYTES = 900_000; // Contents API practical ceiling per file
 const MAX_FILES = 100;
@@ -23,14 +24,9 @@ export function githubStatus(env = process.env) {
 }
 
 export function redactGithubError(err, env = process.env) {
-  let msg = String(err?.message || err || "unknown GitHub error");
   const token = typeof env.GITHUB_TOKEN === "string" ? env.GITHUB_TOKEN.trim() : "";
-  if (token) msg = msg.split(token).join("[redacted]");
-  // Belt and braces: scrub anything token-shaped even if it is not ours.
-  msg = msg.replace(/github_pat_[A-Za-z0-9_]+/g, "[redacted]")
-           .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[redacted]")
-           .replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
-  return msg;
+  // Exact token + every secret shape (shared redactSecrets).
+  return redactSecrets(String(err?.message || err || "unknown GitHub error"), [token]);
 }
 
 const NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;

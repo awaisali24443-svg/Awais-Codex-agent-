@@ -92,8 +92,8 @@ test("batch2-4/5: 429 = auth-locked, key persisted only after success, api timeo
   assert.ok(js.includes("pendingAccessKey"), "pending key in memory");
   const loginSeg = js.slice(js.indexOf('$("#loginForm").onsubmit'), js.indexOf('$("#missionObjective")'));
   assert.ok(!loginSeg.includes('localStorage.setItem("beastAccessKey"'), "login submit does not persist before success");
-  assert.match(js, /state = await api\("\/api\/state"\);\n  if \(pendingAccessKey\) \{ localStorage\.setItem\("beastAccessKey", pendingAccessKey\)/,
-    "persisted only after successful /api/state");
+  assert.match(js, /state = await api\(catalogue \? "\/api\/state\?light=1" : "\/api\/state"\);\n  if \(pendingAccessKey\) \{ localStorage\.setItem\("beastAccessKey", pendingAccessKey\)/,
+    "persisted only after successful /api/state (light poll after catalogue)");
   assert.ok(js.includes("AUTH_LOCKED_MSG") && js.includes("locked for 5 minutes"));
   assert.ok(js.includes("AbortController") && js.includes("API_TIMEOUT_MS = 65000"));
   assert.ok(js.includes("(request ${e.requestId})"), "error toast carries requestId");

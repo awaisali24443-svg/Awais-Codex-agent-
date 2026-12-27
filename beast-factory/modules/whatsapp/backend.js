@@ -11,6 +11,7 @@ import { createHmac, createHash, timingSafeEqual } from "node:crypto";
 import { FACTORIES, factoryBySlug } from "../../src/config.js";
 import { matchFactory } from "../voice/backend.js";
 import { decryptSecret } from "../auth-vault/backend.js";
+import { redactSecrets } from "../security/backend.js";
 
 export const WHATSAPP_WEBHOOK_PATH = "/api/whatsapp/webhook";
 export const WHATSAPP_ENV_NAMES = [
@@ -36,13 +37,22 @@ export function whatsappConfig(env = process.env) {
   const present = Object.fromEntries(WHATSAPP_ENV_NAMES.map((k) => [k, Boolean(String(env[k] || "").trim())]));
   const allowlistCount = allowedNumbers(env).length;
   const missing = WHATSAPP_ENV_NAMES.filter((k) => !present[k] || (k === "WHATSAPP_ALLOWED_NUMBERS" && allowlistCount === 0));
+  // Shape validation (hardening 2): graph version + phone-number id are
+  // interpolated into the Graph URL path — anything but the documented
+  // shapes (vNN.N, digits only) is a config error, never a URL injection.
+  const graphVersion = String(env.WHATSAPP_GRAPH_VERSION || "v21.0").trim();
+  const invalid = [];
+  if (!/^v\d{1,3}\.\d{1,3}$/.test(graphVersion)) invalid.push("WHATSAPP_GRAPH_VERSION");
+  if (present.WHATSAPP_PHONE_NUMBER_ID && !/^\d{1,20}$/.test(String(env.WHATSAPP_PHONE_NUMBER_ID).trim()))
+    invalid.push("WHATSAPP_PHONE_NUMBER_ID");
+  const shapeOk = invalid.length === 0;
   return {
-    present, allowlistCount, missing,
+    present, allowlistCount, missing, invalid,
     webhookPath: WHATSAPP_WEBHOOK_PATH,
     // "Configured" = can actually receive commands and send replies.
-    configured: present.WHATSAPP_TOKEN && present.WHATSAPP_PHONE_NUMBER_ID && allowlistCount > 0,
-    canSend: present.WHATSAPP_TOKEN && present.WHATSAPP_PHONE_NUMBER_ID,
-    graphVersion: env.WHATSAPP_GRAPH_VERSION || "v21.0",
+    configured: shapeOk && present.WHATSAPP_TOKEN && present.WHATSAPP_PHONE_NUMBER_ID && allowlistCount > 0,
+    canSend: shapeOk && present.WHATSAPP_TOKEN && present.WHATSAPP_PHONE_NUMBER_ID,
+    graphVersion: shapeOk ? graphVersion : "v21.0",
   };
 }
 
@@ -176,9 +186,9 @@ export async function sendWhatsAppText(store, { to, text, kind = "reply", missio
   const rec = existing
     ? store.update("whatsappOutbox", existing.id, { status: cfg.canSend ? "queued" : "not-configured", attempts: (existing.attempts || 1) + 1, nextRetryAt: null })
     : store.insert("whatsappOutbox", {
-      to: normalizeNumber(to), text: String(text).slice(0, 4096), kind, missionId, eventKey,
+      to: normalizeNumber(to), text: redactSecrets(String(text), [env.WHATSAPP_TOKEN]).slice(0, 4096), kind, missionId, eventKey,
       status: cfg.canSend ? "queued" : "not-configured", attempts: 1, nextRetryAt: null,
-      error: cfg.canSend ? null : `WhatsApp not configured: missing ${cfg.missing.join(", ")} — message recorded, NOT sent`,
+      error: cfg.canSend ? null : `WhatsApp not configured: ${cfg.invalid.length ? `invalid shape ${cfg.invalid.join(", ")}` : `missing ${cfg.missing.join(", ")}`} — message recorded, NOT sent`,
       waMessageId: null,
     });
   trimLog(store, "whatsappOutbox");
@@ -194,7 +204,7 @@ export async function sendWhatsAppText(store, { to, text, kind = "reply", missio
     if (!r.ok) throw new Error(`Graph API ${r.status}: ${j?.error?.message || JSON.stringify(j).slice(0, 200)}`);
     return store.update("whatsappOutbox", rec.id, { status: "sent", error: null, nextRetryAt: null, waMessageId: j?.messages?.[0]?.id || null });
   } catch (e) {
-    const detail = String(e.message || e).split(String(env.WHATSAPP_TOKEN)).join("•••");
+    const detail = redactSecrets(e.message || e, [env.WHATSAPP_TOKEN]);
     const attempts = rec.attempts || 1;
     // BF-18 retry queue: failed sends retry with backoff (1m,5m,25m,2h),
     // driven by the agent-poll cron / retryFailedNotifications. After 5
@@ -214,9 +224,9 @@ export async function notifyMissionEvent(store, mission, event, { env = process.
   if (!numbers.length) return [];
   const eventKey = `${mission.id}:${event}:${mission.attempts || 0}:${mission.requestCount || 0}`;
   const icon = event === "done" ? "✅" : "⛔";
-  const text = `${icon} [${mission.factory}] "${mission.title}" — ${event}` +
+  const text = redactSecrets(`${icon} [${mission.factory}] "${mission.title}" — ${event}` +
     (event === "done" && mission.evidence?.summary ? `\n${String(mission.evidence.summary).slice(0, 500)}` : "") +
-    (event !== "done" && mission.blockedReason ? `\n${String(mission.blockedReason).slice(0, 500)}` : "");
+    (event !== "done" && mission.blockedReason ? `\n${String(mission.blockedReason).slice(0, 500)}` : ""), [env.WHATSAPP_TOKEN]);
   const out = [];
   for (const to of numbers) {
     const prior = store.all("whatsappOutbox", (o) => o.eventKey === eventKey && o.to === to)[0];
@@ -249,8 +259,9 @@ export async function retryFailedNotifications(store, { env = process.env, fetch
       if (o.channel === "agent") {
         const { key } = resolveAgentKey(store, env);
         if (!key) { store.update("whatsappOutbox", o.id, { retryClaim: null }); continue; }
-        const base = String(env.WHATSAPP_AGENT_BASE || WHATSAPP_AGENT_BASE).replace(/\/$/, "");
-        out.push(await agentSend(store, { key, text: o.text, kind: o.kind, fetchImpl, base, existingId: o.id }));
+        const vb = validateAgentBase(env);
+        if (!vb.ok) { store.update("whatsappOutbox", o.id, { retryClaim: null, error: vb.error }); continue; }
+        out.push(await agentSend(store, { key, text: o.text, kind: o.kind, fetchImpl, base: vb.base, existingId: o.id }));
       } else {
         const r = await sendWhatsAppText(store, { to: o.to, text: o.text, kind: o.kind, missionId: o.missionId, eventKey: o.eventKey, env, fetchImpl, existingId: o.id });
         out.push(store.update("whatsappOutbox", r.id, { retryClaim: null }));
@@ -299,8 +310,8 @@ export async function processInbound(engine, payload, { env = process.env, fetch
       // inbound message: its dedupe key is already claimed, so a webhook
       // 500 + Meta retry would be swallowed as "duplicate" and the command
       // would vanish silently. Reply with the honest error instead.
-      reply = `◆ WAIS Studio: command run nahi ho saka — ${String(e?.message || e).slice(0, 300)}`;
-      store.log("whatsapp.commandError", { from: maskNumber(m.from), error: String(e?.message || e).slice(0, 300) });
+      reply = `◆ WAIS Studio: command run nahi ho saka — ${redactSecrets(e?.message || e).slice(0, 300)}`;
+      store.log("whatsapp.commandError", { from: maskNumber(m.from), error: redactSecrets(e?.message || e).slice(0, 300) });
     }
     const out = await sendWhatsAppText(store, { to: m.from, text: reply, kind: "reply", env, fetchImpl });
     if (m.id) completeDedupe(store, `cloud:${m.id}`);
@@ -315,7 +326,7 @@ export function whatsappPanelState(store, env = process.env) {
   const cfg = whatsappConfig(env);
   return {
     agent: agentPanelState(store, env),
-    configured: cfg.configured, canSend: cfg.canSend, missing: cfg.missing,
+    configured: cfg.configured, canSend: cfg.canSend, missing: cfg.missing, invalid: cfg.invalid,
     present: cfg.present, allowlistCount: cfg.allowlistCount, webhookPath: cfg.webhookPath,
     recentInbound: store.all("whatsappMessages").slice(-10).reverse()
       .map((m) => ({ at: m.createdAt, from: m.channel === "agent" ? "creator (agent)" : maskNumber(m.from), text: m.text, allowed: m.allowed, signatureVerified: m.signatureVerified, channel: m.channel || "cloud" })),
@@ -346,6 +357,7 @@ export function whatsappPanelState(store, env = process.env) {
 // agents, limited-country rollout. Key: env WHATSAPP_AGENT_API_KEY or
 // Settings paste (AES-256-GCM vault, only ••••last4 ever shown/logged).
 export const WHATSAPP_AGENT_BASE = "https://api.whatsapp.com/agent/v1";
+export const WHATSAPP_AGENT_MAX_UPDATES = 20;
 
 export function resolveAgentKey(store, env = process.env) {
   if (String(env.WHATSAPP_AGENT_API_KEY || "").trim())
@@ -361,8 +373,10 @@ export function resolveAgentKey(store, env = process.env) {
 export function agentPanelState(store, env = process.env) {
   const { key, source, hint } = resolveAgentKey(store, env);
   const st = store.data.settings.whatsappAgentState || {};
+  const vb = validateAgentBase(env);
   return {
-    configured: Boolean(key), keySource: source, keyHint: hint,
+    configured: Boolean(key) && vb.ok, keySource: source, keyHint: hint,
+    baseValid: vb.ok, baseError: vb.ok ? null : vb.error,
     blocked: st.blocked || null, lastPollAt: st.lastPollAt || null,
     lastPollResult: st.lastPollResult || null,
     setupSteps: [
@@ -377,7 +391,21 @@ export function agentPanelState(store, env = process.env) {
 }
 
 const agentHeaders = (key) => ({ "content-type": "application/json", authorization: `Bearer ${key}` });
-const redactKey = (s, key) => String(s || "").split(key).join("•••").slice(0, 500);
+const redactKey = (s, key) => redactSecrets(s, [key]).slice(0, 500);
+
+// Hardening 2: the agent key travels as a Bearer header to
+// WHATSAPP_AGENT_BASE — https only, so a typo'd/hostile base can never
+// receive the key over plaintext or an unexpected scheme. Plain http
+// is allowed ONLY for localhost dev. Returns {ok, base} or {ok:false,error}.
+export function validateAgentBase(env = process.env) {
+  const raw = String(env.WHATSAPP_AGENT_BASE || WHATSAPP_AGENT_BASE).trim().replace(/\/$/, "");
+  let u;
+  try { u = new URL(raw); } catch { return { ok: false, error: "WHATSAPP_AGENT_BASE is not a valid URL — poll refused, key not sent" }; }
+  const local = ["localhost", "127.0.0.1", "::1"].includes(u.hostname);
+  if (u.protocol === "https:") return { ok: true, base: raw };
+  if (u.protocol === "http:" && local) return { ok: true, base: raw };
+  return { ok: false, error: `WHATSAPP_AGENT_BASE must be https (http only for localhost dev); got ${u.protocol}//${u.hostname} — poll refused, key not sent` };
+}
 
 // Reported update shapes vary by integrator; accept flat or nested.
 export function parseAgentUpdates(payload) {
@@ -400,7 +428,7 @@ async function agentSend(store, { key, text, quotedId = null, kind = "reply", fe
   const rec = existing
     ? store.update("whatsappOutbox", existing.id, { status: "queued", attempts: (existing.attempts || 1) + 1, nextRetryAt: null, retryClaim: null })
     : store.insert("whatsappOutbox", {
-      to: "creator", text: String(text).slice(0, 4096), kind, missionId: null,
+      to: "creator", text: redactSecrets(String(text), [key]).slice(0, 4096), kind, missionId: null,
       channel: "agent", status: "queued", attempts: 1, nextRetryAt: null, error: null, waMessageId: null,
     });
   trimLog(store, "whatsappOutbox");
@@ -434,7 +462,12 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
   };
   if (!key) return { ok: false, reason: "agent_key_not_configured", detail: "WhatsApp Agent API key not configured: paste it in Settings or set WHATSAPP_AGENT_API_KEY" };
   const timeout = Math.min(25, Math.max(0, Number(timeoutSec) || 0));
-  const base = String(env.WHATSAPP_AGENT_BASE || WHATSAPP_AGENT_BASE).replace(/\/$/, "");
+  const vb = validateAgentBase(env);
+  if (!vb.ok) {
+    setState({ lastPollAt: new Date().toISOString(), lastPollResult: vb.error });
+    return { ok: false, reason: "agent_base_invalid", detail: vb.error };
+  }
+  const base = vb.base;
   let r;
   try {
     r = await fetchImpl(`${base}/updates?timeout=${timeout}`, {
@@ -461,7 +494,13 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
     setState({ lastPollAt: new Date().toISOString(), lastPollResult: detail });
     return { ok: false, reason: "agent_fetch_failed", detail };
   }
-  const updates = parseAgentUpdates(j);
+  const allUpdates = parseAgentUpdates(j);
+  // Cap per poll (hardening 2, mirrors webhook cap): a flooded batch
+  // can never run unbounded commands (each "run" spends a request).
+  // Truncated updates are NOT dedupe-claimed and the count is reported
+  // honestly; the next poll picks up whatever the provider redelivers.
+  const updates = allUpdates.slice(0, WHATSAPP_AGENT_MAX_UPDATES);
+  const truncated = allUpdates.length - updates.length;
   const results = [];
   for (const u of updates) {
     // Missing id: dedupe on content hash so a redelivered update (30-day
@@ -505,14 +544,14 @@ export async function pollWhatsAppAgent(engine, { env = process.env, fetchImpl =
       // Per-update isolation: one bad command must not abort the whole poll
       // (remaining updates would be stranded and this update's dedupe key
       // already claimed). Reply honestly and keep processing the batch.
-      reply = `◆ WAIS Studio: command run nahi ho saka — ${String(e?.message || e).slice(0, 300)}`;
-      store.log("whatsapp.agent.commandError", { error: String(e?.message || e).slice(0, 300) });
+      reply = `◆ WAIS Studio: command run nahi ho saka — ${redactSecrets(e?.message || e).slice(0, 300)}`;
+      store.log("whatsapp.agent.commandError", { error: redactSecrets(e?.message || e).slice(0, 300) });
     }
     const out = await agentSend(store, { key, text: reply, quotedId: u.id, fetchImpl, base });
     completeDedupe(store, waId);
     results.push({ id: u.id, type: u.type, replyStatus: out.status });
   }
   setState({ lastPollAt: new Date().toISOString(), blocked: null,
-    lastPollResult: `ok: ${updates.length} update(s), ${results.filter((x) => !x.duplicate).length} processed` });
-  return { ok: true, updates: updates.length, results };
+    lastPollResult: `ok: ${updates.length} update(s), ${results.filter((x) => !x.duplicate).length} processed${truncated ? `, ${truncated} truncated (cap ${WHATSAPP_AGENT_MAX_UPDATES}/poll)` : ""}` });
+  return { ok: true, updates: updates.length, truncated, results };
 }

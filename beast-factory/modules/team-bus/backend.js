@@ -131,8 +131,12 @@ export function createServiceRequest(engine, input = {}) {
     projectId: parent?.projectId || input.projectId || null,
     clientId: parent?.clientId || null,
     depth, status: "requested", childMissionId: null, response: null,
+    // trigger: "manual" (API/UI) or the one bounded autonomous trigger
+    // "auto-evidence-validation" (workers finishEvidence) — recorded so
+    // auto-filed requests are never mistaken for human filings.
+    trigger: text(input.trigger, 60) || "manual",
     blockedReason: null, quota: { lane: helper.lane, requests: 0, units: 0, repairException: false },
-    history: [{ at: now(), status: "requested", note: `${fromFactory} asked ${toFactory} for ${service.id} via Main Office (${routing} routing)` }],
+    history: [{ at: now(), status: "requested", note: `${fromFactory} asked ${toFactory} for ${service.id} via Main Office (${routing} routing${input.trigger ? `, trigger ${text(input.trigger, 60)}` : ""})` }],
   });
   trimServiceRequests(store);
   store.log("team.requested", { requestId: req.id, fromFactory, toFactory, serviceId: service.id, routing, depth, parentMissionId: req.parentMissionId });

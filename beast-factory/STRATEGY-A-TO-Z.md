@@ -311,3 +311,65 @@ What changed:
   dropped without reply.
 - Run-by-mission: `POST /api/run-next {missionId}` claims that specific
   queued mission (lease/quota unchanged), 409 if not queued, 404 unknown.
+
+## Backend hardening cycle 2 (2026-12-27, local only — coordinator pushes once)
+
+Tests 216 -> 225/225 (`test/hardening-batch2.test.js`, +9; one UI marker
+assertion updated for the light-state call shape, same intent).
+
+- **Rate/concurrency limits**: per-IP token buckets on expensive authed
+  ops — run group (run-next, run-pipeline, mission poll, factory
+  run/request-service, team requests/execute) 30/min, github-push
+  10/min, WhatsApp agent poll 30/min; max 4 concurrent expensive ops/IP.
+  Honest 429 + `Retry-After` header + `retryAfterSec`, before any
+  quota/provider work. Env-tunable (`BEAST_RATE_LIMIT_*`). LIMIT:
+  in-memory = per-instance on serverless, so the effective ceiling
+  scales with instance count; a shared store (Postgres/Redis counter)
+  is the upgrade if abuse ever becomes real — not built now.
+- **Boilerplate**: failed-auth lockout (10/5min -> 5min, access key AND
+  tenant token), caps 100 tenants / 1000 records per tenant (429),
+  `cache-control: no-store`, hash-compare access key + tenant token,
+  same header set as main app. Still self-contained, tenants in-memory.
+- **Headers**: HSTS only on https/prod (never plain-http localhost),
+  `Permissions-Policy: microphone=(self), camera=(), geolocation=(),
+  payment=()`, COOP/CORP `same-origin`; CSP unchanged.
+- **Unified `redactSecrets()`** (`modules/security/backend.js`, zero
+  imports): exact known values + shapes (Google AIza, GitHub PATs,
+  Bearer, api-key/token/secret/password assignments, postgres URLs,
+  sk-/JWT). Applied at: mission `blockedReason` storage (transition
+  choke point — provider, verify-reject, ladder), raw-reply snippet,
+  GitHub/DB error redactors (delegate), sandbox-files 502, top-level
+  catch + server log, WhatsApp notification/outbox text + errors +
+  command-error replies. Fake-shape tests only, no real secrets.
+- **WhatsApp Personal Agent**: poll processes max 20 updates, reports
+  `truncated` (not dedupe-claimed; next poll takes redelivery).
+  `WHATSAPP_AGENT_BASE` must be https (http only localhost dev) or the
+  poll refuses before sending the Bearer key (`agent_base_invalid`);
+  panel state surfaces `baseValid/baseError`. Graph version must match
+  `vNN.N`, phone-number id digits-only — invalid shape = `canSend`
+  false + `invalid[]` names, never URL-path injection.
+- **Catalogue split**: `GET /api/catalogue` (authed,
+  `cache-control: private, max-age=3600`) = skills/mines/factories/
+  lanes/models; `/api/state?light=1` excludes skills/mines (full state
+  keeps them for compat). UI fetches catalogue once, polls light,
+  merges, falls back to full state if catalogue fails. Measured on an
+  empty store: full state 77,429 B -> light 49,431 B (−27,998 B, −36%
+  per poll); catalogue 55,126 B once, browser-cached 1h.
+- **Bounded autonomous Team Bus**: exactly one autonomous trigger —
+  evidence-validation failure in `finishEvidence` auto-files ONE QA
+  `regression-check` service request (`trigger:
+  "auto-evidence-validation"`, recorded in history + run log,
+  deduped per mission, depth/cycle/self-loop rules still enforced,
+  refusal logged as `team.autoQaSkipped`). It is NOT auto-executed:
+  spending the helper's request stays a human/Main Office action, so
+  autonomy can never burn quota unattended. No other mid-mission
+  autonomy; a running model still cannot call the bus in its one
+  request.
+- **Store growth metrics**: authed `/healthz` adds `storeBytes`
+  (whole-document JSON bytes) + per-collection counts — the
+  measurement gate for per-table Postgres migration: migrate when
+  bytes/write latency actually hurt, decided from these numbers.
+  Public healthz stays minimal.
+- Honest limits unchanged: whole-document Postgres (no true DB
+  transactions), boilerplate tenants in-memory, WhatsApp Agent payload
+  shape unverified live, rate limits per-instance (above).
