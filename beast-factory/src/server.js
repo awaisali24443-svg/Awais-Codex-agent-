@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { Store, today } from "../modules/storage/backend.js";
 import { NeonStore, redactDbError } from "../modules/storage/backend.js";
-import { Engine } from "../modules/missions/backend.js";
+import { Engine, recoveryEligible } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice } from "../modules/models/backend.js";
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "../modules/voice/backend.js";
@@ -257,6 +257,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []); // BF-18: state poll also drives due retries
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...m, voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
+          recoveryEligible: recoveryEligible(m),
           effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) });
         const modelUse = {};
         for (const q of store.all("quotaLedger", (x) => x.day === today() && x.status !== "released" && x.modelId)) modelUse[q.modelId] = (modelUse[q.modelId] || 0) + 1;

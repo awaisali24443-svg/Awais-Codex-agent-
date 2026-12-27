@@ -74,7 +74,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     return pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, internal: true });
   }
   const isRepair = (mission.requestCount || 0) >= 1;
-  const reserve = engine.reserveQuota(mission, { reason: isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission", lane: selected.lane, modelId: selected.modelId, model: selected.apiModel, modelRpd: selected.rpd });
+  const reserve = engine.reserveQuota(mission, { reason: mission.providerRecovery?.approvedAt && (mission.requestCount || 0) >= 2 ? "provider-recovery: manual Flash Lite requeue after 503/timeout" : isRepair ? `repair round: ${mission.blockedReason || "verification failed"}` : "mission", lane: selected.lane, modelId: selected.modelId, model: selected.apiModel, modelRpd: selected.rpd });
   if (!reserve.ok) { engine.blockMission(mission.id, reserve.reason); return { ok: false, reason: "quota_cap", detail: reserve.reason }; }
   const confirmedQuota = await engine.confirmQuota(mission, reserve.entry.id);
   if (!confirmedQuota) { engine.blockMission(mission.id, "quota arbitration lost: a concurrent instance took the last quota unit — no model call made"); return { ok: false, reason: "quota_cap", detail: "quota arbitration lost" }; }
@@ -173,7 +173,7 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   catch (e2) {
     engine.spendQuota(mission);
     const detail2 = e2.name === "TimeoutError" || e2.name === "AbortError" ? "fallback request timed out" : e2.message;
-    engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery on ${fallback.name} also failed: ${detail2} (2 requests spent, no third; add a new mission to retry)`);
+    engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery on ${fallback.name} also failed: ${detail2} (2 requests spent on provider failure — tap "Switch to 3.5 Flash Lite & requeue" for the one provider-recovery run)`);
     return { ok: false, reason: "model_error", detail: detail2, autoRecovery };
   }
   const evidence = parseEvidence(text);

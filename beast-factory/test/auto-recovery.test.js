@@ -84,7 +84,7 @@ test("auto-recovery: Antigravity create 503 -> Helium completes", async () => {
   assert.equal(m.status, "verify"); assert.equal(m.requestCount, 2); assert.equal(m.antigravity, null);
 });
 
-test("auto-recovery: fallback also 503 -> blocked, no third request", async () => {
+test("auto-recovery: fallback also 503 -> blocked; one manual provider-recovery requeue remains (2026-12-27)", async () => {
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "architect", title: "Spec", objective: "design", modelId: "helium" });
   const { fetchImpl, calls } = fakeGemini({ "gemini-helium": 503, "gemini-3.5-flash-lite": 503 });
@@ -93,7 +93,10 @@ test("auto-recovery: fallback also 503 -> blocked, no third request", async () =
   const m = store.get("missions", mission.id);
   assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 2);
   assert.match(m.blockedReason, /auto-recovery on .* also failed/);
-  assert.throws(() => engine.requeueMission(m.id), /request cap/);
+  // Both requests died on provider 503 with no output: the one recorded
+  // provider-recovery requeue (Flash Lite) is allowed; no fourth after it.
+  const rq = engine.requeueMission(m.id, { modelId: "flash-lite-3-5" });
+  assert.equal(rq.status, "queued"); assert.ok(rq.providerRecovery?.approvedAt);
 });
 
 test("auto-recovery: 400 never retries (validation error blocks at 1 request)", async () => {

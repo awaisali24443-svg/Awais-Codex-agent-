@@ -1,2 +1,4 @@
-// GitHub integration — no dedicated panel yet; status surfaces via /api/state settings.githubConfigured.
-export const UI = { module: "github", surface: "Settings status in public/app.js", controller: "public/app.js" };
+// GitHub integration UI: Settings > GitHub section (githubConfigured
+// boolean only) + project-panel "Push to GitHub" button (deploy-approval
+// gated, dry-run preview when not configured). Live controller: public/app.js.
+export const UI = { module: "github", settingsSection: "githubState", pushButton: "data-github-push", controller: "public/app.js" };

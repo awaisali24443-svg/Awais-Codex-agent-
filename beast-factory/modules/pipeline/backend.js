@@ -3,6 +3,7 @@
 //         -> handover -> maintenance. Gates need recorded approvals.
 import { runNext } from "../workers/backend.js";
 import { pushProjectToGitHub } from "../github/backend.js";
+import { recoveryEligible } from "../missions/backend.js";
 
 export const STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
 
@@ -118,10 +119,18 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   const missions = planMissions(engine, project);
   report.steps.push(`planned ${missions.length} missions`);
   // Explicit pipeline run = retry: requeue this project's blocked/failed
-  // missions (cause may be fixed: key added, quota reset). Request cap
-  // inside requeueMission still protects one-request-per-task.
+  // missions (cause may be fixed: key added, quota reset). Provider-failure
+  // blocks (503/timeout) requeue onto 3.5 Flash Lite via the recorded
+  // provider-recovery path — never a silent dead-end (2026-12-27: Security
+  // 503 sat blocked while pipeline said "verify, then run again").
   for (const m of store.all("missions", (x) => x.projectId === projectId && ["blocked", "failed"].includes(x.status))) {
-    try { engine.requeueMission(m.id); report.steps.push(`requeued ${m.factory}: ${m.title}`); } catch {}
+    try {
+      const recover = recoveryEligible(m);
+      engine.requeueMission(m.id, recover ? { modelId: "flash-lite-3-5" } : {});
+      report.steps.push(`requeued ${m.factory}: ${m.title}${recover ? " (provider recovery → 3.5 Flash Lite)" : ""}`);
+    } catch (e) {
+      report.steps.push(`could not requeue ${m.factory}: ${m.title} — ${e.message}`);
+    }
   }
   const projectMissions = () => store.all("missions", (m) => m.projectId === projectId);
   const finish = () => {
@@ -157,7 +166,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
         report.steps.push(`${factory}: ${r.reason}${r.detail ? " — " + r.detail : ""}`);
         report.nextAction = r.reason === "antigravity_running"
           ? `Antigravity sandbox chal raha hai [${factory}] — thodi dair baad Run pipeline again`
-          : `Fix [${factory}] blocked mission, then Run pipeline again`;
+          : `Blocked [${factory}] mission: use "Switch to 3.5 Flash Lite & requeue" on its card (or Run pipeline again — provider 503/timeout blocks requeue automatically), then verify`;
         return "held";
       }
       const fresh = store.get("missions", r.mission.id);

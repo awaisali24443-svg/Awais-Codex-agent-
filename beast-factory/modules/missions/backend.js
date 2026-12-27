@@ -11,6 +11,26 @@ import { randomUUID } from "node:crypto";
 export const uniqueWorkerId = (base = "main-office") => `${base}:${randomUUID().slice(0, 8)}`;
 
 export const STATUSES = ["queued", "running", "verify", "done", "blocked", "failed"];
+// Provider-side failure (no model output was produced): 503 / UNAVAILABLE /
+// high demand / overloaded / timeout. Single source of truth for recovery
+// eligibility — UI, pipeline and requeue all use this, never ad-hoc regexes
+// per card (2026-12-27 live bug: Security 503 had no recovery button while
+// Architect timeout did, because the card regex + requestCount<2 +
+// effectiveModel!==flash-lite conditions each hid it).
+export const PROVIDER_FAILURE_RE = /Gemini API 503\b|\b503\b[^\n]*(high demand|unavailable|overloaded)|high demand|\bUNAVAILABLE\b|overloaded|timed out|timeout/i;
+export const isProviderFailure = (reason) => PROVIDER_FAILURE_RE.test(String(reason || ""));
+// A blocked/failed mission may use ONE manual provider-recovery requeue
+// (switch to 3.5 Flash Lite) even after the normal 1+repair requests were
+// both spent on provider failures with no output. Once that recovery run
+// is spent (providerRecovery.usedAt + requestCount>=3) it is gone — no
+// fourth request, ever.
+export function recoveryEligible(m) {
+  if (!m || !["blocked", "failed"].includes(m.status)) return false;
+  if (!isProviderFailure(m.blockedReason)) return false;
+  if ((m.requestCount || 0) >= 3) return false;
+  if (m.providerRecovery?.usedAt && (m.requestCount || 0) >= 3) return false;
+  return true;
+}
 const TRANSITIONS = { queued: ["running", "blocked"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed"], blocked: ["queued"], failed: ["queued"], done: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
@@ -47,7 +67,9 @@ export class Engine {
     const unspent = entries.find((q) => ["reserved", "dispatched"].includes(q.status));
     if (unspent) return { ok: true, entry: unspent, reused: true, requestNumber: unspent.requestNumber };
     const requestNumber = entries.length + 1;
-    if (requestNumber > 2) return { ok: false, reason: "request cap: a mission gets 1 request + 1 repair request, no more" };
+    const freshMission = this.store.get("missions", mission.id) || mission;
+    const providerRecoveryRun = requestNumber === 3 && Boolean(freshMission.providerRecovery?.approvedAt);
+    if (requestNumber > 2 && !providerRecoveryRun) return { ok: false, reason: "request cap: a mission gets 1 request + 1 repair request (+1 provider-failure recovery only), no more" };
     const pf = this.preflight(lane, 1); // selected model's lane budget; one request = one unit
     if (!pf.ok) return pf;
     // Per-model daily cap: the lane budget is the rotation total (e.g. Brain
@@ -84,7 +106,8 @@ export class Engine {
     // same reserved request must not inflate count past the 2-cap.
     if (requestNumber && (m.requests || []).some((r) => r.n === requestNumber)) return m;
     const requestCount = requestNumber || (m.requestCount || 0) + 1;
-    if (requestCount > 2) { const e = new Error("request cap reached (1 request + 1 repair already spent)"); e.statusCode = 429; throw e; }
+    const providerRecoveryRun = requestCount === 3 && Boolean(m.providerRecovery?.approvedAt);
+    if (requestCount > 2 && !providerRecoveryRun) { const e = new Error("request cap reached (1 request + 1 repair already spent)"); e.statusCode = 429; throw e; }
     const requests = [...(m.requests || []), { n: requestCount, at: new Date().toISOString(), mock, model, modelId, lane, reason, skills }];
     const updated = this.store.update("missions", missionId, { requestCount, requests });
     this.store.log("mission.request", { missionId, requestCount, mock, model, modelId, lane, reason, skills });
@@ -278,20 +301,29 @@ export class Engine {
   }
   // Real-user retry: a blocked/failed mission (no key then, quota then,
   // model error then) can be queued again once the cause is fixed.
-  // Request cap still applies — 2 requests spent = create a new mission.
-  // Optional modelId = one-tap recovery switch (e.g. tier/quota/ID error on
-  // a Paid-picker model -> switch to 3.5 Flash Lite and requeue). Switching
-  // itself spends NO quota; the requeued run is the mission's repair request.
+  // Normal cap: 1 request + 1 repair. ONE exception (2026-12-27): when the
+  // spent requests died on provider failure (503/timeout/overloaded, no
+  // output — e.g. brain 503 then Flash Lite auto-recovery 503), a manual
+  // "Switch to 3.5 Flash Lite & requeue" is allowed as a single recorded
+  // provider-recovery run (request 3). Project/progress are preserved —
+  // same mission, same projectId. Switching itself spends NO quota.
   requeueMission(missionId, { modelId = null } = {}) {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (!["blocked", "failed"].includes(m.status)) throw new Error(`only blocked/failed missions can be requeued (this one is ${m.status})`);
-    if ((m.requestCount || 0) >= 2) { const e = new Error("request cap reached (1 request + 1 repair already spent) — add a new mission instead"); e.statusCode = 429; throw e; }
     const switchTo = modelId == null ? null : validateModelChoice(modelId); // allowlist
+    const providerRecovery = (m.requestCount || 0) >= 2 && recoveryEligible(m);
+    if ((m.requestCount || 0) >= 2 && !providerRecovery) { const e = new Error("request cap reached (1 request + 1 repair already spent) — add a new mission instead"); e.statusCode = 429; throw e; }
     const patch = { lastBlockedReason: m.blockedReason, blockedReason: null, lease: null, antigravity: null };
-    if (switchTo) { patch.modelId = switchTo; patch.resolvedModelId = switchTo; patch.modelSource = "recovery-switch"; }
+    if (providerRecovery) {
+      // Recovery run always lands on Flash Lite unless caller chose a model.
+      const target = switchTo || "flash-lite-3-5";
+      patch.modelId = target; patch.resolvedModelId = target; patch.modelSource = "provider-recovery";
+      patch.providerRecovery = { approvedAt: new Date().toISOString(), usedAt: new Date().toISOString(),
+        fromRequestCount: m.requestCount || 0, cause: String(m.blockedReason || "").slice(0, 200), modelId: target };
+    } else if (switchTo) { patch.modelId = switchTo; patch.resolvedModelId = switchTo; patch.modelSource = "recovery-switch"; }
     const r = this.transition(m, "queued", patch);
-    this.store.log("mission.requeued", { missionId, was: m.blockedReason, modelId: switchTo });
+    this.store.log("mission.requeued", { missionId, was: m.blockedReason, modelId: patch.modelId || switchTo, providerRecovery });
     return r;
   }
 }
