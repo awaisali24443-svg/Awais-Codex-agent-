@@ -152,7 +152,7 @@ test("audit: HTTP validation — bad JSON, junk skill, XSS voice note, 404s, ico
     const manifest = await (await fetch(base + "/manifest.webmanifest")).json();
     assert.ok(manifest.icons?.length, "manifest has icons");
     const html = await (await fetch(base + "/")).text();
-    for (const marker of ["projectsCard", "projectForm", "toast", "logoutBtn", "loginForm", "ephemeralBanner", "clearKeyBtn"])
+    for (const marker of ["projectsCard", "projectForm", "toast", "ephemeralBanner", "clearKeyBtn", "Write your task — specialist agents complete it."])
       assert.ok(html.includes(marker), `UI marker ${marker}`);
     const js = await (await fetch(base + "/app.js")).text();
     for (const marker of ["data-requeue", "data-reject", "renderProjects", "run-pipeline", "change-requests"])

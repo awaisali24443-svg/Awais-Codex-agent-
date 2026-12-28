@@ -1,5 +1,5 @@
 // UI Beast batch 2 (2026-12-27): Run-by-id, provider retry ladder UI,
-// mobile nav/main CSS, auth-locked 429 + key persistence, api timeout,
+// mobile nav/main CSS, open access (no sign-in), api timeout,
 // quota honesty, handover DRAFT, push gate/PR, GitHub test, polling
 // cadence + state slice, dead code, voice language in Settings, drafts.
 import test from "node:test";
@@ -84,48 +84,43 @@ test("batch2-3: mobile nav fixed-bottom under 859px, main clears sidebar >=860px
   assert.ok(html.slice(sidebarAt, navAt).includes("</nav>"), "sidebar closed before mobileNav (not nested)");
 });
 
-test("batch2-4/5: 429 = auth-locked, key persisted only after success, api timeout + requestId", async () => {
+test("batch2-4/5: open access — no sign-in/key storage, api timeout + requestId", async () => {
   const classify = extract("classifyApiError");
-  assert.equal(classify(401), "login");
-  assert.equal(classify(429), "locked");
-  for (const st of [0, 403, 500, 503, undefined]) assert.equal(classify(st), "net", String(st));
-  assert.ok(js.includes("pendingAccessKey"), "pending key in memory");
-  const loginSeg = js.slice(js.indexOf('$("#loginForm").onsubmit'), js.indexOf('$("#missionObjective")'));
-  assert.ok(!loginSeg.includes('localStorage.setItem("beastAccessKey"'), "login submit does not persist before success");
-  assert.match(js, /state = await api\(catalogue \? "\/api\/state\?light=1" : "\/api\/state"\);\n  if \(pendingAccessKey\) \{ localStorage\.setItem\("beastAccessKey", pendingAccessKey\)/,
-    "persisted only after successful /api/state (light poll after catalogue)");
-  assert.ok(js.includes("AUTH_LOCKED_MSG") && js.includes("locked for 5 minutes"));
+  assert.equal(classify(429), "rate");
+  for (const st of [0, 401, 403, 500, 503, undefined]) assert.equal(classify(st), "net", String(st));
+  for (const gone of ["pendingAccessKey", "loginForm", "showLogin", "AUTH_LOCKED_MSG", "x-access-key"])
+    assert.ok(!js.includes(gone), `no ${gone} in app.js`);
+  for (const gone of ['id="login"', "Welcome back", 'id="accessKey"', 'id="logoutBtn"', "nothing is sent anywhere else"])
+    assert.ok(!html.includes(gone), `no ${gone} in index.html`);
+  assert.ok(html.includes("Write your task — specialist agents complete it."), "one-line what-it-is on first screen");
+  assert.ok(html.includes("starter-chip"), "starter chips visible immediately");
+  assert.ok(js.includes('localStorage.removeItem("beastAccessKey")'), "stale saved key forgotten");
   assert.ok(js.includes("AbortController") && js.includes("API_TIMEOUT_MS = 65000"));
   assert.ok(js.includes("(request ${e.requestId})"), "error toast carries requestId");
 
-  // Run api() for real with stubbed fetch/localStorage.
-  const removed = [];
-  const sandbox = {
-    key: () => "candidate", showLogin: () => {},
-    localStorage: { removeItem: (k) => removed.push(k) },
-    AUTH_LOCKED_MSG: "locked-msg", API_TIMEOUT_MS: 10,
-    fetch: null, // set per case below via closure object
-  };
+  const sandbox = { API_TIMEOUT_MS: 10, fetch: null };
   const holder = { impl: null };
   sandbox.fetch = (...a) => holder.impl(...a);
-  const api = extract("api", sandbox, "let pendingAccessKey = 'candidate';");
+  const api = extract("api", sandbox);
   const resp = (status, body) => ({ status, ok: status < 400, json: async () => body, headers: { get: () => null } });
 
-  holder.impl = async () => resp(429, { error: "too many failed access-key attempts — locked for 5 minutes", requestId: "req-429" });
-  await assert.rejects(api("/api/state"), (e) => e.status === 429 && e.message === "locked-msg" && e.requestId === "req-429");
+  holder.impl = async () => resp(429, { error: "rate limit: run operations are capped", requestId: "req-429" });
+  await assert.rejects(api("/api/state"), (e) => e.status === 429 && /rate limit/.test(e.message) && e.requestId === "req-429");
 
   holder.impl = async () => resp(500, { error: "boom", requestId: "req-500" });
   await assert.rejects(api("/api/state"), (e) => e.status === 500 && e.requestId === "req-500");
 
-  holder.impl = async () => resp(401, { error: "access key required" });
-  await assert.rejects(api("/api/state"), (e) => e.status === 401);
-  assert.deepEqual(removed, ["beastAccessKey"], "wrong key removed, never kept saved");
+  // No auth header is ever sent.
+  let sentHeaders = null;
+  holder.impl = async (path, opts) => { sentHeaders = opts.headers; return resp(200, { ok: true }); };
+  await api("/api/state");
+  assert.ok(!("x-access-key" in sentHeaders), "no access-key header");
 
-  // Timeout: fetch that only settles when the AbortController fires.
-  holder.impl = (path, opts) => new Promise((_, reject) => {
-    opts.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
-  });
-  await assert.rejects(api("/api/run-next", { method: "POST" }),
+  const timeoutApi = extract("api", { API_TIMEOUT_MS: 10,
+    fetch: (path, opts) => new Promise((_, reject) => {
+      opts.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+    }) });
+  await assert.rejects(timeoutApi("/api/run-next", { method: "POST" }),
     (e) => e.code === "timeout" && /Still running/.test(e.message) && /Card check karo/.test(e.message));
 });
 
@@ -186,7 +181,7 @@ test("batch2-7/8: handover DRAFT, push missing list, PR/prError rendering", () =
   assert.match(final.label, /^Final handover/);
 });
 
-test("batch2-8/9: /api/github/test (authed, login/redacted error) + state slice 200/total + poll cadence", async () => {
+test("batch2-8/9: /api/github/test (open, login/redacted error) + state slice 200/total + poll cadence", async () => {
   const pollDelayMs = extract("pollDelayMs");
   assert.equal(pollDelayMs({ missions: [{ status: "running" }] }), 20000);
   assert.equal(pollDelayMs({ missions: [{ status: "verify" }] }), 20000);
@@ -203,11 +198,11 @@ test("batch2-8/9: /api/github/test (authed, login/redacted error) + state slice 
   }
   const H = { "x-access-key": "k" };
 
-  // Configured + good token -> login, token never in body; unauth -> 401.
+  // Configured + good token -> login, token never in body; open access.
   let app = await boot({ BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1", GITHUB_TOKEN: "fake-test-token" },
     async (url) => { assert.match(String(url), /api\.github\.com\/user$/); return ghResp(200, { login: "awais-test", id: 1 }); });
   try {
-    assert.equal((await fetch(app.base + "/api/github/test")).status, 401, "authed only");
+    assert.equal((await fetch(app.base + "/api/github/test")).status, 200, "open access, token still never in body");
     const r = await (await fetch(app.base + "/api/github/test", { headers: H })).json();
     assert.deepEqual(r, { ok: true, configured: true, login: "awais-test" });
     assert.ok(!JSON.stringify(r).includes("fake-test-token"));

@@ -574,3 +574,29 @@ depth. Contrast/readability unchanged (text on surface tokens, orbs
 behind hero only, z-index -1/-2, pointer-events none), >=44px targets
 unchanged, zero layout transitions test-enforced, CSS/JS size budgets
 in tests. Look verdict is Awais's phone check — not claimed here.
+
+## Access key removed — open access (2026-12-28, owner decision)
+Awais ordered "access key mukammal remove karo" AFTER an explicit risk
+warning (anyone with the link can use Gemini quota, create projects,
+and trigger Push to GitHub into his account) and confirmed again
+"Access key remove kar ke push karo". Risk accepted by owner.
+Removed completely: sign-in screen, key storage (stale localStorage
+key forgotten on load), x-access-key header, API auth gate, failed-
+auth lockout, BEAST_ACCESS_KEY production requirement, Settings/
+logout key UI, authed healthz diagnostics (healthz is now liveness
+only — no config/metrics leak). App opens directly to the studio;
+first screen says "Write your task — specialist agents complete it."
+with starter chips (stranger-test fixes: no "Welcome back", no
+confusing trust line).
+Kept: per-IP rate limits + concurrency caps, autonomy caps,
+approval gates (autoApprove/autoVerify still refused over HTTP),
+secret redaction, security headers/CSP, WhatsApp webhook HMAC
+signature + sender allowlist (not access-key auth), GitHub/Gemini
+tokens server-env only, never exposed. Boilerplate client-app
+template keeps its own APP_ACCESS_KEY (separate generated apps).
+Re-enable auth later if wanted: restore a gate in src/server.js
+before the /api routes (check a server-env key / session), restore
+login UI in public/index.html + app.js, set the env key on Vercel,
+and flip test/open-access.test.js + auth assertions back. Until
+then treat the URL as public: do not share it widely; quota caps
+and rate limits are the only spend protection.

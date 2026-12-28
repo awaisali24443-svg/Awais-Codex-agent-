@@ -38,23 +38,19 @@ window.addEventListener("hashchange", () => {
 });
 current = factoryFromHash();
 canonicalizeHash(current); // initial load: bare "/" -> #/factory/main-office
-// Access key: a key typed at login is held in memory only (pendingAccessKey)
-// and persisted to localStorage ONLY after a successful /api/state — a wrong
-// key is never saved on the device.
-let pendingAccessKey = "";
-const key = () => pendingAccessKey || localStorage.getItem("beastAccessKey") || "";
-// 401 = wrong access key; 429 = auth-locked (too many failed attempts — NOT
-// a connection problem); anything else (offline, 5xx, bad JSON) is a
-// connection problem and must never dump the user back at login.
-function classifyApiError(status) { return status === 401 ? "login" : status === 429 ? "locked" : "net"; }
-const AUTH_LOCKED_MSG = "Too many failed access-key attempts — locked for 5 minutes. Thora wait karke phir try karo; ye connection ka masla nahi hai.";
+// Open access (owner removed the access key 2026-12-28): no sign-in,
+// no key storage, no auth header. Any stale saved key is forgotten.
+try { localStorage.removeItem("beastAccessKey"); } catch {}
+// 429 = rate limit; anything else (offline, 5xx, bad JSON) is a
+// connection/server problem shown honestly, never a login screen.
+function classifyApiError(status) { return status === 429 ? "rate" : "net"; }
 const API_TIMEOUT_MS = 65000;
 async function api(path, opts = {}) {
   let r;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), API_TIMEOUT_MS);
   try {
-    r = await fetch(path, { ...opts, signal: ctrl.signal, headers: { "content-type": "application/json", "x-access-key": key(), ...(opts.headers || {}) } });
+    r = await fetch(path, { ...opts, signal: ctrl.signal, headers: { "content-type": "application/json", ...(opts.headers || {}) } });
   } catch (err) {
     if (err && err.name === "AbortError") {
       // Honest timeout: the server may still be running the task. The busy
@@ -66,12 +62,8 @@ async function api(path, opts = {}) {
   } finally { clearTimeout(timer); }
   const j = await r.json().catch(() => ({}));
   const requestId = j.requestId || r.headers.get("x-request-id") || null;
-  if (r.status === 401) {
-    pendingAccessKey = ""; localStorage.removeItem("beastAccessKey"); // wrong key never stays saved
-    showLogin(); const e = new Error("unauthorized"); e.status = 401; e.requestId = requestId; throw e;
-  }
   if (!r.ok) {
-    const e = new Error(r.status === 429 && /access-key|locked/i.test(j.error || "") ? AUTH_LOCKED_MSG : (j.error || `Server error (${r.status})`));
+    const e = new Error(j.error || `Server error (${r.status})`);
     e.status = r.status; e.requestId = requestId; e.code = j.code || null; e.missing = j.missing || null; e.nextRetryAt = j.nextRetryAt || null;
     throw e;
   }
@@ -107,9 +99,8 @@ function laneQuotaDisplay(q, models) {
   return { lane: q.lane, label: q.label, usable: true, modelName: m.name, used, rpd: m.rpd,
     remaining: m.rpd == null ? null : Math.max(0, m.rpd - used) };
 }
-function showLogin(msg) { $("#skeleton")?.classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#login").classList.remove("hidden"); $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); $("#logoutBtn").classList.add("hidden"); document.title = "WAIS Studio — Sign in"; if (msg) $("#loginErr").textContent = msg; }
 function showNetError(msg) {
-  $("#skeleton")?.classList.add("hidden"); $("#login").classList.add("hidden");
+  $("#skeleton")?.classList.add("hidden");
   if (!state) { $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); }
   const box = $("#netError"); if (box) { box.classList.remove("hidden"); if (msg) $("#netErrorMsg").textContent = msg; }
 }
@@ -136,10 +127,8 @@ async function act(fn, okMsg, el) {
   return withBusy(lockable, async () => {
     try { const r = await fn(); if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg); return r; }
     catch (e) {
-      if (e.message === "unauthorized") return null;
       const kind = classifyApiError(e.status);
       if (kind === "net" && !state) showNetError(e.message);
-      if (kind === "locked" && !state) showLogin(e.message);
       toast(e.message + (e.requestId ? ` (request ${e.requestId})` : ""), true); return null;
     }
   });
@@ -162,7 +151,6 @@ let catalogue = null;
 async function load() {
   if (!catalogue) { try { catalogue = await api("/api/catalogue"); } catch { catalogue = null; } }
   state = await api(catalogue ? "/api/state?light=1" : "/api/state");
-  if (pendingAccessKey) { localStorage.setItem("beastAccessKey", pendingAccessKey); pendingAccessKey = ""; }
   if (catalogue && !state.skills) {
     state.skills = catalogue.skills; state.mines = catalogue.mines;
     state.factories = state.factories || catalogue.factories;
@@ -173,7 +161,7 @@ async function load() {
   else setCurrentFactory("main-office"); // unknown slug -> Main Office
   canonicalizeHash(current);
   $("#skeleton")?.classList.add("hidden");
-  $("#login").classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#app").classList.remove("hidden"); $("#mobileNav")?.classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
+  $("#netError")?.classList.add("hidden"); $("#app").classList.remove("hidden"); $("#mobileNav")?.classList.remove("hidden");
   renderIfChanged();
 }
 const fmtRpd = (rpd) => rpd == null ? "RPD not in study" : `${rpd.toLocaleString()}/day`;
@@ -397,7 +385,7 @@ function render() {
     toast(r.ok ? "Antigravity finished — in Verify column." : r.reason === "antigravity_running" ? "Antigravity sandbox still working — auto-polling continues, no extra request spent." : `Poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "antigravity_running");
   }));
   document.querySelectorAll("[data-files]").forEach((b) => b.onclick = () => act(async () => {
-    const r = await fetch(`/api/missions/${b.dataset.files}/files`, { headers: { "x-access-key": key() } });
+    const r = await fetch(`/api/missions/${b.dataset.files}/files`);
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `files download failed (${r.status})`); }
     const blob = await r.blob(); const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = `beast-${b.dataset.files.slice(0, 8)}-sandbox-files.tar`; a.click();
@@ -523,14 +511,13 @@ const closeDrawer = () => { $("#sidebar").classList.remove("open"); $("#scrim").
 $("#drawerBtn").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("show"); $("#drawerBtn").setAttribute("aria-expanded", "true"); };
 $("#scrim").onclick = closeDrawer;
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
-$("#logoutBtn").onclick = () => { localStorage.removeItem("beastAccessKey"); state = null; showLogin(); toast("Logged out. Access key forgotten on this device."); };
 $("#skillSearch").oninput = renderSkills;
 const skillClearBtn = $("#skillSearchClear"); if (skillClearBtn) skillClearBtn.onclick = () => { $("#skillSearch").value = ""; if ($("#skillStateFilter")) $("#skillStateFilter").value = "all"; renderSkills(); $("#skillSearch").focus(); };
 const skillFilterSel = $("#skillStateFilter"); if (skillFilterSel) skillFilterSel.onchange = renderSkills;
 const boardFilterEl = $("#boardFilter");
 if (boardFilterEl) boardFilterEl.oninput = () => { const v = boardFilterEl.value, pos = boardFilterEl.selectionStart; if (state) render(); boardFilterEl.focus(); boardFilterEl.setSelectionRange(pos, pos); };
 const boardClearBtn = $("#boardFilterClear"); if (boardClearBtn) boardClearBtn.onclick = () => { boardFilterEl.value = ""; if (state) render(); boardFilterEl.focus(); };
-// Show/hide password toggles (access key, global key, agent key)
+// Show/hide password toggles (global key, agent key)
 document.querySelectorAll("[data-toggle-password]").forEach((b) => b.onclick = () => {
   const input = document.getElementById(b.dataset.togglePassword); if (!input) return;
   const show = input.type === "password"; input.type = show ? "text" : "password";
@@ -539,23 +526,9 @@ document.querySelectorAll("[data-toggle-password]").forEach((b) => b.onclick = (
 const netRetryBtn = $("#netRetryBtn");
 if (netRetryBtn) netRetryBtn.onclick = () => withBusy(netRetryBtn, async () => {
   try { await load(); toast("Connection wapas aa gayi."); }
-  catch (e) { const k = classifyApiError(e.status); if (k === "login") showLogin(); else if (k === "locked") showLogin(e.message); else showNetError(e.message); }
+  catch (e) { showNetError(e.message); }
 });
 const logToggleBtn = $("#logToggle"); if (logToggleBtn) logToggleBtn.onclick = () => { logShowAll = !logShowAll; renderLog(); };
-$("#loginForm").onsubmit = async (e) => {
-  e.preventDefault();
-  // Memory only until /api/state succeeds (load persists it then) — a
-  // wrong key is never written to localStorage.
-  pendingAccessKey = $("#accessKey").value.trim();
-  $("#loginErr").textContent = "";
-  try { await load(); toast("Welcome to Main Office."); }
-  catch (e) {
-    pendingAccessKey = "";
-    const k = classifyApiError(e.status);
-    $("#loginErr").textContent = k === "login" ? "Wrong access key — check and try again."
-      : k === "locked" ? e.message : `Connection problem: ${e.message}`;
-  }
-};
 $("#missionObjective").addEventListener("input", saveDraft);
 $("#missionForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
@@ -618,10 +591,10 @@ if (githubTestBtn) githubTestBtn.onclick = () => act(async () => {
   else { el.textContent = `GitHub test failed: ${r.error || "not configured"}`; toast(`GitHub test failed: ${r.error || "not configured"}`, true); }
 }, null, githubTestBtn);
 $("#clearKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
-load().catch((e) => { const k = classifyApiError(e.status); if (k === "login") showLogin(); else if (k === "locked") showLogin(e.message); else showNetError(e.message); });
+load().catch((e) => showNetError(e.message));
 // Live updates: SSE is short-lived replay on serverless (Vercel), so poll
 // /api/state as the fallback — 20s only while a mission is running/verify,
-// else 60s. Skips hidden tabs, login screen, and typing.
+// else 60s. Skips hidden tabs and typing.
 function schedulePoll() {
   setTimeout(pollTick, state ? pollDelayMs(state) : 20000); // first tick soon after boot
 }

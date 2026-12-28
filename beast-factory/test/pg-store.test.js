@@ -118,14 +118,13 @@ function invoke(app, url, { method = "GET", headers = {}, body = null } = {}) {
   });
 }
 
-test("server: DATABASE_URL -> storage postgres in health/state, banner off, mutation flushed before reply", async () => {
+test("server: DATABASE_URL -> storage postgres in state, healthz minimal, mutation flushed before reply", async () => {
   const { db, fetchImpl } = fakeNeon();
   const env = { DATABASE_URL: URL_, BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1", VERCEL: "1" };
   const app = createApp({ env, fetchImpl });
   const health = await invoke(app, "/healthz", { headers: { "x-access-key": "k" } });
   assert.equal(health.status, 200);
-  const h = JSON.parse(health.body);
-  assert.equal(h.storage, "postgres"); assert.equal(h.storeEphemeral, false);
+  assert.deepEqual(JSON.parse(health.body), { ok: true, service: "beast-factory" }, "healthz liveness only");
   assert.ok(!health.body.includes("s3cret-pw"));
   const created = await invoke(app, "/api/missions", { method: "POST", headers: { "x-access-key": "k" },
     body: { factory: "research", title: "pg mission", objective: "persist across cold start" } });
@@ -150,9 +149,10 @@ test("server: bad DATABASE_URL -> health 503 honest, api 503, no fake ok", async
 test("server: no DATABASE_URL -> JSON fallback unchanged (ephemeral on Vercel)", async () => {
   const app = createApp({ store: new Store(null), env: { VERCEL: "1", BEAST_ACCESS_KEY: "k" } });
   const health = await invoke(app, "/healthz", { headers: { "x-access-key": "k" } });
-  const h = JSON.parse(health.body);
-  assert.equal(h.storage, "json-ephemeral"); assert.equal(h.storeEphemeral, true);
-  const local = createApp({ store: new Store(null), env: { BEAST_ACCESS_KEY: "k" } });
-  const lh = JSON.parse((await invoke(local, "/healthz", { headers: { "x-access-key": "k" } })).body);
-  assert.equal(lh.storage, "json-file"); assert.equal(lh.storeEphemeral, false);
+  assert.deepEqual(JSON.parse(health.body), { ok: true, service: "beast-factory" });
+  const st = JSON.parse((await invoke(app, "/api/state")).body);
+  assert.equal(st.server.storage, "json-ephemeral"); assert.equal(st.server.storeEphemeral, true);
+  const local = createApp({ store: new Store(null), env: {} });
+  const lh = JSON.parse((await invoke(local, "/api/state")).body);
+  assert.equal(lh.server.storage, "json-file"); assert.equal(lh.server.storeEphemeral, false);
 });

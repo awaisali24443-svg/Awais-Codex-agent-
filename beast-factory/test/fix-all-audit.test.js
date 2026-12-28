@@ -82,23 +82,20 @@ test("BF-04 whatsapp dedupe separate from trimmed history", () => {
   assert.equal(claimDedupe(store, "cloud:wamid.1"), false, "replay still blocked");
 });
 
-test("BF-05/06/07/09 http errors, prod auth guard, rate limit, minimal healthz", async () => {
+test("BF-05/09 http errors, open access, minimal healthz", async () => {
   assert.equal(httpStatusForError(new Error("mission not found")), 404);
   assert.equal(httpStatusForError(new Error("illegal transition done -> queued")), 409);
   assert.equal(httpStatusForError(new Error("quota cap: brain")), 429);
   assert.equal(httpStatusForError(new Error("Postgres unreachable")), 503);
   assert.equal(httpStatusForError(new Error("something exploded")), 500);
-  assert.throws(() => createApp({ store: new Store(null), env: { VERCEL: "1", BEAST_ALLOW_NO_AUTH: "1" } }), /required in production/);
-  const app = createApp({ store: new Store(null), env: { BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1" } });
+  // Access key removed 2026-12-28 (owner order): production opens too.
+  const app = createApp({ store: new Store(null), env: { VERCEL: "1", BEAST_MOCK: "1" } });
   await withServer(app, async (base) => {
     const pub = await (await fetch(base + "/healthz")).json();
-    assert.deepEqual(Object.keys(pub).sort(), ["ok", "service"]);
-    const diag = await (await fetch(base + "/healthz", { headers: { "x-access-key": "k" } })).json();
-    assert.equal(diag.factories, 10);
-    let last;
-    for (let i = 0; i < 11; i++) last = await fetch(base + "/api/state", { headers: { "x-access-key": "wrong" } });
-    assert.equal(last.status, 429, "locked after repeated failures");
-    assert.ok(last.headers.get("x-request-id"));
+    assert.deepEqual(pub, { ok: true, service: "beast-factory" }, "healthz liveness only, no diagnostics leak");
+    const st = await fetch(base + "/api/state");
+    assert.equal(st.status, 200, "open access: state without any key");
+    assert.ok(st.headers.get("x-request-id"));
   });
 });
 
@@ -117,7 +114,7 @@ test("BF-11 artifact registry versioned hash parent + download endpoint", async 
     const dl = await fetch(`${base}/api/artifacts/${a2.id}/download`, { headers: H });
     assert.equal(dl.status, 200); assert.equal(await dl.text(), "v2 longer");
     assert.equal(dl.headers.get("x-artifact-sha256"), a2.sha256);
-    assert.equal((await fetch(`${base}/api/artifacts/${a2.id}/download`)).status, 401);
+    assert.equal((await fetch(`${base}/api/artifacts/${a2.id}/download`)).status, 200, "open access download");
   });
 });
 

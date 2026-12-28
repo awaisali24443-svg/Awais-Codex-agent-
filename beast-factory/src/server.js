@@ -1,16 +1,15 @@
-// WAIS Studio server — thin composition root over modules/* (Helium layout) — stateless HTTP, access-key auth, SSE live log.
-// Env: PORT, BEAST_ACCESS_KEY (required in production), GEMINI_API_KEY
+// WAIS Studio server — thin composition root over modules/* (Helium layout) — stateless HTTP, OPEN access (owner removed access key 2026-12-28), SSE live log.
+// Env: PORT, GEMINI_API_KEY
 // (ONE global key), BEAST_VAULT_SECRET (encrypts key set via settings),
 // BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path),
 // DATABASE_URL (Postgres via Neon HTTP; persistent — preferred on Vercel).
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
-import { timingSafeEqual, createHash } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import { Store, today, COLLECTIONS } from "../modules/storage/backend.js";
+import { Store, today } from "../modules/storage/backend.js";
 import { redactSecrets, createRateLimiter } from "../modules/security/backend.js";
 import { NeonStore, redactDbError } from "../modules/storage/backend.js";
 import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP, workerRepairEligible, WORKER_REPAIR_CAP } from "../modules/missions/backend.js";
@@ -22,7 +21,7 @@ import { createClientProject, runProjectPipeline, approveGate, createChangeReque
 import { githubConfigured, githubStatus, redactGithubError, createGitHubClient } from "../modules/github/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
-import { claimIdempotency, completeIdempotency, failIdempotency, missionMetrics } from "../modules/reliability/backend.js";
+import { claimIdempotency, completeIdempotency, failIdempotency } from "../modules/reliability/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
 // 503, unexpected 500 (never masquerade as 400), every error a request id.
 export function httpStatusForError(e) {
@@ -63,11 +62,12 @@ export const isServerless = (env = process.env) => env.VERCEL === "1" || env.BEA
 export const defaultDataPath = (env = process.env) =>
   env.BEAST_DATA || (isServerless(env) ? "/tmp/beast-factory-store.json" : join(root, "data/store.json"));
 export function createApp({ store, env = process.env, fetchImpl } = {}) {
-  // BF-06: production refuses to run unauthenticated, whatever flags say.
   const isProd = isProductionEnv(env);
   const effectiveMock = () => env.BEAST_MOCK === "1" && !isProd; // mock refused in production
-  if (isProd && !env.BEAST_ACCESS_KEY)
-    throw new Error("BEAST_ACCESS_KEY is required in production (BEAST_ALLOW_NO_AUTH is ignored there)");
+  // Access key removed completely 2026-12-28 at owner order (risk warned
+  // + accepted): no sign-in, no BEAST_ACCESS_KEY. Rate limits, autonomy
+  // caps, approval gates, secret redaction and headers stay. Re-enable:
+  // restore an auth gate before the /api routes + login UI (STRATEGY).
   store = store || (env.DATABASE_URL
     ? new NeonStore(env.DATABASE_URL, fetchImpl ? { fetchImpl } : {})
     : new Store(defaultDataPath(env)));
@@ -96,20 +96,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     }
   };
 
-  // BF-07: per-IP failed-auth rate limiting (10 fails / 5 min -> 5 min lock)
-  const authFails = new Map();
   const clientIp = (req) => clientIpFor(req, env);
-  const authLocked = (req) => (authFails.get(clientIp(req))?.lockedUntil || 0) > Date.now();
-  const noteAuthFail = (req) => {
-    const ip = clientIp(req), now = Date.now();
-    const rec = authFails.get(ip) || { count: 0, windowStart: now, lockedUntil: 0 };
-    if (now - rec.windowStart > 300_000) { rec.count = 0; rec.windowStart = now; }
-    rec.count++;
-    if (rec.count >= 10) rec.lockedUntil = now + 300_000;
-    authFails.set(ip, rec);
-    if (authFails.size > 1000) authFails.delete(authFails.keys().next().value);
-  };
-  // Hardening 2: per-IP token buckets on expensive authed ops. In-memory
+  // Hardening 2: per-IP token buckets on expensive ops. In-memory
   // = per-instance on serverless (effective limit scales with instance
   // count; STRATEGY notes the shared-store upgrade). Denial is an honest
   // 429 + Retry-After, before any quota/provider work starts. Env can
@@ -134,18 +122,6 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   };
   const inFlightByIp = new Map();
   const MAX_CONCURRENT_EXPENSIVE = capFromEnv("BEAST_RATE_LIMIT_MAX_CONCURRENT", 4);
-  const suppliedKey = (req) => req.headers["x-access-key"] || (req.headers.authorization || "").replace(/^Bearer /, "") || "";
-  const authed = (req) => {
-    const required = env.BEAST_ACCESS_KEY;
-    if (!required) return !isProd && env.BEAST_ALLOW_NO_AUTH === "1"; // explicit local dev only
-    const given = suppliedKey(req);
-    if (!given) return false;
-    // Hash-compare: sha256 both sides so neither length nor prefix leaks
-    // through timing, and timingSafeEqual always sees equal lengths.
-    const a = createHash("sha256").update(String(given)).digest();
-    const b = createHash("sha256").update(String(required)).digest();
-    return timingSafeEqual(a, b);
-  };
   // Public mission shape: lease token never leaves the server.
   const publicMission = (m) => {
     if (!m || typeof m !== "object") return m;
@@ -218,26 +194,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/healthz") {
         try { await store.ready(); }
         catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
-        // BF-09: public liveness is minimal; diagnostics need the key.
-        // Key oracle closed: a supplied WRONG key counts toward the same
-        // lockout as /api, lockout is respected here too, and diagnostics
-        // are served only to a correct key while not locked. No min-length
-        // enforcement (would lock Awais out) — short keys surface a warning.
-        if (suppliedKey(req)) {
-          if (authLocked(req)) return json(res, 429, { ok: false, error: "too many failed access-key attempts — locked for 5 minutes" });
-          if (!authed(req)) {
-            noteAuthFail(req);
-            if (authLocked(req)) return json(res, 429, { ok: false, error: "too many failed access-key attempts — locked for 5 minutes" });
-            return json(res, 200, { ok: true, service: "beast-factory" });
-          }
-          authFails.delete(clientIp(req));
-        } else if (!authed(req)) return json(res, 200, { ok: true, service: "beast-factory" });
-        return json(res, 200, { ok: true, service: "beast-factory", factories: FACTORIES.length, mock: effectiveMock(), keyConfigured: Boolean(resolveApiKey(store, env).key), keyStrengthWarning: Boolean(env.BEAST_ACCESS_KEY && String(env.BEAST_ACCESS_KEY).length < 32), serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), whatsappConfigured: whatsappPanelState(store, env).configured, whatsappAgentConfigured: whatsappPanelState(store, env).agent.configured, githubConfigured: githubConfigured(env),
-          // Store growth metrics (hardening 2): measurement gate for the
-          // per-table Postgres migration — decide on bytes, not vibes.
-          storeBytes: Buffer.byteLength(JSON.stringify(store.data)),
-          collections: Object.fromEntries(COLLECTIONS.map((c) => [c, (store.data[c] || []).length])),
-          metrics: missionMetrics(store) });
+        // Liveness only: no diagnostics/config/metrics leak on an open
+        // app (former authed-diagnostics + key-oracle removed with auth).
+        return json(res, 200, { ok: true, service: "beast-factory" });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
@@ -249,10 +208,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...secHeaders(req) }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "WAIS Studio", short_name: "WAIS Studio", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
       if (!path.startsWith("/api/")) return json(res, 404, { error: "not found" });
-      // WhatsApp webhook: Meta cannot send our access key. GET = hub
-      // challenge against WHATSAPP_VERIFY_TOKEN; POST = HMAC signature
-      // (when WHATSAPP_APP_SECRET set) + sender allowlist inside
-      // processInbound. No other route is reachable without the key.
+      // WhatsApp webhook: GET = hub challenge against
+      // WHATSAPP_VERIFY_TOKEN; POST = HMAC signature (when
+      // WHATSAPP_APP_SECRET set) + sender allowlist inside
+      // processInbound. Signature check stays — it is not access-key auth.
       if (path === WHATSAPP_WEBHOOK_PATH && req.method === "GET") {
         const mode = url.searchParams.get("hub.mode"), token = url.searchParams.get("hub.verify_token"), challenge = url.searchParams.get("hub.challenge");
         if (!env.WHATSAPP_VERIFY_TOKEN) return json(res, 503, { error: "WhatsApp webhook not configured: WHATSAPP_VERIFY_TOKEN is not set on the server" });
@@ -289,9 +248,6 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         }
         return json(res, 200, { ok: true, ...raced });
       }
-      if (authLocked(req)) return json(res, 429, { error: "too many failed access-key attempts — locked for 5 minutes" });
-      if (!authed(req)) { noteAuthFail(req); return json(res, 401, { error: "access key required (x-access-key header)" }); }
-      authFails.delete(clientIp(req));
       const opGroup = expensiveOp(req.method, path);
       if (opGroup) {
         const ip = clientIp(req);
@@ -351,12 +307,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/api/catalogue" && req.method === "GET") {
         // Static catalogue split out of /api/state (hardening 2): skills
         // are the bulk of the poll payload and change only on deploy.
-        // Authed (behind access key above), privately cacheable 1h.
+        // Static per deploy, cacheable 1h.
         return json(res, 200, {
           skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })),
           mines: skillsData.mines, factories: FACTORIES, lanes: LANES,
           models: catalogueForClient(env),
-        }, { "cache-control": "private, max-age=3600" });
+        }, { "cache-control": "public, max-age=3600" });
       }
       if (path === "/api/state" && req.method === "GET") {
         const light = url.searchParams.get("light") === "1"; // poll payload: no skills/mines (UI merges /api/catalogue)
@@ -511,7 +467,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (pipeMatch && req.method === "POST") {
         const b = await body(req);
         // Gate integrity: autoApprove/autoVerify over HTTP would let any
-        // key-holder self-certify gates. Demo flags only with explicit
+        // visitor self-certify gates. Demo flags only with explicit
         // BEAST_ALLOW_DEMO_FLAGS=1 AND never in production.
         if ((b.autoApprove || b.autoVerify) && !(env.BEAST_ALLOW_DEMO_FLAGS === "1" && !isProd))
           return json(res, 400, { error: "autoApprove/autoVerify refused: gates need recorded human approval/verify (demo flags require BEAST_ALLOW_DEMO_FLAGS=1 outside production)" });
@@ -530,8 +486,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/api/github/status" && req.method === "GET")
         return json(res, 200, { github: githubStatus(env) }); // boolean only, never the token
       if (path === "/api/github/test" && req.method === "GET") {
-        // Settings "Test connection": authed (route sits behind the access
-        // key), 10s timeout inside the GitHub client, login or redacted
+        // Settings "Test connection": 10s timeout inside the GitHub
+        // client, login or redacted
         // error only — the token never leaves the server.
         if (!githubConfigured(env))
           return json(res, 200, { ok: false, configured: false, error: "GitHub not configured: GITHUB_TOKEN is not set on the server (Vercel env)." });

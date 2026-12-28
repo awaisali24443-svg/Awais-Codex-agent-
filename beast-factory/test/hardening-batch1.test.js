@@ -64,27 +64,17 @@ function projectWith(store, doneFactories) {
 const ALL_DONE = ["code", "qa", "security", "video", "deploy"];
 const GH_ENV = { GITHUB_TOKEN: "fake-test-token" };
 
-// ---- 1. healthz oracle / clientIp / key strength --------------------------
-test("hardening1: healthz wrong key counts to lockout; correct key locked out; strength warning", async () => {
-  const app = await serve({ BEAST_ACCESS_KEY: "shortkey", BEAST_MOCK: "1" });
+// ---- 1. open access / healthz / clientIp ---------------------------------
+test("hardening1: healthz liveness only, no key oracle; clientIp last hop", async () => {
+  const app = await serve({ BEAST_MOCK: "1" });
   try {
-    let r = await fetch(app.base + "/healthz", { headers: { "x-access-key": "shortkey" } });
-    let j = await r.json();
-    assert.equal(j.factories, 10); assert.equal(j.keyStrengthWarning, true, "short key warns, not locked out");
-    for (let i = 0; i < 9; i++) {
-      r = await fetch(app.base + "/healthz", { headers: { "x-access-key": "wrong" } });
-      assert.equal(r.status, 200); assert.deepEqual(await r.json(), { ok: true, service: "beast-factory" });
+    for (const headers of [{}, { "x-access-key": "anything" }]) {
+      const r = await fetch(app.base + "/healthz", { headers });
+      assert.equal(r.status, 200);
+      assert.deepEqual(await r.json(), { ok: true, service: "beast-factory" }, "no diagnostics/config leak");
     }
-    r = await fetch(app.base + "/healthz", { headers: { "x-access-key": "wrong" } });
-    assert.equal(r.status, 429, "10th wrong key locks");
-    r = await fetch(app.base + "/healthz", { headers: { "x-access-key": "shortkey" } });
-    assert.equal(r.status, 429, "correct key gets no diagnostics while locked");
+    assert.equal((await fetch(app.base + "/api/state")).status, 200, "open access");
   } finally { app.close(); }
-  const app2 = await serve({ BEAST_ACCESS_KEY: "x".repeat(40), BEAST_MOCK: "1" });
-  try {
-    const j = await (await fetch(app2.base + "/healthz", { headers: { "x-access-key": "x".repeat(40) } })).json();
-    assert.equal(j.keyStrengthWarning, false);
-  } finally { app2.close(); }
   assert.equal(clientIpFor({ headers: { "x-forwarded-for": "1.1.1.1, 2.2.2.2, 3.3.3.3" }, socket: {} }, { VERCEL: "1" }), "3.3.3.3");
 });
 

@@ -38,14 +38,14 @@ test("vercel: rewrite __path normalization preserves other query params", () => 
   assert.equal(normalizeUrl("/api/state"), "/api/state");
 });
 
-test("vercel: handler /healthz + /api/state auth behaviour in-process", async () => {
+test("vercel: handler /healthz + /api/state open access in-process", async () => {
   const health = await invoke("/api/index.js?__path=/healthz", { headers: { "x-access-key": "test-access" } });
   assert.equal(health.status, 200);
   const h = JSON.parse(health.body);
-  assert.equal(h.ok, true); assert.equal(h.factories, 10); assert.equal(h.serverless, true);
+  assert.deepEqual(h, { ok: true, service: "beast-factory" }, "healthz liveness only");
 
-  const denied = await invoke("/api/index.js?__path=/api/state");
-  assert.equal(denied.status, 401);
+  const open = await invoke("/api/index.js?__path=/api/state");
+  assert.equal(open.status, 200, "open access: no key needed");
 
   const ok = await invoke("/api/index.js?__path=/api/state", { headers: { "x-access-key": "test-access" } });
   assert.equal(ok.status, 200);

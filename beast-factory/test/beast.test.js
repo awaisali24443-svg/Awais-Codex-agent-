@@ -137,14 +137,14 @@ test("tenancy: mission cannot attach another client's project", () => {
   assert.throws(() => engine.createMission({ clientId: a.client.id, projectId: b.project.id, factory: "code", title: "X", objective: "y" }), /tenancy/);
 });
 
-test("phase3: HTTP auth, state, mission flow, mobile UI markers", async () => {
+test("phase3: HTTP open access, state, mission flow, mobile UI markers", async () => {
   const env = { BEAST_ACCESS_KEY: "test-access", BEAST_MOCK: "1", BEAST_VAULT_SECRET: "vault-secret" };
   const { server } = createApp({ store: new Store(null), env });
   await new Promise((r) => server.listen(0, r));
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     assert.equal((await fetch(`${base}/healthz`)).status, 200);
-    assert.equal((await fetch(`${base}/api/state`)).status, 401);
+    assert.equal((await fetch(`${base}/api/state`)).status, 200, "open access: no key needed");
     const html = await (await fetch(`${base}/`)).text();
     assert.match(html, /width=device-width/); assert.match(html, /sidebar/); assert.match(html, /WAIS Studio/);
     const H = { "x-access-key": "test-access", "content-type": "application/json" };
