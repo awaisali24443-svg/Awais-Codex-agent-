@@ -7,11 +7,11 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { redactSecrets } from "../security/backend.js";
 
-export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe"];
+export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe", "missionEvents", "idempotencyKeys"];
 // Growth caps (BF-14/audit): bounded collections trim oldest; missions/
 // projects/quota are never auto-deleted (data loss worse than growth).
-export const COLLECTION_CAPS = { checkpoints: 1000, artifacts: 1000, whatsappDedupe: 20000, serviceRequests: 1000 };
-export const emptyState = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {}, whatsappAgentKeyHint: null, whatsappAgentKeyCipher: null, whatsappAgentState: null } });
+export const COLLECTION_CAPS = { checkpoints: 1000, artifacts: 1000, whatsappDedupe: 20000, serviceRequests: 1000, missionEvents: 5000, idempotencyKeys: 5000 };
+export const emptyState = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {}, whatsappAgentKeyHint: null, whatsappAgentKeyCipher: null, whatsappAgentState: null, circuitBreakers: {} } });
 const empty = emptyState;
 // Coerce any loaded document (JSON file or Postgres jsonb) into full shape.
 export function normalizeState(raw) {
@@ -203,7 +203,8 @@ function mergeRecord(baseRec, localRec, remoteRec) {
 }
 function dedupeCollection(coll, rows) {
   const keyOf = coll === "quotaLedger" ? (r) => r.idempotencyKey
-    : coll === "whatsappDedupe" ? (r) => r.key : null;
+    : coll === "whatsappDedupe" ? (r) => r.key
+    : coll === "idempotencyKeys" ? (r) => `${r.scope}:${r.key}` : null;
   if (!keyOf) return rows;
   const byKey = new Map(), out = [];
   for (const r of rows) {
@@ -214,6 +215,10 @@ function dedupeCollection(coll, rows) {
     else if (coll === "whatsappDedupe") {
       const pt = String(prev.claimedAt || prev.createdAt || "9999"), rt = String(r.claimedAt || r.createdAt || "9999");
       if (rt < pt) Object.assign(prev, clone(r), { id: prev.id });
+    }
+    else if (coll === "idempotencyKeys") {
+      const rank = { failed: 0, pending: 1, done: 2 };
+      if ((rank[r.status] ?? 0) > (rank[prev.status] ?? 0)) Object.assign(prev, clone(r), { id: prev.id });
     }
     else if ((PHASE_RANK[r.status] ?? 0) > (PHASE_RANK[prev.status] ?? 0)) Object.assign(prev, clone(r), { id: prev.id });
   }

@@ -7,6 +7,7 @@ import { createAntigravityInteraction, pollAntigravityInteraction, summarizeStep
 export { encryptSecret, decryptSecret, resolveApiKey } from "../auth-vault/backend.js";
 import { redactSecrets } from "../security/backend.js";
 import { createServiceRequest } from "../team-bus/backend.js";
+import { circuitState, recordProviderOutcome, appendMissionEvent } from "../reliability/backend.js";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export { buildPrompt, UPSTREAM_DEPENDENCIES, buildUpstreamArtifacts, formatUpstreamContext, buildContextPack, validateEvidence, parseEvidence, rawReplySnippet } from "../evidence/backend.js";
 export { ANTIGRAVITY_AGENT_ID, summarizeSteps, interactionOutputText, interactionState, createAntigravityInteraction, pollAntigravityInteraction, ANTIGRAVITY_FILES_VARIANTS, downloadAntigravityFiles } from "../antigravity/backend.js";
@@ -41,7 +42,10 @@ export async function callGemini({ apiKey, model, pack, fetchImpl = fetch, timeo
     throw e;
   }
   const json = await res.json();
-  return json.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
+  const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
+  // Usage metadata when provider sends it (ledger honesty; never invented).
+  if (json.usageMetadata) callGemini.lastUsage = { promptTokens: json.usageMetadata.promptTokenCount || null, outputTokens: json.usageMetadata.candidatesTokenCount || null, totalTokens: json.usageMetadata.totalTokenCount || null };
+  return text;
 }
 
 
@@ -83,7 +87,13 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   const confirmed = await engine.confirmClaim(mission.id, mission.lease?.token);
   if (!confirmed) return { ok: false, reason: "claim_lost", detail: "another instance won this mission claim — no model call made" };
   mission = confirmed;
-  const selected = resolveModel(store, { factory: mission.factory, mission }, env);
+  let selected = resolveModel(store, { factory: mission.factory, mission }, env);
+  // Circuit breaker (research P0-3): model with 3 straight provider
+  // failures is skipped for 60s in favour of the fallback, recorded.
+  if (!mock && circuitState(store, selected.modelId).open) {
+    const fb = autoRecoveryFallback(selected, env);
+    if (fb) { appendMissionEvent(store, mission.id, "circuit_open_skip", { from: selected.modelId, to: fb.modelId }); selected = fb; }
+  }
   const pack = buildContextPack(store, mission, env);
   // Antigravity resume: an interaction already exists for this attempt.
   // Poll it — NO new quota reservation, NO new request record, NO second
@@ -244,6 +254,8 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
 }
 
 function blockModelError(engine, mission, e, what, { now = Date.now, random = Math.random } = {}) {
+  const lastModelId = engine.store.get("missions", mission.id)?.requests?.at(-1)?.modelId;
+  if (classifyProviderError(e)) recordProviderOutcome(engine.store, lastModelId, false, now());
   engine.spendQuota(mission);
   const detail = redactSecrets(e.name === "TimeoutError" || e.name === "AbortError" ? `${what} request timed out` : e.message);
   const pf = classifyProviderError(e);
@@ -259,6 +271,7 @@ function blockModelError(engine, mission, e, what, { now = Date.now, random = Ma
   return { ok: false, reason: "model_error", detail };
 }
 function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, key, mock }) {
+  if (!mock && evidence.modelId) recordProviderOutcome(engine.store, evidence.modelId, true);
   engine.spendQuota(mission);
   const v = validateEvidence(evidence, pack.skills);
   if (!v.ok) {

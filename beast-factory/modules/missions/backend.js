@@ -5,6 +5,8 @@ import { validateModelChoice, modelById } from "../models/backend.js";
 import { today } from "../storage/backend.js";
 import { randomUUID } from "node:crypto";
 import { redactSecrets } from "../security/backend.js";
+import { AUTONOMY_CAPS, appendMissionEvent, estimateTokens, dailyCostCapUsd, costLedgerToday } from "../reliability/backend.js";
+export { AUTONOMY_CAPS };
 // BF-01: every runner gets a unique worker id by default; a claim carries
 // a random token + fence (attempt number). After flush+refresh the token
 // is re-checked before any model call — a lost cross-instance claim
@@ -144,6 +146,11 @@ export class Engine {
     if (requestNumber > 2 && !providerRecoveryRun && !workerRepairRun) return { ok: false, reason: `request cap: a mission gets 1 request + 1 repair request (+ bounded provider-retry ladder to ${PROVIDER_RETRY_CAP} total for structured provider failures, + ${WORKER_REPAIR_CAP} recorded worker-blocked repair rounds), no more` };
     const pf = this.preflight(lane, 1); // selected model's lane budget; one request = one unit
     if (!pf.ok) return pf;
+    // Cost ledger hard cap (research P0-3): only when Awais sets
+    // WAIS_DAILY_COST_CAP_USD; free tier estimates 0 and never blocks.
+    const costCap = dailyCostCapUsd();
+    if (costCap != null && costLedgerToday(this.store, today()).estCostUsd >= costCap)
+      return { ok: false, reason: `cost cap: estimated $${costLedgerToday(this.store, today()).estCostUsd} today reached WAIS_DAILY_COST_CAP_USD=$${costCap} — no model call made` };
     // Per-model daily cap: the lane budget is the rotation total (e.g. Brain
     // 100 = 5 models x 20). One model must not burn past its own RPD.
     if (modelId && modelRpd) {
@@ -156,6 +163,8 @@ export class Engine {
       missionId: mission.id, lane, modelId, model, modelRpd: modelRpd || null, units: 1, day: today(),
       status: "reserved", phase: "reserved", requestNumber, reason: requestNumber === 1 ? "mission" : reason,
       idempotencyKey: `quota:${mission.id}:req${requestNumber}`,
+      estTokens: estimateTokens(`${freshMission.objective || ""} ${freshMission.context || ""}`),
+      estCostUsd: 0, // free-tier default; paid pricing unverified, never invented
     });
     return { ok: true, entry, reused: false, requestNumber };
   }
@@ -188,6 +197,7 @@ export class Engine {
     const requests = [...(m.requests || []), { n: requestCount, at: new Date().toISOString(), mock, model, modelId, lane, reason, skills }];
     const updated = this.store.update("missions", missionId, { requestCount, requests });
     this.store.log("mission.request", { missionId, requestCount, mock, model, modelId, lane, reason, skills });
+    appendMissionEvent(this.store, missionId, "model_request", { requestCount, mock, modelId, lane, reason });
     return updated;
   }
   quotaEntriesFor(missionId) {
@@ -231,8 +241,12 @@ export class Engine {
       lease: null, attempts: 0, checkpoint: null, evidence: null, result: null, blockedReason: null,
       requestCount: 0, requests: [], providerFailure: null, workerBlocked: null, workerRepairCount: 0, workerRepair: null, providerRetryCount: 0, nextRetryAt: null, verifyRejectedAt: null, skillsApplied: null, injectedSkills: [], modelId, resolvedModelId: null, modelSource: null, voiceNotes: [], antigravity: null,
       parentMissionId, rootMissionId: rootMissionId || parentMissionId || null, serviceRequestId, teamDepth, teamService,
+      // Bounded autonomy (research P0-2): server-set caps, never client-set.
+      budget: { ...AUTONOMY_CAPS, estTokens: estimateTokens(objective + context) },
+      evaluatorIters: 0,
     });
     this.store.log("mission.created", { missionId: mission.id, factory, lane: f.lane, estimate, modelId });
+    appendMissionEvent(this.store, mission.id, "created", { factory, lane: f.lane, modelId });
     return { mission, deduplicated: false };
   }
 
@@ -245,6 +259,7 @@ export class Engine {
     const from = mission.status; // capture BEFORE update: store.update mutates the same object, so reading mission.status afterwards logged from===to
     const m = this.store.update("missions", mission.id, { status: to, statusAt: new Date().toISOString(), ...patch });
     this.store.log("mission.transition", { missionId: mission.id, from, to });
+    appendMissionEvent(this.store, mission.id, "transition", { from, to });
     // Notification hook (WhatsApp done/blocked): fire-and-forget here; the
     // server tracks the promise and awaits it before answering, so a
     // serverless freeze cannot silently drop the send. Hook errors never
@@ -273,6 +288,10 @@ export class Engine {
 
   claimNext(workerId, { factory = null, projectId = null, leaseMs = 120000 } = {}) {
     const now = Date.now();
+    // Bounded parallelism (research: cap 3): never run more than
+    // maxParallel missions at once, quota/document conflicts multiply.
+    const running = this.store.all("missions", (m) => m.status === "running" && m.lease?.expiresAt >= now).length;
+    if (running >= AUTONOMY_CAPS.maxParallel) return null;
     const candidates = this.store.all("missions", (m) =>
       (!factory || m.factory === factory) &&
       (!projectId || m.projectId === projectId) &&
@@ -301,6 +320,8 @@ export class Engine {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (this.inFlight.has(m.id)) return null;
+    const runningOthers = this.store.all("missions", (x) => x.id !== m.id && x.status === "running" && x.lease?.expiresAt >= now).length;
+    if (runningOthers >= AUTONOMY_CAPS.maxParallel) return null;
     if (!(m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now)))) return null;
     if (m.factory === "code" && m.projectId) {
       const other = this.store.all("missions", (x) => x.id !== m.id && x.factory === "code" && x.projectId === m.projectId && x.status === "running" && x.lease?.expiresAt >= now)[0];
@@ -392,8 +413,8 @@ export class Engine {
     // increments attempts without a new request and must not eat the repair.
     // A verify-reject is NEVER a provider failure, even if the notes
     // mention 503: clear the structured flag and stamp the reject.
-    const rejectPatch = { providerFailure: null, nextRetryAt: null, verifyRejectedAt: new Date().toISOString() };
-    if ((m.requestCount || 0) >= 2) return this.transition(m, "failed", { ...rejectPatch, blockedReason: `verification failed after repair round: ${verdict.notes || ""}` });
+    const rejectPatch = { providerFailure: null, nextRetryAt: null, verifyRejectedAt: new Date().toISOString(), evaluatorIters: (m.evaluatorIters || 0) + 1 };
+    if ((m.requestCount || 0) >= 2 || rejectPatch.evaluatorIters >= AUTONOMY_CAPS.evaluatorIters) return this.transition(m, "failed", { ...rejectPatch, blockedReason: `verification failed after repair round (evaluator iters ${rejectPatch.evaluatorIters}/${AUTONOMY_CAPS.evaluatorIters}): ${verdict.notes || ""}` });
     return this.transition(m, "queued", { ...rejectPatch, blockedReason: `repair round: ${verdict.notes || ""}`, antigravity: null }); // one repair round only; fresh interaction if Antigravity
   }
   // opts.providerFailure ({kind:"503"|"timeout"|"429-short"|"429", ...}) is

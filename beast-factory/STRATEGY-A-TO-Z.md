@@ -472,3 +472,105 @@ Fixes:
   list (flex:1, min-height:0, overflow-y:auto, overscroll contain),
   menu, foot — no 296px padding reservation, nothing overlays the
   list. Mobile unchanged. Look verdict remains Awais's.
+
+## Butter-smooth UI (2026-12-27, local, awaiting Awais push permission)
+Research: ~/workspace/research_notes/wais-studio-smooth-ui-20261227-1518/report.md
+(Linear dim chrome, Claude warm paper, ChatGPT one composer, Gemini
+shimmer status, Vercel mono/semantic, Raycast Cmd+K, Apple/Material
+labelled bottom nav; official docs preferred there, values directional).
+Implemented vanilla, no framework: warm-paper light + dark tokens
+(system + manual toggle), one violet accent, semantic status with words,
+type/spacing/radius/shadow tokens, mono tabular data; motion
+100/150/220/300ms ease-out cubic-bezier(.16,1,.3,1), transform/opacity
+only (zero layout transitions, test-enforced), reduced-motion +
+reduced-transparency; floating sticky composer above labelled bottom
+nav (Studio/Help/Projects/Skills/Settings), safe-area, 16px inputs,
+>=44px targets; starter chips, shimmer status line collapsing to
+Done/blocked/Ready, optimistic Working on submit; Cmd/Ctrl+K local
+fuzzy palette (sections/specialists/projects/theme); diff-before-DOM
+poll render (unchanged = no writes), rAF-batched, content-visibility
+on result/skill blocks, hidden-tab poll pause (existing), Latest pill
+instead of scroll yank. Send->Stop morph NOT added: runs are server
+missions without a cancel endpoint — faking Stop would lie; status
+line + card recovery remain the honest control. Look verdict is
+Awais's phone check, not claimed here.
+
+## Research round 2 implementation (2026-12-27, local, awaiting Awais push permission)
+Research: ~/workspace/research_notes/wais-studio-everything-research-20261227-1522/report.md
+(web-derived; official docs preferred there, secondary flagged; exact
+Gemini/Antigravity quotas, WhatsApp Pakistan policy, Vercel rollback fields
+remain unverified — not coded as facts).
+Implemented (modules/reliability/ + wiring, tests test/research-round.test.js):
+- P0-1: versioned conditional document writes already existed (NeonStore
+  UPDATE ... WHERE version + 409-style merge/retry in storage); added
+  missionEvents append-only trace (seq per mission, cap 5000) on
+  create/transition/model-request, idempotencyKeys collection (Stripe
+  pattern: replay same key+payload, 409 mismatch/in-flight, 24h retention,
+  failed retryable) wired to POST /api/run-next and github-push via
+  Idempotency-Key header/body; merge dedupes idempotency by scope:key,
+  done wins.
+- P0-2: AUTONOMY_CAPS server-set on every mission budget {maxSteps 25,
+  maxModelCalls 6, maxTokensPerMission 120k estimate, deadlineMs 55s,
+  maxParallel 3 enforced in claim, evaluatorIters 3 enforced on
+  verify-reject}; approval gates already server-enforced (spec/deploy,
+  push requires QA+Security+Video+Deploy verified).
+- P0-3: Gemini wrapper audit — transient-only classify (503/timeout/
+  429-short, PerDay never), backoff+jitter + ladder already present;
+  added per-model circuit breaker (3 straight provider failures -> open
+  60s, fallback skip recorded as mission event, success closes),
+  quota ledger estTokens + estCostUsd (0 free-tier, pricing never
+  invented), WAIS_DAILY_COST_CAP_USD hard cap when Awais sets it,
+  structured JSON mime + parse/validate evidence (responseSchema still
+  deliberately not sent: catalogue support varies, schema rejection
+  would burn the one request), usageMetadata captured when sent.
+- P0-5: WhatsApp signature verify + wamid dedupe already present;
+  added ack-fast (202 after 3s, dedupe claim first, background
+  continuation best-effort on serverless — durable record is claimed
+  message + outbox), owner-only positioning text. POLICY RISK: Meta
+  bars general-purpose AI assistant as primary WhatsApp Business
+  functionality (research §6, secondary sources, Pakistan unverified);
+  WAIS WhatsApp stays owner-only control channel, never a public
+  assistant, web app remains primary.
+- P1-6: GitHub Git Data API atomic multi-file commit (blob/tree/commit/
+  ref, force:false) with Contents fallback recorded (atomic flag);
+  secret scan + workflow-path refusal verified by tests; PR ensure
+  idempotent already present.
+- P1-9: authed /healthz metrics (success rate, events, requests,
+  est tokens/cost, 429/503, fallbacks, approvals, pushes, PRs; public
+  healthz stays minimal); golden evals = 36 deterministic assertions
+  in tests (no live model quota).
+- P2-10: voice ur-PK/en-US selector already present; added
+  confirm-before-send for voice commands (interim transcript shown,
+  explicit Confirm tap, voice never directly triggers side effects),
+  feature-detect already present, no-Urdu-voice warning + TTS sentence
+  chunking + lang-prefix voice pick.
+Deferred with reasons: GitHub App migration (before multi-user/
+commercial; PAT fine-grained 90d now), passkey auth (recovery/lockout
+design + Awais devices), Neon per-table strangler (metrics gate:
+storeBytes/collections in authed healthz; whole-doc versioned merge
+holds at this scale), Vercel token/client deploy + Hobby-vs-Pro
+(Awais decision, token blast radius), SSE (polling + existing SSE log
+sufficient single-owner; revisit on latency pain).
+
+## 3D design layer (2026-12-27, local, awaiting Awais push permission)
+Awais order: "3d design ui". Tasteful depth over clutter, pure CSS/JS,
+NO WebGL (mobile data + performance first; gradient orbs + perspective
+grid floor instead of a 3D engine). Basis: MDN CSS transforms /
+perspective / will-change guidance (transform+opacity composite without
+layout), Apple HIG materials (glass only on floating controls:
+https://developer.apple.com/design/human-interface-guidelines/materials),
+Material 3 elevation/motion (https://m3.material.io/blog/m3-expressive-motion-theming),
+smooth-UI research round patterns (Linear/Claude/ChatGPT calm chrome).
+Implemented: depth shadow tokens (--depth-1/2/3), perspective containers,
+mission/project/skill/team cards tilt max ~5-6deg on hover-capable
+pointers only (rAF-throttled pointermove, transform only, disabled on
+touch + prefers-reduced-motion, reset on leave), glass composer
+(backdrop blur + depth shadow, reduced-transparency fallback), ambient
+hero scene (3 gradient orbs slow drift + pointer parallax vars,
+perspective grid floor rotateX(64deg) masked fade), 3D pipeline stepper
+(raised gradient nodes, done filled/check, current scaled + accent ring,
+horizontal scroll on mobile, stage label readable), badge/palette/toast
+depth. Contrast/readability unchanged (text on surface tokens, orbs
+behind hero only, z-index -1/-2, pointer-events none), >=44px targets
+unchanged, zero layout transitions test-enforced, CSS/JS size budgets
+in tests. Look verdict is Awais's phone check — not claimed here.

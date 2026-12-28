@@ -229,6 +229,34 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
         throw e;
       }
     },
+    // Atomic multi-file commit via Git Data API (research P1-6):
+    // ref -> base commit/tree -> blobs -> tree -> commit -> update ref.
+    // One commit for all files; Contents API remains single-file fallback.
+    async commitFiles(owner, repo, { branch, files, message } = {}) {
+      const br = cleanBranch(branch);
+      const list = Array.isArray(files) ? files : [];
+      if (!list.length) { const e = new Error("no files to commit"); e.statusCode = 400; throw e; }
+      const head = await this.getBranch(owner, repo, br);
+      if (!head.commitSha) { const e = new Error(`branch ${br} has no commit`); e.statusCode = 409; throw e; }
+      const baseCommit = await request("GET", `${repoPath(owner, repo)}/git/commits/${head.commitSha}`);
+      const tree = [];
+      for (const f of list) {
+        const p = assertPushableFile(f?.path, f?.content);
+        if (typeof f.content !== "string") { const e = new Error(`file content must be text: ${p}`); e.statusCode = 400; throw e; }
+        if (Buffer.byteLength(f.content, "utf8") > MAX_FILE_BYTES) { const e = new Error(`file too large (max ${MAX_FILE_BYTES} bytes): ${p}`); e.statusCode = 400; throw e; }
+        const blob = await request("POST", `${repoPath(owner, repo)}/git/blobs`, {
+          content: Buffer.from(f.content, "utf8").toString("base64"), encoding: "base64" });
+        tree.push({ path: p, mode: "100644", type: "blob", sha: blob.sha });
+      }
+      const newTree = await request("POST", `${repoPath(owner, repo)}/git/trees`, {
+        base_tree: baseCommit.tree?.sha, tree });
+      const commit = await request("POST", `${repoPath(owner, repo)}/git/commits`, {
+        message: String(message || "WAIS Studio: verified artifacts").slice(0, 200),
+        tree: newTree.sha, parents: [head.commitSha] });
+      await request("PATCH", `${repoPath(owner, repo)}/git/refs/heads/${br.split("/").map(encodeURIComponent).join("/")}`, {
+        sha: commit.sha, force: false });
+      return { commitSha: commit.sha, files: tree.map((t) => t.path), atomic: true };
+    },
     async listWorkflowRuns(owner, repo, { branch, perPage = 10 } = {}) {
       const q = new URLSearchParams({ per_page: String(Math.min(50, Math.max(1, perPage | 0 || 10))) });
       if (branch) q.set("branch", cleanBranch(branch));
@@ -323,14 +351,22 @@ export async function pushProjectToGitHub(store, projectId, {
     if (e.githubStatus !== 404) throw e;
     await gh.createBranch(login, repoName, branchName, repoInfo.defaultBranch);
   }
-  const pushed = [];
-  for (const f of list) {
-    pushed.push(await gh.upsertFile(login, repoName, {
+  // Atomic single commit for all files; on Git Data failure fall back to
+  // per-file Contents upserts and record which path landed (honest).
+  let pushed, commitSha, atomic = true;
+  try {
+    const r = await gh.commitFiles(login, repoName, { branch: branchName, files: list,
+      message: `WAIS Studio: ${project.name} — verified artifacts` });
+    commitSha = r.commitSha;
+    pushed = r.files.map((path) => ({ path, commitSha, atomic: true }));
+  } catch (e) {
+    if (e.code === "secret_scan_refused" || e.code === "blocked_push_path") throw e;
+    atomic = false; pushed = [];
+    for (const f of list) pushed.push(await gh.upsertFile(login, repoName, {
       path: f.path, content: f.content, branch: branchName,
-      message: `WAIS Studio: ${project.name} — ${cleanPath(f.path)}`,
-    }));
+      message: `WAIS Studio: ${project.name} — ${cleanPath(f.path)}` }));
+    commitSha = pushed[pushed.length - 1]?.commitSha || null;
   }
-  const commitSha = pushed[pushed.length - 1]?.commitSha || null;
   // PR after push: failure is partial (prError), never a throw after files
   // already landed — the push record must still be saved honestly.
   let pr = null, prError = null;
@@ -341,7 +377,7 @@ export async function pushProjectToGitHub(store, projectId, {
     });
   } catch (e) { prError = redactGithubError(e, env); }
   const record = { owner: login, repo: repoName, branch: branchName,
-    url: repoInfo.htmlUrl, commitSha, files: paths, at: new Date().toISOString(),
+    url: repoInfo.htmlUrl, commitSha, files: paths, atomic, at: new Date().toISOString(),
     ...(pr ? { pr } : {}), ...(prError ? { prError } : {}) };
   store.update("projects", projectId, { github: record });
   store.log("github.pushed", { projectId, repo: `${login}/${repoName}`, branch: branchName, commitSha, files: paths.length,

@@ -174,7 +174,7 @@ async function load() {
   canonicalizeHash(current);
   $("#skeleton")?.classList.add("hidden");
   $("#login").classList.add("hidden"); $("#netError")?.classList.add("hidden"); $("#app").classList.remove("hidden"); $("#mobileNav")?.classList.remove("hidden"); $("#logoutBtn").classList.remove("hidden");
-  render();
+  renderIfChanged();
 }
 const fmtRpd = (rpd) => rpd == null ? "RPD not in study" : `${rpd.toLocaleString()}/day`;
 const tierTag = (m) => m.modelId === "antigravity" || m.id === "antigravity" ? " · sandbox agent: code+files+web · verified live on free key 2026-12-26" : m.liveVerifiedFree ? " · verified live on free key 2026-12-24" : m.pickerTier === "paid" ? " · picker: Paid tier — free quota unconfirmed" : m.pickerTier === "free" ? " · picker: Free" : m.freeQuotaUnconfirmed ? " · free quota unconfirmed" : "";
@@ -362,7 +362,7 @@ function render() {
     const all = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status)))
       && (!bf || (m.title + " " + m.objective + " " + m.status).toLowerCase().includes(bf)));
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") + `<details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.antigravity ? `<div class="model-line">◆ Antigravity sandbox agent · ${esc(m.antigravity.status || "running")}${m.status === "running" ? " · polling automatically (no extra request)" : ""}<br><small>interaction ${esc(String(m.antigravity.interactionId || "").slice(0, 18))}… · environment ${esc(String(m.antigravity.environmentId || "—").slice(0, 18))}… · steps ${m.antigravity.stepsCount || 0}${m.antigravity.stepTypes && Object.keys(m.antigravity.stepTypes).length ? " (" + esc(Object.entries(m.antigravity.stepTypes).map(([k, v]) => `${k}×${v}`).join(", ")) + ")" : ""} · polls ${m.antigravity.polls || 0}${m.antigravity.lastPollError ? " · last poll error: " + esc(m.antigravity.lastPollError) : ""}</small></div>` : ""}${m.autoRecovery ? `<div class="model-line">↻ Auto-recovery: ${esc(m.autoRecovery.fromModelId)} ${esc(m.autoRecovery.cause)} → completed on ${esc(m.autoRecovery.toModelId)} (repair request, both requests in ledger)</div>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${fmtRpd(m.effectiveModel.rpd)} · via ${esc(m.effectiveModel.source)}${tierTag(m.effectiveModel)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") + `<details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.antigravity ? `<div class="model-line">◆ Antigravity sandbox agent · ${esc(m.antigravity.status || "running")}${m.status === "running" ? " · polling automatically (no extra request)" : ""}<br><small>interaction ${esc(String(m.antigravity.interactionId || "").slice(0, 18))}… · environment ${esc(String(m.antigravity.environmentId || "—").slice(0, 18))}… · steps ${m.antigravity.stepsCount || 0}${m.antigravity.stepTypes && Object.keys(m.antigravity.stepTypes).length ? " (" + esc(Object.entries(m.antigravity.stepTypes).map(([k, v]) => `${k}×${v}`).join(", ")) + ")" : ""} · polls ${m.antigravity.polls || 0}${m.antigravity.lastPollError ? " · last poll error: " + esc(m.antigravity.lastPollError) : ""}</small></div>` : ""}${m.autoRecovery ? `<div class="model-line">↻ Auto-recovery: ${esc(m.autoRecovery.fromModelId)} ${esc(m.autoRecovery.cause)} → completed on ${esc(m.autoRecovery.toModelId)} (repair request, both requests in ledger)</div>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${fmtRpd(m.effectiveModel.rpd)} · via ${esc(m.effectiveModel.source)}${tierTag(m.effectiveModel)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   const mn = $("#missionsNote");
   if (mn) {
@@ -417,6 +417,7 @@ function render() {
   renderProjects(); renderMines();
   renderWhatsApp();
   renderTeam();
+  updateStatusLine();
 }
 // WhatsApp front door panel: configured or exactly which env names are
 // missing (names only, never values), webhook URL for Meta, allowlist
@@ -558,6 +559,7 @@ $("#loginForm").onsubmit = async (e) => {
 $("#missionObjective").addEventListener("input", saveDraft);
 $("#missionForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
+  setStatusLine("Working…", true); // optimistic feedback <=100ms
   act(async () => {
     const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: String(fd.get("objective")||"Task").slice(0,80), objective: fd.get("objective"), modelId: fd.get("modelId") || null }) });
     const keepLang = $("#voiceLang").value, keepModel = $("#missionModel").value;
@@ -734,11 +736,15 @@ $("#commandBtn").onclick = () => {
   let heard = "", fired = false;
   commandRec = listenOnce({
     lang: $("#voiceLang").value,
-    onText: (text, isFinal) => { heard = text; $("#voiceState").textContent = `“${text}”`; if (isFinal && !fired) { fired = true; runVoiceCommand(text); } },
+    onText: (text, isFinal) => { heard = text; $("#voiceState").textContent = `“${text}”${isFinal ? " — confirm karo, voice khud side-effect nahi chalata" : ""}`;
+      if (isFinal && !fired) { fired = true; pendingVoiceCommand = text; $("#voiceConfirmRow").hidden = false; } },
     onState: (msg) => { if (!heard) $("#voiceState").textContent = msg; $("#commandBtn").classList.remove("listening"); commandRec = null; },
   });
   if (!commandRec) $("#commandBtn").classList.remove("listening");
 };
+let pendingVoiceCommand = null;
+$("#voiceConfirmBtn").onclick = () => { const t = pendingVoiceCommand; pendingVoiceCommand = null; $("#voiceConfirmRow").hidden = true; if (t) runVoiceCommand(t); };
+$("#voiceCancelBtn").onclick = () => { pendingVoiceCommand = null; $("#voiceConfirmRow").hidden = true; $("#voiceState").textContent = "Voice command cancelled — kuch nahi chalaya."; };
 let voiceCommandBusy = false;
 async function runVoiceCommand(text) {
   if (voiceCommandBusy) return;
@@ -769,9 +775,20 @@ function speak(text, overrides = null) {
   const u = new SpeechSynthesisUtterance(String(text).slice(0, 1200));
   const v = { ...voiceSettings(), ...(overrides || {}) };
   u.lang = v.lang; u.rate = v.rate; u.pitch = v.pitch;
-  const voice = speechSynthesis.getVoices().find((x) => x.voiceURI === v.voiceURI);
+  const voices = speechSynthesis.getVoices();
+  const voice = voices.find((x) => x.voiceURI === v.voiceURI)
+    || voices.find((x) => x.lang?.toLowerCase().startsWith(v.lang.slice(0, 2)));
   if (voice) u.voice = voice;
-  speechSynthesis.speak(u);
+  const warn = $("#voiceUrduWarn");
+  if (warn) warn.textContent = v.lang === "ur-PK" && !voices.some((x) => x.lang?.toLowerCase().startsWith("ur"))
+    ? "Is browser mein Urdu voice nahi hai — Urdu text English voice mein ajeeb lagega. English summary ya Roman Urdu behtar hai." : "";
+  // Chunk long text by sentence (browser TTS truncates long utterances).
+  const chunks = String(text).slice(0, 4000).match(/[^.!?۔]+[.!?۔]*/g) || [String(text)];
+  for (const c of chunks.map((x) => x.trim()).filter(Boolean)) {
+    const part = new SpeechSynthesisUtterance(c.slice(0, 220));
+    part.lang = v.lang; part.rate = v.rate; part.pitch = v.pitch; if (voice) part.voice = voice;
+    speechSynthesis.speak(part);
+  }
 }
 function readStatus() {
   const f = state.factories.find((x) => x.slug === current);
@@ -884,7 +901,10 @@ function renderProjects() {
     const pushMissing = pushMissingFor(ms, deployApproved);
     const pushReady = pushMissing.length === 0;
     const draftLabel = handoverDraftLabel(p, done, ms.length);
-    return `<div class="mission"><strong>${esc(p.name)}</strong> <span class="badge">${esc(p.stage)}</span>
+    const stageIdx = Math.max(0, PROJECT_STAGES.indexOf(p.stage));
+    const stepper = `<div class="pipeline-stepper" aria-label="Pipeline stage ${esc(p.stage)}">${PROJECT_STAGES.map((st, i) =>
+      `<div class="pipe-step ${i < stageIdx ? "done" : i === stageIdx ? "current" : ""}"><div class="pipe-node" aria-hidden="true">${i < stageIdx ? "✓" : i + 1}</div>${esc(st.replace("-approval", " ✓"))}</div>`).join("")}</div>`;
+    return `<div class="mission tilt-card"><strong>${esc(p.name)}</strong> <span class="badge">${esc(p.stage)}</span>${stepper}
       <small>${esc(client?.name || "")}${client?.business ? " · " + esc(client.business) : ""} · features: ${esc((p.intake?.features || []).join(", ") || "—")} · tasks ${done}/${ms.length} done${supersededCount ? ` · ${supersededCount} superseded duplicate(s) (recorded, not counted)` : ""} · spec ${approved("spec") ? "approved ✓" : "not approved"} · deploy ${approved("deploy") ? "approved ✓" : "not approved"}</small>
       <div class="acts">
         <button data-pipe="${p.id}" class="primary small">▶ Run pipeline</button>
@@ -957,3 +977,153 @@ $("#projectForm").onsubmit = (e) => {
 
 const projectOutCloseBtn = $("#projectOutClose");
 if (projectOutCloseBtn) projectOutCloseBtn.onclick = () => $("#projectOutWrap")?.classList.add("hidden");
+
+// ---- Butter-smooth UI (2026-12-27): theme, palette, status, diff render --
+// Patterns: Claude calm, ChatGPT composer, Gemini status, Linear dim
+// chrome, Raycast Cmd+K, Apple/Material labelled nav. Local only.
+function setStatusLine(text, working = false) {
+  const line = $("#statusLine"), t = $("#statusText");
+  if (!line || !t) return;
+  t.textContent = text; line.classList.toggle("working", Boolean(working));
+}
+function updateStatusLine() {
+  if (!state) return;
+  const running = state.missions.filter((m) => m.status === "running");
+  const verify = state.missions.filter((m) => m.status === "verify");
+  const blocked = state.missions.filter((m) => ["blocked", "failed"].includes(m.status));
+  if (running.length) setStatusLine(`Working… ${running.length} task${running.length > 1 ? "s" : ""} running`, true);
+  else if (verify.length) setStatusLine(`Done — ${verify.length} result${verify.length > 1 ? "s" : ""} waiting for your verify`);
+  else if (blocked.length) setStatusLine(`${blocked.length} task${blocked.length > 1 ? "s" : ""} blocked — card par wajah aur recovery hai`);
+  else setStatusLine("Ready");
+}
+// Diff-before-DOM-write: unchanged poll = zero DOM writes (no scroll jump,
+// no selection loss). Signature excludes static catalogue payload.
+let lastRenderSig = "";
+function renderIfChanged() {
+  const { skills, mines, ...rest } = state || {};
+  const sig = JSON.stringify(rest) + "|" + current + "|" + activeTab + "|" + ($("#boardFilter")?.value || "");
+  if (sig === lastRenderSig && !$("#app").classList.contains("hidden")) { updateStatusLine(); return; }
+  lastRenderSig = sig;
+  if (document.hidden) render(); else requestAnimationFrame(() => render());
+}
+// Theme: system by default, manual toggle remembered on this device.
+function applyTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+}
+try { applyTheme(localStorage.getItem("waisTheme") || ""); } catch {}
+const themeBtn = $("#themeBtn");
+if (themeBtn) themeBtn.onclick = () => {
+  const darkNow = document.documentElement.dataset.theme === "dark"
+    || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
+  const next = darkNow ? "light" : "dark";
+  applyTheme(next);
+  try { localStorage.setItem("waisTheme", next); } catch {}
+  toast(next === "dark" ? "Dark theme" : "Light theme");
+};
+// Starter chips fill composer (never auto-send).
+document.querySelectorAll("[data-starter]").forEach((b) => b.onclick = () => {
+  const el = $("#missionObjective"); if (!el) return;
+  el.value = b.dataset.starter; saveDraft(); el.focus();
+  el.setSelectionRange(el.value.length, el.value.length);
+});
+// Command palette: local fuzzy, no network per keystroke (Raycast).
+let paletteSel = 0, paletteItems = [];
+function paletteAll() {
+  const items = [
+    { label: "Studio — give a task", hint: "section", run: () => { setActiveTab("work"); $("#missionObjective")?.focus(); } },
+    { label: "Projects", hint: "section", run: () => setActiveTab("projects") },
+    { label: "Skills", hint: "section", run: () => setActiveTab("skills") },
+    { label: "Settings", hint: "section", run: () => setActiveTab("setup") },
+    { label: "Ask for help", hint: "section", run: () => setActiveTab("team") },
+    { label: "Toggle theme", hint: "action", run: () => themeBtn?.click() },
+  ];
+  for (const f of state?.factories || []) items.push({ label: f.name.replace(" Factory", ""), hint: "specialist", run: () => { setActiveTab("work"); goFactory(f.slug); } });
+  for (const pr of state?.projects || []) items.push({ label: pr.name || pr.projectName || "Project", hint: "project", run: () => setActiveTab("projects") });
+  return items;
+}
+function fuzzy(q, text) {
+  q = q.toLowerCase(); text = text.toLowerCase();
+  if (!q) return true;
+  let i = 0; for (const c of text) if (c === q[i]) i++;
+  return i >= q.length;
+}
+function renderPalette() {
+  const q = $("#paletteInput").value.trim();
+  paletteItems = paletteAll().filter((x) => fuzzy(q, x.label + " " + x.hint)).slice(0, 12);
+  paletteSel = Math.min(paletteSel, Math.max(0, paletteItems.length - 1));
+  $("#paletteList").innerHTML = paletteItems.length
+    ? paletteItems.map((x, i) => `<button type="button" class="palette-item ${i === paletteSel ? "sel" : ""}" data-pal="${i}" role="option" aria-selected="${i === paletteSel}">${esc(x.label)}<small>${esc(x.hint)}</small></button>`).join("")
+    : '<p class="muted" style="padding:12px">No match</p>';
+  document.querySelectorAll("[data-pal]").forEach((b) => b.onclick = () => runPalette(Number(b.dataset.pal)));
+}
+function openPalette() {
+  const p = $("#palette"); if (!p) return;
+  p.classList.remove("hidden"); requestAnimationFrame(() => p.classList.add("open"));
+  paletteSel = 0; $("#paletteInput").value = ""; renderPalette(); $("#paletteInput").focus();
+}
+function closePalette() {
+  const p = $("#palette"); if (!p) return;
+  p.classList.remove("open"); setTimeout(() => p.classList.add("hidden"), 160);
+}
+function runPalette(i) { const item = paletteItems[i]; closePalette(); if (item) item.run(); }
+const paletteBtn = $("#paletteBtn"); if (paletteBtn) paletteBtn.onclick = openPalette;
+const paletteEl = $("#palette");
+if (paletteEl) {
+  paletteEl.addEventListener("click", (e) => { if (e.target === paletteEl) closePalette(); });
+  $("#paletteInput").addEventListener("input", () => { paletteSel = 0; renderPalette(); });
+  $("#paletteInput").addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); paletteSel = Math.min(paletteSel + 1, paletteItems.length - 1); renderPalette(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); paletteSel = Math.max(paletteSel - 1, 0); renderPalette(); }
+    else if (e.key === "Enter") { e.preventDefault(); runPalette(paletteSel); }
+    else if (e.key === "Escape") closePalette();
+  });
+}
+document.addEventListener("keydown", (e) => {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); openPalette(); }
+});
+// Latest pill: never yank scroll while reading; offer jump instead.
+let scrollTick = false;
+window.addEventListener("scroll", () => {
+  if (scrollTick) return; scrollTick = true;
+  requestAnimationFrame(() => {
+    scrollTick = false;
+    const btn = $("#latestBtn"); if (!btn) return;
+    const away = document.documentElement.scrollHeight - (scrollY + innerHeight);
+    btn.classList.toggle("show", away > 700 && activeTab === "work");
+  });
+}, { passive: true });
+const latestBtn = $("#latestBtn");
+if (latestBtn) latestBtn.onclick = () => scrollTo({ top: document.documentElement.scrollHeight, behavior: "smooth" });
+
+// ---- 3D tilt + hero parallax (transform only, rAF-throttled) ----
+// Disabled on touch and reduced-motion; hover-capable pointers only.
+(function initTilt3d() {
+  const fine = window.matchMedia("(hover:hover) and (pointer:fine)");
+  const reduced = window.matchMedia("(prefers-reduced-motion:reduce)");
+  if (!fine.matches || reduced.matches) return;
+  let raf = 0, target = null, lastEvent = null;
+  const apply = () => {
+    raf = 0;
+    if (!target || !lastEvent) return;
+    const r = target.getBoundingClientRect();
+    const x = (lastEvent.clientX - r.left) / r.width - .5;
+    const y = (lastEvent.clientY - r.top) / r.height - .5;
+    target.style.transform = `perspective(900px) rotateX(${(-y * 5).toFixed(2)}deg) rotateY(${(x * 6).toFixed(2)}deg) translateY(-2px)`;
+  };
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "mouse" && e.pointerType !== "pen") return;
+    const card = e.target.closest?.(".tilt-card,.skill,.team-node");
+    if (target && target !== card) { target.classList.remove("tilting"); target.style.transform = ""; }
+    target = card || null; lastEvent = e;
+    if (target) { target.classList.add("tilting"); if (!raf) raf = requestAnimationFrame(apply); }
+    const hero = document.querySelector(".simple-hero");
+    if (hero && !document.hidden) {
+      hero.style.setProperty("--par-x", `${((e.clientX / innerWidth) - .5) * 14}px`);
+      hero.style.setProperty("--par-y", `${((e.clientY / innerHeight) - .5) * 10}px`);
+    }
+  }, { passive: true });
+  document.addEventListener("pointerleave", () => {
+    if (target) { target.classList.remove("tilting"); target.style.transform = ""; target = null; }
+  }, true);
+})();

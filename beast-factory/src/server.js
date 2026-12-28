@@ -22,6 +22,7 @@ import { createClientProject, runProjectPipeline, approveGate, createChangeReque
 import { githubConfigured, githubStatus, redactGithubError, createGitHubClient } from "../modules/github/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
+import { claimIdempotency, completeIdempotency, failIdempotency, missionMetrics } from "../modules/reliability/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
 // 503, unexpected 500 (never masquerade as 400), every error a request id.
 export function httpStatusForError(e) {
@@ -235,7 +236,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           // Store growth metrics (hardening 2): measurement gate for the
           // per-table Postgres migration — decide on bytes, not vibes.
           storeBytes: Buffer.byteLength(JSON.stringify(store.data)),
-          collections: Object.fromEntries(COLLECTIONS.map((c) => [c, (store.data[c] || []).length])) });
+          collections: Object.fromEntries(COLLECTIONS.map((c) => [c, (store.data[c] || []).length])),
+          metrics: missionMetrics(store) });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
@@ -271,9 +273,21 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         try { await store.refresh(); }
         catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
         await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []);
-        const r = await processInbound(engine, payload, { env, fetchImpl, signatureVerified: sig,
-          runNextImpl: (eng, opts) => runNext(eng, { ...opts, fetchImpl }) });
-        return json(res, 200, { ok: true, ...r });
+        // Ack-fast (research P0-5): signature verified + wamid dedupe
+        // claim happens at process start; if a command (run) takes >3s,
+        // ack 202 so Meta does not retry/timeout. Dedupe makes any retry
+        // a no-op. Background continuation is best-effort on serverless;
+        // the claimed message + outbox remain the durable record.
+        const work = processInbound(engine, payload, { env, fetchImpl, signatureVerified: sig,
+          runNextImpl: (eng, opts) => runNext(eng, { ...opts, fetchImpl }) })
+          .then(async (r) => { await store.flush().catch(() => {}); return r; });
+        const raced = await Promise.race([work, new Promise((r) => setTimeout(() => r(null), 3000))]);
+        if (raced === null) {
+          const ctx = reqCtx.getStore();
+          if (ctx?.pendingWhatsApp) ctx.pendingWhatsApp.add(work.catch(() => {}));
+          return json(res, 202, { ok: true, accepted: true, note: "ack-fast: command claimed (wamid dedupe), processing continues" });
+        }
+        return json(res, 200, { ok: true, ...raced });
       }
       if (authLocked(req)) return json(res, 429, { error: "too many failed access-key attempts — locked for 5 minutes" });
       if (!authed(req)) { noteAuthFail(req); return json(res, 401, { error: "access key required (x-access-key header)" }); }
@@ -431,12 +445,16 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       if (path === "/api/run-next" && req.method === "POST") {
         const b = await body(req);
+        const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey, scope: "run-next", payload: b });
+        if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
         // missionId = run THAT queued mission (409 if not queued, via runNext).
         const r = await runNext(engine, { factory: b.factory || null,
           projectId: typeof b.projectId === "string" ? b.projectId : null,
           missionId: typeof b.missionId === "string" && b.missionId ? b.missionId : null, env, fetchImpl });
         broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: r.mission?.id || null });
-        return json(res, 200, { ok: r.ok, reason: r.reason || null, detail: r.detail || null, mission: publicMission(r.mission) || null, evidence: r.evidence || null });
+        const out = { ok: r.ok, reason: r.reason || null, detail: r.detail || null, mission: publicMission(r.mission) || null, evidence: r.evidence || null };
+        completeIdempotency(store, idem.record, out);
+        return json(res, 200, out);
       }
       const verifyMatch = path.match(/^\/api\/missions\/([\w-]+)\/verify$/);
       if (verifyMatch && req.method === "POST") {
@@ -527,6 +545,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       const ghPushMatch = path.match(/^\/api\/projects\/([\w-]+)\/github-push$/);
       if (ghPushMatch && req.method === "POST") {
         const b = await body(req);
+        const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey, scope: `github-push:${ghPushMatch[1]}`, payload: { dryRun: b.dryRun === true } });
+        if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
         try {
           // Blast radius: HTTP client cannot choose owner/repo/branch/files
           // (that would push arbitrary content anywhere the PAT reaches).
@@ -535,8 +555,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             env, fetchImpl, dryRun: b.dryRun === true,
           });
           broadcast("github", { projectId: ghPushMatch[1], dryRun: r.dryRun, repo: r.repo });
+          completeIdempotency(store, idem.record, r);
           return json(res, 200, r);
         } catch (e) {
+          failIdempotency(store, idem.record, e);
           return json(res, httpStatusForError(e), { error: redactGithubError(e, env), ...(e.code ? { code: e.code } : {}) });
         }
       }

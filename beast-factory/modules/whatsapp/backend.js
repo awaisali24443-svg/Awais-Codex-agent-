@@ -87,7 +87,7 @@ export function parseWebhook(payload) {
 }
 
 export const helpText = () => [
-  "◆ WAIS Studio — Main Office",
+  "◆ WAIS Studio — Main Office (owner-only control channel, not a public assistant)",
   "Commands (quota-free, sirf run mission ki 1 request leta hai):",
   "• status / hal — sab factories ka haal",
   "• status code — aik factory ka haal",
