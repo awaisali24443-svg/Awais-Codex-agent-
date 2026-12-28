@@ -12,13 +12,15 @@ test("smooth ui: warm paper + dark tokens, one accent, mono data", () => {
 });
 test("smooth ui: motion tokens, transform/opacity only, reduced motion", () => {
   for (const m of ["--d-press:100ms", "--d-fast:150ms", "--d-med:220ms", "--d-sheet:300ms",
-    "--ease-out:cubic-bezier(.16,1,.3,1)", "prefers-reduced-motion:reduce", "content-visibility:auto"])
+    "--ease-out:cubic-bezier(.16,1,.3,1)", "prefers-reduced-motion:reduce", "animation:riseIn"])
     assert.ok(css.includes(m), m);
   assert.ok(!/transition:[^;}]*\b(width|height|top|left|margin|box-shadow)\b/.test(css), "no layout transitions");
 });
 test("smooth ui: labelled bottom nav, safe area, 44px targets, 16px composer", () => {
-  for (const label of ["Studio", "Help", "Projects", "Skills", "Settings"])
+  for (const label of ["Studio", "Projects", "Settings"])
     assert.ok(html.includes(`<span>${label}</span>`), label);
+  for (const gone of ["Ask specialist", "Skills"])
+    assert.ok(!html.includes(`<span>${gone}</span>`), `clean nav has no ${gone}`);
   assert.ok(css.includes("#mobileNav{position:fixed;left:0;right:0;bottom:0"));
   assert.ok(css.includes("env(safe-area-inset-bottom)"));
   assert.ok(css.includes("min-height:52px") && css.includes("min-height:48px"));
@@ -31,18 +33,21 @@ test("smooth ui: theme toggle, palette, status line, starters, latest pill", () 
     "renderIfChanged", "lastRenderSig", "data-starter"]) assert.ok(js.includes(m), m);
   assert.ok(js.includes('e.key.toLowerCase() === "k"'), "Cmd/Ctrl+K");
 });
-test("smooth ui: desktop sidebar flow + wide main preserved", () => {
-  assert.ok(css.includes("#main{margin-left:300px;margin-right:0;max-width:1180px;width:calc(100% - 300px)"));
-  assert.ok(css.includes("#sidebar #mobileNav{position:static"));
-  assert.ok(html.includes('id="factoryList" data-specialists="scroll-region"'));
+test("smooth ui: desktop clean nav + wide main (no sidebar)", () => {
+  assert.ok(css.includes("#main{max-width:980px;padding:12px 28px 48px}"));
+  assert.ok(css.includes("#mobileNav{position:sticky;top:calc(var(--topbar-h) + 8px)"));
+  assert.ok(!html.includes('id="factoryList"') && !html.includes('id="sidebar"'));
+  assert.ok(!css.includes("margin-left:300px"));
 });
 test("3d ui: depth layer, tilt, hero scene, stepper, reduced-motion kill", () => {
   for (const m of ["3D design layer", "perspective:1100px", "--depth-2", "--depth-3",
     ".simple-hero::before", ".simple-hero::after", "rotateX(64deg)", "orbDrift",
     ".pipeline-stepper", ".pipe-step.current .pipe-node", "backdrop-filter:blur(14px)"])
     assert.ok(css.includes(m), m);
-  assert.ok(css.includes(".mission,.skill,.team-node,.factory-btn,.starter-chip{transform:none!important}"),
+  assert.ok(css.includes(".mission,.starter-chip{transform:none!important}"),
     "reduced-motion kills tilt");
+  assert.ok(css.includes(".simple-hero::before{animation:none;transform:none}"),
+    "reduced-motion kills hero drift");
   assert.ok(!/transition:[^;}]*\b(width|height|top|left|margin|box-shadow)\b/.test(css), "still no layout transitions");
   for (const m of ["initTilt3d", "requestAnimationFrame(apply)", "pointer:fine",
     "prefers-reduced-motion:reduce", "pipeline-stepper", "tilt-card", "--par-x"])

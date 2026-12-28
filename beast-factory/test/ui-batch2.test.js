@@ -44,7 +44,7 @@ test("batch2-1/2: Run-by-id, requeue auto-run, retry ladder card behaviour", () 
   const future = new Date(Date.now() + 12 * 60000).toISOString();
   assert.ok(retryWaitMs(future) > 0 && retryWaitMs(new Date(Date.now() - 1000).toISOString()) === 0);
   assert.match(retryCountdown(future), /next retry .*in ~1[12] min/);
-  assert.match(retryCountdown(new Date(Date.now() - 1000).toISOString()), /guzar gaya/);
+  assert.match(retryCountdown(new Date(Date.now() - 1000).toISOString()), /has passed/);
 
   const prelude = `${extractFn("retryWaitMs")}\n${extractFn("retryCountdown")}`;
   const missionActs = extract("missionActs", { esc }, prelude);
@@ -68,20 +68,18 @@ test("batch2-1/2: Run-by-id, requeue auto-run, retry ladder card behaviour", () 
   assert.match(missionActs(ready), /Requeue &amp; run/);
 });
 
-test("batch2-3: mobile nav fixed-bottom under 859px, main clears sidebar >=860px (360/1024 reasoning)", () => {
-  assert.ok(!css.includes("#mobileNav{position:static}"), "final static override gone");
+test("batch2-3: mobile nav fixed-bottom under 859px, desktop centred pill + wide main (no sidebar)", () => {
   const mobile = css.slice(css.lastIndexOf("@media(max-width:859px)"));
   assert.match(mobile, /#mobileNav\{position:fixed;left:0;right:0;bottom:0/, "fixed bottom nav on phones");
   assert.match(mobile, /env\(safe-area-inset-bottom\)/, "safe-area padding kept");
   const desktop = css.slice(css.lastIndexOf("@media(min-width:860px)"));
-  // Hardening round 2 superseded the 760px cap (white-void evidence):
-  // main starts after the 300px sidebar and uses the remaining width.
-  assert.match(desktop, /#main\{margin-left:300px;margin-right:0;max-width:1180px;width:calc\(100% - 300px\)/);
-  assert.equal(1024 - 300, 724); assert.ok(300 + 724 <= 1024);
-  // Nav lives OUTSIDE the transformed drawer, else fixed resolves against it.
-  const sidebarAt = html.indexOf('id="sidebar"'), navAt = html.indexOf('id="mobileNav"');
-  assert.ok(sidebarAt >= 0 && navAt > sidebarAt);
-  assert.ok(html.slice(sidebarAt, navAt).includes("</nav>"), "sidebar closed before mobileNav (not nested)");
+  // Clean front: no sidebar to clear at 1024px; centred 980px main,
+  // sticky pill nav. 360px phone: bottom nav, main padding clears it.
+  assert.match(desktop, /#main\{max-width:980px;padding:12px 28px 48px\}/);
+  assert.match(desktop, /#mobileNav\{position:sticky/);
+  assert.ok(!css.includes("margin-left:300px"), "no sidebar offset");
+  assert.ok(!html.includes('id="sidebar"') && !html.includes('id="factoryList"'), "no sidebar/specialist list");
+  assert.ok(html.indexOf('id="mobileNav"') < html.indexOf('id="main"'), "nav before main, not nested in a drawer");
 });
 
 test("batch2-4/5: open access — no sign-in/key storage, api timeout + requestId", async () => {
@@ -92,7 +90,7 @@ test("batch2-4/5: open access — no sign-in/key storage, api timeout + requestI
     assert.ok(!js.includes(gone), `no ${gone} in app.js`);
   for (const gone of ['id="login"', "Welcome back", 'id="accessKey"', 'id="logoutBtn"', "nothing is sent anywhere else"])
     assert.ok(!html.includes(gone), `no ${gone} in index.html`);
-  assert.ok(html.includes("Write your task — specialist agents complete it."), "one-line what-it-is on first screen");
+  assert.ok(html.includes("Write your task — WAIS completes it."), "one-line what-it-is on first screen");
   assert.ok(html.includes("starter-chip"), "starter chips visible immediately");
   assert.ok(js.includes('localStorage.removeItem("beastAccessKey")'), "stale saved key forgotten");
   assert.ok(js.includes("AbortController") && js.includes("API_TIMEOUT_MS = 65000"));
@@ -121,32 +119,23 @@ test("batch2-4/5: open access — no sign-in/key storage, api timeout + requestI
       opts.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
     }) });
   await assert.rejects(timeoutApi("/api/run-next", { method: "POST" }),
-    (e) => e.code === "timeout" && /Still running/.test(e.message) && /Card check karo/.test(e.message));
+    (e) => e.code === "timeout" && /Still running/.test(e.message) && /Check the card/.test(e.message));
 });
 
-test("batch2-6: quota honesty — usage in Settings, no Bulk 28800/Router/Memory as usable", () => {
-  const quotaAt = html.indexOf('id="quotaBox"');
-  assert.ok(quotaAt > html.indexOf('id="settingsCard"'), "usage panel inside Settings");
+test("batch2-6: quota honesty — no quota/lane clutter, one-ledger note, no Bulk 28800 as usable", () => {
+  // Clean front removed the quota panel + lane/model picker entirely.
+  // Quota caps themselves are backend-enforced (audit/hardening tests);
+  // the UI must not advertise summed lane budgets as usable quota.
+  assert.ok(!html.includes('id="quotaBox"'), "no quota panel");
+  assert.ok(!html.includes("28800") && !js.includes("28800"), "Bulk 28800 never advertised");
+  assert.ok(!js.includes("laneQuotaDisplay") && !js.includes("q.budget.toLocaleString()"),
+    "no lane quota display / summed budget");
   assert.ok(!html.includes("quota-wrap hidden"), "hidden hero quota panel gone");
-  assert.ok(js.includes("This chat runs on"), "effective model + remaining shown");
-  assert.ok(!js.includes("q.budget.toLocaleString()"), "summed lane budget never advertised");
-
-  const laneDefault = js.match(/const LANE_DEFAULT_MODEL_ID = \{[^}]*\};/)[0];
-  const laneQuotaDisplay = extract("laneQuotaDisplay", {}, laneDefault);
-  const models = [
-    { id: "flash-lite-3-5", name: "Gemini 3.5 Flash Lite", callable: true, rpd: 500, usedToday: 37 },
-    { id: "decision-2", name: "Gemini Decision 2", callable: false, rpd: 10000, usedToday: 0 },
-    { id: "embedding-2", name: "Gemini Embedding 2", callable: false, rpd: 1000, usedToday: 0 },
-  ];
-  const bulk = laneQuotaDisplay({ lane: "bulk", label: "Bulk", budget: 28800 }, models);
-  assert.equal(bulk.usable, true);
-  assert.equal(bulk.rpd, 500, "Bulk shows default Flash Lite 500/day, not 28,800");
-  assert.equal(bulk.remaining, 463);
-  for (const lane of ["router", "memory"]) {
-    const d = laneQuotaDisplay({ lane, label: lane, budget: 20000 }, models);
-    assert.equal(d.usable, false, `${lane} not usable`);
-    assert.match(d.note, /no usable quota/);
-  }
+  // The one honest quota statement left: per-agent keys, one ledger.
+  assert.equal((html.match(/do not multiply free quota/g) || []).length, 1);
+  assert.ok(html.includes("one quota ledger"), "one-ledger honesty in Settings");
+  assert.ok(html.indexOf('id="agentKeys"') > html.indexOf('id="settingsCard"'),
+    "agent keys inside Settings");
 });
 
 test("batch2-7/8: handover DRAFT, push missing list, PR/prError rendering", () => {
@@ -156,18 +145,22 @@ test("batch2-7/8: handover DRAFT, push missing list, PR/prError rendering", () =
   assert.equal(handoverDraftLabel({ stage: "handover" }, 7, 7), null);
   assert.equal(handoverDraftLabel({ stage: "maintenance" }, 7, 7), null);
 
-  const pushMissingFor = extract("pushMissingFor");
+  const agentNames = { qa: "QA", security: "Security", video: "Video", deploy: "Deploy" };
+  const pushMissingFor = extract("pushMissingFor", { agentName: (s) => agentNames[s] || s });
   const ms = [
     { factory: "qa", status: "done" }, { factory: "security", status: "queued" },
     { factory: "video", status: "verify" },
   ];
   assert.deepEqual(pushMissingFor(ms, false),
-    ["security not verified (queued)", "video not verified (verify)", "deploy not verified (no mission)", "deploy approval"]);
+    ["Security not verified (queued)", "Video not verified (verify)", "Deploy not verified (no mission)", "deploy approval"]);
   const allDone = ["qa", "security", "video", "deploy"].map((factory) => ({ factory, status: "done" }));
   assert.deepEqual(pushMissingFor(allDone, true), []);
-  for (const m of ["Push locked — missing:", "p.github.pr", "PR #", "p.github.prError",
-    "githubTestBtn", "/api/github/test", "Test connection"])
+  for (const m of ["Push locked — missing:", "p.github.pr", "PR #", "p.github.prError"])
     assert.ok((js + html).includes(m), `marker ${m}`);
+  // Clean front: GitHub test button was Settings clutter (API still
+  // covered in batch2-8/9); push gating stays in Projects.
+  assert.ok(!html.includes("githubTestBtn") && !html.includes("Test connection"),
+    "no GitHub settings clutter");
 
   // Server bundle label.
   const store = new Store(null);
@@ -234,10 +227,12 @@ test("batch2-8/9: /api/github/test (open, login/redacted error) + state slice 20
   } finally { app.server.close(); }
 });
 
-test("batch2-10: dead code gone, voice language in Settings, per-chat draft + char count", () => {
+test("batch2-10: dead code gone, voice language in Settings, one draft across navigation + char count", () => {
   assert.ok(!js.includes("factoryStrip") && !html.includes("factoryStrip"), "factoryStrip remnants removed");
   assert.ok(!html.includes('id="runNext"') && !js.includes('$("#runNext")'), "dead hidden Run button removed");
-  assert.equal((html.match(/Separate keys are inactive/g) || []).length, 1, "duplicate per-factory-keys text removed");
+  assert.equal((html.match(/Separate keys are inactive/g) || []).length, 0, "old inactive-keys text gone");
+  assert.equal((html.match(/Per-agent keys are for organization only/g) || []).length, 1,
+    "organization-only note exactly once");
   assert.ok(!html.includes("Phase built"), "duplicate inactive-keys paragraph gone");
   // Voice language select: exactly one, inside Settings voice section.
   assert.equal((html.match(/id="voiceLang"/g) || []).length, 1);
@@ -254,16 +249,15 @@ test("batch2-10: dead code gone, voice language in Settings, per-chat draft + ch
     removeItem: (k) => storeMap.delete(k),
   };
   const $ = (s) => (s === "#missionObjective" ? el : count);
-  const code = `let draftFactory = null;\n${extractFn("draftKey")}\n${extractFn("updateDraftCount")}\n${extractFn("saveDraft")}\n${extractFn("restoreDraft")}\n${extractFn("clearDraft")}\nreturn { saveDraft, restoreDraft, clearDraft };`;
+  const code = `let draftFactory = null; const DRAFT_KEY = "beastDraft";\n${extractFn("draftKey")}\n${extractFn("updateDraftCount")}\n${extractFn("saveDraft")}\n${extractFn("restoreDraft")}\n${extractFn("clearDraft")}\nreturn { saveDraft, restoreDraft, clearDraft };`;
   const draft = new Function("$", "localStorage", code)($, localStorage);
   draft.restoreDraft("code");
   el.value = "build the thing"; draft.saveDraft();
   assert.equal(count.textContent, "15 / 4000");
   draft.restoreDraft("qa");
-  assert.equal(el.value, "", "other chat starts with its own (empty) draft");
-  el.value = "test it"; draft.saveDraft();
+  assert.equal(el.value, "build the thing", "draft follows the user across navigation");
   draft.restoreDraft("code");
-  assert.equal(el.value, "build the thing", "draft preserved across chat switch");
+  assert.equal(el.value, "build the thing", "draft restored on return");
   draft.clearDraft();
-  assert.equal(storeMap.has("beastDraft:code"), false, "sent draft cleared");
+  assert.equal(storeMap.has("beastDraft"), false, "sent draft cleared");
 });

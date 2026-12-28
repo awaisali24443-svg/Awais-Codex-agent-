@@ -74,16 +74,17 @@ test("round3-3: no supersede without verified same-stage; running duplicate unto
   assert.equal(store.get("missions", dup.id).status, "running");
 });
 
-test("round3-4: desktop sidebar — menu in flow, specialist list scroll region, no overlay padding", () => {
-  assert.ok(html.includes('id="factoryList" data-specialists="scroll-region"'), "specialist scroll region marker");
-  assert.ok(js.includes("placeSectionsMenu"), "menu placement fn");
-  assert.ok(js.includes('nav.dataset.placed = "sidebar"'), "desktop: menu inside sidebar");
-  assert.ok(js.includes('nav.dataset.placed = "mobile"'), "mobile: menu back outside drawer");
-  assert.ok(js.includes('window.matchMedia("(min-width: 860px)")'), "breakpoint matches CSS");
-  assert.ok(css.includes("#factoryList{overflow-y:auto;flex:1 1 auto;min-height:0"), "list flex scroll region");
-  assert.ok(css.includes("#sidebar #mobileNav{position:static"), "desktop menu static in flow, not fixed overlay");
-  assert.ok(!css.includes("padding-bottom:296px") && !css.includes("padding-bottom:300px"), "no giant padding reservation crushing list");
+test("round3-4: clean nav — no sidebar/specialist list, mobile bottom nav + desktop pill", () => {
+  // Clean front (2026-12-28) removed the sidebar entirely, so the old
+  // covered-specialist-list defect cannot recur: one 3-item nav, fixed
+  // bottom on phones, sticky centred pill on desktop, no overlay padding.
+  assert.ok(!html.includes('id="factoryList"') && !html.includes('id="sidebar"'), "no specialist list/sidebar");
+  assert.ok(!js.includes("placeSectionsMenu"), "no menu-placement machinery");
+  for (const label of ["Studio", "Projects", "Settings"])
+    assert.ok(html.includes(`<span>${label}</span>`), label);
   assert.ok(css.includes("@media(max-width:859px)") && css.includes("#mobileNav{position:fixed;left:0;right:0;bottom:0"), "mobile bottom nav unchanged");
+  assert.ok(css.includes("@media(min-width:860px)") && css.includes("#mobileNav{position:sticky"), "desktop nav sticky pill");
+  assert.ok(!css.includes("padding-bottom:296px") && !css.includes("padding-bottom:300px"), "no giant padding reservation");
 });
 
 test("round3-5: project counts exclude superseded with honest note", () => {

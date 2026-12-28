@@ -12,37 +12,45 @@ const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
 
 test("ui-audit: simple main UI, menu tabs, net-error, filters, labels, no dead controls", () => {
+  // Clean front: Studio/Projects/Settings tabs+panels only.
   for (const m of ["netError", "netRetryBtn", "mobileNav",
-    'data-tab="work"', 'data-tab="team"', 'data-tab="projects"', 'data-tab="skills"', 'data-tab="setup"',
-    'data-panel="work"', 'data-panel="team"', 'data-panel="projects"', 'data-panel="skills"', 'data-panel="setup"',
-    "boardFilter", "boardFilterClear", "skillSearchClear", "skillStateFilter",
+    'data-tab="work"', 'data-tab="projects"', 'data-tab="setup"',
+    'data-panel="work"', 'data-panel="projects"', 'data-panel="setup"',
+    "boardFilter", "boardFilterClear",
     "projectOutWrap", "projectOutTitle", "projectOutSummary", "projectOutClose",
-    "teamTimeline", "teamTimelineClose",
-    'data-toggle-password="globalKeyInput"', 'data-toggle-password="globalKeyInput"', 'data-toggle-password="waAgentKeyInput"',
-    'for="ttsRate"', 'for="ttsPitch"', 'for="voiceLang"', 'for="boardFilter"'])
+    'data-toggle-password="globalKeyInput"', 'data-toggle-password="globalKeyInput"',
+    'for="voiceLang"', 'for="boardFilter"'])
     assert.ok(html.includes(m), `html marker ${m}`);
   assert.match(html, /<textarea[^>]+id="missionObjective"/, "objective is a textarea");
   assert.ok(!html.includes("Per-factory key — inactive"), "dead per-factory key input removed");
   assert.ok(!/<button disabled>Inactive phase<\/button>/.test(html), "dead inactive button removed");
-  assert.match(html, /Separate keys are inactive/, "inactive phase still honestly explained");
-  // existing features intact
-  for (const m of ["teamCard", "voiceCard", "projectsCard", "settingsCard", "whatsappPanel", "skillSearch", "logToggle"])
+  // Per-agent keys are live for organization only, one quota ledger.
+  assert.match(html, /Per-agent keys are for organization only/, "organization-only honestly explained");
+  assert.ok(!html.includes("Separate keys are inactive"), "old inactive-keys text gone");
+  // Kept surfaces intact; clutter surfaces gone.
+  for (const m of ["projectsCard", "settingsCard", "agentKeys", "globalKeyForm", "previewModal", "voiceLang"])
     assert.ok(html.includes(m), `kept marker ${m}`);
+  for (const gone of ["teamCard", "voiceCard", "whatsappPanel", "skillSearch", "logToggle",
+    'data-tab="team"', 'data-tab="skills"', 'data-panel="team"', 'data-panel="skills"'])
+    assert.ok(!html.includes(gone), `clean front removed ${gone}`);
 });
 
-test("ui-audit: mobile css — bottom nav safe-area, toast above nav, touch, quota states", () => {
+test("ui-audit: mobile css — bottom nav safe-area, toast above nav, touch targets", () => {
   for (const m of ["env(safe-area-inset-bottom)", "#mobileNav{position:fixed", ".toast{bottom:calc(84px",
-    "font-variant-numeric:tabular-nums", ".meter.warn", ".meter.danger", ".factory-strip", ".tab-bar",
+    "font-variant-numeric:tabular-nums", ".agent-key-row", ".preview-modal", ".evidence-line",
     "min-height:44px", "font-size:16px"])
     assert.ok(css.includes(m), `css marker ${m}`);
+  for (const gone of [".meter.warn", ".meter.danger", ".factory-strip"])
+    assert.ok(!css.includes(gone), `clean front removed ${gone}`);
 });
 
 test("ui-audit: js behaviour — tabs, error classes, drafts, guards, voice lifecycle", () => {
   for (const m of ["setActiveTab", "showNetError", "classifyApiError", "withBusy", "crDrafts",
-    "data-copy-webhook", "navigator.clipboard.writeText", "data-team-node", "data-team-timeline",
-    "keepLang", "voiceCommandBusy", "let settled = false", "renderVoiceSettings._langCtx",
-    "teamNodeFilter", "projectOutClose"])
+    "voiceCommandBusy", "let settled = false", "projectOutClose",
+    "renderAgentKeys", "openPreview", "missionEvidenceLine"])
     assert.ok(js.includes(m), `js marker ${m}`);
+  for (const gone of ["data-copy-webhook", "data-team-node", "data-team-timeline", "teamNodeFilter"])
+    assert.ok(!js.includes(gone), `clean front removed ${gone}`);
   assert.ok(!js.includes("showLogin") && !html.includes("Welcome back"), "no sign-in screen anywhere");
   // classifyApiError for real
   const fn = js.match(/function classifyApiError\(status\) \{[^}]*\}/)[0];
@@ -59,7 +67,7 @@ test("ui-audit: boot smoke — HTML markers served, open access", async () => {
   const base = `http://127.0.0.1:${server.address().port}`;
   try {
     const page = await (await fetch(base + "/")).text();
-    for (const m of ["mobileNav", "netError", "boardFilter", "teamCard"])
+    for (const m of ["mobileNav", "netError", "boardFilter", "agentKeys", "previewModal"])
       assert.ok(page.includes(m), `served marker ${m}`);
     const appJs = await (await fetch(base + "/app.js")).text();
     assert.ok(appJs.includes("setActiveTab") && appJs.includes("showNetError"));

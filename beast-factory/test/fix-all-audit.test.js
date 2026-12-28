@@ -121,9 +121,13 @@ test("BF-11 artifact registry versioned hash parent + download endpoint", async 
 test("BF-13/14 factory descriptor integrated, safeUrl, caps", async () => {
   const { readFileSync } = await import("node:fs");
   const appJs = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(appJs, /loadFactoryPanel/);
-  assert.match(appJs, /safeUrl\(s\.url\)/);
+  // Clean front: no specialist panel / skills page to load; every URL
+  // rendered into href still goes through safeUrl (https only).
+  assert.ok(!appJs.includes("loadFactoryPanel"), "no specialist panel on clean front");
+  assert.match(appJs, /safeUrl\(p\.github\.url\)/);
+  assert.match(appJs, /safeUrl\(p\.github\.pr\.url\)/);
   assert.ok(!appJs.includes('href="${esc(s.url)}"'));
+  assert.ok(!appJs.includes('href="${esc(p.github.url)}"'), "github url never raw in href");
   const store = new Store(null);
   for (let i = 0; i < 1005; i++) store.insert("checkpoints", { missionId: "m", stage: `s${i}` });
   assert.equal(store.all("checkpoints").length, 1000);

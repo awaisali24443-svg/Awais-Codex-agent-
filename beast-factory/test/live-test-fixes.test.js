@@ -106,7 +106,7 @@ test("pipeline: Run pipeline requeues blocked Security 503 onto Flash Lite inste
   assert.equal(sec.requestCount, 3);
 });
 
-test("settings + project UI: githubConfigured surfaces in /api/state; GitHub section + Push button gating markers present", async () => {
+test("settings + project UI: githubConfigured surfaces in /api/state; Push button gating markers present (no Settings GitHub section)", async () => {
   const { server } = createApp({ store: new Store(null),
     env: { BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1", GITHUB_TOKEN: "fake-test-token" } });
   await new Promise((res) => server.listen(0, res));
@@ -121,8 +121,11 @@ test("settings + project UI: githubConfigured surfaces in /api/state; GitHub sec
 
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.ok(html.includes('id="githubState"') && html.includes("GitHub token settings"), "Settings GitHub section");
-  assert.ok(js.includes("state.settings.githubConfigured"), "settings render reads githubConfigured");
+  // Clean front: Settings is the per-agent API keys page; GitHub state
+  // surfaces only where it gates the Push button (Projects).
+  assert.ok(!html.includes('id="githubState"') && !html.includes("GitHub token settings"), "no Settings GitHub section");
+  assert.ok(html.includes('id="agentKeys"') && html.includes("Per-agent keys"), "Settings = API keys page");
+  assert.ok(js.includes("state.settings?.githubConfigured"), "project render reads githubConfigured for push gating");
   assert.ok(js.includes("data-github-push") && js.includes("Push to GitHub"), "push button in project UI");
   // UI batch 2: disabled with the full missing list (qa/security/video/
   // deploy + deploy approval), superseding the approval-only title.

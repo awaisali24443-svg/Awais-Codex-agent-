@@ -15,7 +15,7 @@ test("open-access: home + API work with no key; no sign-in markup; stranger firs
     const home = await fetch(base + "/");
     assert.equal(home.status, 200);
     const html = await home.text();
-    assert.ok(html.includes("Write your task — specialist agents complete it."), "one-line what-it-is");
+    assert.ok(html.includes("Write your task — WAIS completes it."), "one-line what-it-is");
     assert.ok(html.includes("starter-chip"), "starter chips immediately visible");
     for (const gone of ['id="login"', "Welcome back", 'id="accessKey"', "Access key", "nothing is sent anywhere else", 'id="logoutBtn"'])
       assert.ok(!html.includes(gone), `no sign-in markup: ${gone}`);

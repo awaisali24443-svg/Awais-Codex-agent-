@@ -333,14 +333,14 @@ export function whatsappPanelState(store, env = process.env) {
     recentOutbox: store.all("whatsappOutbox").slice(-10).reverse()
       .map((o) => ({ at: o.createdAt, to: o.channel === "agent" ? "creator (agent)" : maskNumber(o.to), text: o.text, status: o.status, kind: o.kind, error: o.error, channel: o.channel || "cloud" })),
     setupSteps: [
-      "Meta for Developers par app banao + WhatsApp product add karo (WHATSAPP-SETUP.md)",
-      "WhatsApp Business number register karo — WHATSAPP_PHONE_NUMBER_ID milega",
-      "Permanent token (System User) banao — WHATSAPP_TOKEN",
-      "App secret copy karo — WHATSAPP_APP_SECRET",
-      "Apna verify token chuno — WHATSAPP_VERIFY_TOKEN (Meta webhook form mein wahi likho)",
-      "Apna number allowlist mein dalo — WHATSAPP_ALLOWED_NUMBERS (country code ke saath)",
-      "Meta webhook URL = is site ka /api/whatsapp/webhook, field: messages subscribe karo",
-      "Ye sab Vercel env mein dalo, redeploy, phir WhatsApp se 'status' bhejo",
+      "Create an app on Meta for Developers and add the WhatsApp product (WHATSAPP-SETUP.md)",
+      "Register a WhatsApp Business number — you get WHATSAPP_PHONE_NUMBER_ID",
+      "Create a permanent token (System User) — WHATSAPP_TOKEN",
+      "Copy the app secret — WHATSAPP_APP_SECRET",
+      "Choose your verify token — WHATSAPP_VERIFY_TOKEN (enter the same value in the Meta webhook form)",
+      "Add your number to the allowlist — WHATSAPP_ALLOWED_NUMBERS (with country code)",
+      "Meta webhook URL = this site's /api/whatsapp/webhook; subscribe to the messages field",
+      "Put all of these in Vercel env, redeploy, then send 'status' from WhatsApp",
     ],
   };
 }
@@ -380,12 +380,12 @@ export function agentPanelState(store, env = process.env) {
     blocked: st.blocked || null, lastPollAt: st.lastPollAt || null,
     lastPollResult: st.lastPollResult || null,
     setupSteps: [
-      "WhatsApp kholo → Settings → Agents (rollout limited countries mein hai; Pakistan rolling out)",
-      "Add agent → naam 'WAIS Studio' rakho",
-      "Agent kholo → View API key → key copy karo",
-      "Yahan Settings mein key paste karo (encrypted save hogi, sirf aakhri 4 digits dikhenge) — chat mein kabhi mat bhejna",
-      "Poll now dabao, phir WhatsApp mein WAIS Studio agent ko 'status' bhejo — jawab aana live saboot hai",
-      "Background ke liye parent Muse cron har minute poll endpoint call karega; page khula ho to auto-poll toggle bhi hai",
+      "Open WhatsApp → Settings → Agents (limited-country rollout; Pakistan rolling out)",
+      "Add agent → name it 'WAIS Studio'",
+      "Open the agent → View API key → copy the key",
+      "Paste the key in Settings here (saved encrypted, only the last 4 digits are shown) — never send it in chat",
+      "Tap Poll now, then send 'status' to the WAIS Studio agent in WhatsApp — a reply is live proof",
+      "For background polling, the parent Muse cron calls the poll endpoint every minute; with this page open, the auto-poll toggle also works",
     ],
   };
 }

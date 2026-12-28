@@ -600,3 +600,161 @@ login UI in public/index.html + app.js, set the env key on Vercel,
 and flip test/open-access.test.js + auth assertions back. Until
 then treat the URL as public: do not share it widely; quota caps
 and rate limits are the only spend protection.
+
+## Stranger-fix round (2026-12-28, Awais: "Haa fix karo")
+From the stranger UX test (sharp outsider, no prior knowledge).
+Access key stays removed (owner decision, link private) — not re-added.
+Fixed: (1) hero heading/subtitle/chips follow the open section
+(SECTION_CONTEXT/applySectionContext); specialist click and hash
+navigation always open that specialist's Studio panel (goFactory +
+hashchange setActiveTab("work")). (2) Counts single source:
+boardMissions/boardCounts feed both board column headings and the
+status line, so "N waiting for verify" equals the Verify column
+(same specialist + search filter); Done consistent. (3) One composer
+draft (localStorage beastDraft, migrates per-chat beastDraft:<slug>)
+saved before every navigation and restored on return; restore never
+wipes a stored draft. (4) Starter chips are complete briefs
+(audience/goal/sections, compare+sources+recommendation,
+severity+exact fix), still fill-not-send. (5) Help -> "Ask
+specialist" (nav, heading, palette). (6) UI English consistently
+(public pages, toasts, WhatsApp setup steps in Settings; WhatsApp
+owner-command replies and spoken Urdu test sentence unchanged);
+plain lane labels Deep/Fast/Bulk/Builder (internal lane ids
+unchanged), internal service ids/tags hidden from stranger surfaces.
+(7) Badge "Ready"/"Setup needed"/"Demo mode", never "Key
+configured". (8) Model picker rows drop repeated "free quota
+unconfirmed"; one honest note under the picker; Helium/Hydrogen
+names kept. (9) Stepper labels Intake/Spec/Approve spec/Build/
+QA check/Approve deploy/Handover/Maintenance (no spec/spec ✓).
+Tests: test/stranger-fixes.test.js (10) + updated markers in
+smooth-ui/ui-batch2/models-voice/whatsapp/research-round/
+antigravity tests. Suite 262/262. Local only — push needs Awais
+permission; look verdict is his phone check.
+
+## Hydrogen planner + top-3 skills + per-agent keys (2026-12-28, local only)
+Backend piece, LOCAL ONLY — no push without Awais permission.
+- Planner (`modules/planner/`): EVERY user task (POST /api/missions with
+  no projectId and plan !== false) is planned BEFORE its mission is
+  created. Hydrogen is requested first with a long comprehensive prompt
+  (6–12 steps, owners only from the 10 factory slugs, detailed detail +
+  observable check per step, acceptance checks, risks, selected skills).
+  On error/unparseable/invalid (<3 usable steps) the ladder falls back to
+  Helium, then 3.5 Flash Lite, then a deterministic structured plan built
+  in code. Every attempt is recorded honestly in
+  plan.planner {requested:"hydrogen", used, fallbacks:[{model,error}]} —
+  a fallback is never dressed up as Hydrogen. Invalid step owners are
+  rerouted to main-office; all plan lengths are capped before storage.
+  Plan shape: {goal, summary, steps:[{n,title,owner,detail,check}],
+  checks, risks, skills:[names], planner, createdAt}, stored on
+  mission.plan, summary appended to mission context, returned in the
+  POST response. Mission factory = lead owner (first non-main-office
+  step owner, else main-office). Deduplicated resubmission (same
+  requested factory + title + objective while active, or same
+  idempotencyKey) returns the existing mission + its plan with NO new
+  planner call; dedupe key is anchored to the requested factory because
+  the mission factory becomes the lead owner. plan:false and project
+  missions keep the direct path, unplanned. Mock mode (BEAST_MOCK=1,
+  non-prod): deterministic plan, planner.used="mock", no call. No key:
+  deterministic plan, planner.used="structured-fallback", each ladder
+  model recorded as key-not-configured, no call.
+- Quota honesty: each REAL planner call (failed attempts included) is
+  one row in the ONE quota ledger (kind:"planner", missionId:null,
+  plannerMissionId set, lane/model/units/status spent). It counts toward
+  lane budgets, per-model RPD and /api/state modelUse, and planner calls
+  preflight the same lane + per-model caps BEFORE calling (a capped
+  model is a recorded fallback, never a silent overspend). missionId is
+  null on purpose: reserveQuota counts rows by missionId, so a planner
+  row tied to the mission would eat its 1-request + 1-repair allowance
+  and break request caps. Planner outcome also lands in missionEvents
+  ("planned") + runLog. Planner ladder is time-budgeted inside the
+  request window (55s ceiling, per-attempt timeout). Note: planner spend
+  happens at task creation, before run-next's rate limit; lane/model
+  caps are the spend protection (open-access risk already accepted).
+- Skills top-3: selectSkills(store, factory, objective) is now
+  relevance-ranked (token overlap name×6/what×3/why×1 + adopted boost 50
+  + starter boost 15, rejected excluded, catalogue order breaks ties; the factory's own name is stripped from objective tokens so generic objectives keep starter order) and
+  ALWAYS returns the top 3 eligible skills when the catalogue has any
+  (fewer only if fewer eligible, e.g. almost all rejected). Return shape
+  unchanged; source is per skill (adopted/starter-pack/relevance-ranked).
+  This supersedes "adopted-only, cap 6" and "all starters rejected =>
+  no skills": now the next-best eligible skills fill the top 3.
+  buildContextPack passes mission.objective, injects mission.plan into
+  the pack, and buildPrompt carries a PLAN block (summary, steps with
+  owners, acceptance checks, risks) when a plan is present — including
+  fresh-context QA/Security, since the plan is Main Office dispatch
+  truth, not writer reasoning.
+- Per-agent API keys: POST /api/settings/agent-key {factory, apiKey}
+  stores settings.agentKeys[factory]={cipher,hint} encrypted via
+  encryptSecret + BEAST_VAULT_SECRET (400 and NOT stored when the vault
+  secret is unset); POST /api/settings/agent-key/clear {factory} removes
+  it. /api/state settings.agentKeys = {slug:{configured,hint}} for all
+  10 factories — cipher/full key never leave the server — plus
+  settings.agentKeysNote. Keys are ORGANIZATION-ONLY: resolveApiKey is
+  unchanged, one global/env key runs everything (planner included), one
+  quota ledger, one set of caps, perFactoryKeysActive stays false. Do
+  NOT wire separate keys/projects to multiply free quota — that boundary
+  stands however the keys are labelled.
+- Audit fixes (2026-12-28, Awais uploaded audit): (1) Evidence artifacts
+  — the 500-char cap rejected full HTML deliverables. Now artifacts may
+  be long strings (the body) or structured {name, content, summary?}
+  up to the 200k registry cap; registerEvidenceArtifacts stores the
+  EXACT body in the artifacts registry (downloadable, sha256, versioned)
+  and evidence keeps name + summary + sha string plus
+  evidence.artifactRefs [{id,name,summary,sha256,bytes,version}].
+  Summary fields stay capped (evidence summary 8000, artifact summary
+  500); max 20 artifacts. Output contract now demands the real body in
+  content. finishEvidence needed no change: it registers artifacts
+  before storing evidence, and registration normalizes in place.
+  (2) Build requests: isBuildRequest + BUILD RULE in the planner prompt,
+  validatePlan repair (insert/move code build-artifact step to lead,
+  flagged buildArtifactEnforced), and deterministic fallback all enforce
+  a code-owned build-artifact step with lead owner code (design polish
+  may follow); PRD-only plan for a build request is a failure. Explicit
+  doc-only asks ("PRD only", "no code") are exempt. (3) Clear reason
+  strings: run-on-running 409 {reason:"already_running", detail, no
+  quota spent}, mission_not_queued, queue_empty detail, sandbox poll
+  409 reason sandbox_not_started / mission_not_running, sandbox files
+  400 reason sandbox_files_unavailable — each with a plain detail.
+  Auth NOT re-added (owner removed it, link private).
+- Suite after this round: 229/262 pass. 33 failures = 29 UI-marker/
+  layout assertions against the parallel clean-front UI rewrite
+  (public/*, not this backend piece) + 4 assertions encoding the OLD
+  behavior this round intentionally supersedes (adopted-only skills,
+  adopted cap 6, all-starters-rejected => no skills, 500-char artifact
+  cap). Planner module tests: 5/5 (node --test modules/planner/test.js;
+  not in package.json glob). Requested-specialist routing: a task
+  submitted from a named specialist with no clearer keyword/model owner
+  leads with that specialist (prompt hint + deterministic lead +
+  all-main-office plan repair), so generic objectives are not stranded
+  in Main Office.
+
+## Clean-front redesign + Hydrogen planner + Skill Loader (2026-12-28, Awais)
+Front = clean WAIS only: greeting + one composer + result stream +
+Studio/Projects/Settings. Specialists/skills/ask-specialist/lanes/
+model-picker/log/quota/WhatsApp-settings clutter removed from UI;
+agents run backend. Result card evidence line: plan summary +
+specialists on plan steps + skills used. Settings = one API keys
+page: per-agent keys (10), encrypted server-side, masked hints only,
+organization-only — separate keys/projects must NOT multiply free
+quota; one global key + one quota ledger/caps run everything.
+Every user task (no small tasks): Hydrogen makes long structured
+plan first (goal/steps/owner per step/checks/risks), ladder
+hydrogen -> helium -> flash-lite-3-5 -> deterministic, attempts
+recorded; build requests must include code-owned build-artifact
+step, lead owner code (PRD-only = failure). Planner calls count in
+the one quota ledger (kind planner). Skills: 118 catalogue backend,
+top-3 relevance per task always injected + evidence. Skill Loader:
+curated 21 orchestration SKILL.md cached in skills/ from Awais's
+115+ list (2 manual-review repo-roots, 2 fetch 404 skipped+flagged),
+data/skills_registry.json, routeSkillsForTask max 1-2 per task
+progressive disclosure into worker prompt, loadedSkills logged.
+SAFETY: skills are prompt templates only — downloaded shell/scripts
+are NEVER auto-executed; sanitize strips shell fences and
+curl/wget/rm/install/run lines. Audit fixes: >500-char HTML
+artifacts accepted, body stored in artifact registry separate from
+evidence summary, sandboxed in-app preview + download (no public
+preview URL), board overlap gone (result stream), run-on-running /
+sandbox-disabled reasons in plain text. Auth stays removed (owner
+decision, link private) — audit login demand not re-added.
+Tests 282/282. Local only; push needs Awais permission, look
+verdict is his phone check.

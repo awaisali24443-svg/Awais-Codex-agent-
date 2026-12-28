@@ -118,7 +118,8 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   // quota-blocked mission is not pinned to a model it never ran on.
   if (!mission.resolvedModelId)
     mission = store.update("missions", mission.id, { resolvedModelId: selected.modelId, modelSource: selected.source });
-  store.update("missions", mission.id, { injectedSkills: pack.skills.map((x) => x.name) });
+  store.update("missions", mission.id, { injectedSkills: pack.skills.map((x) => x.name), loadedSkills: (pack.loadedSkills || []).map((x) => x.id) });
+  if (pack.loadedSkills?.length) appendMissionEvent(store, mission.id, "skills_loaded", { skills: pack.loadedSkills.map((x) => x.id) });
   engine.checkpoint(mission.id, "context-packed", { lane: selected.lane, mock, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber, modelId: selected.modelId, model: selected.apiModel, modelSource: selected.source });
   if (simulateCrashAfterCheckpoint) throw new Error("simulated crash after checkpoint");
   if (mock) {

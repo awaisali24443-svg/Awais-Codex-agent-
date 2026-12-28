@@ -153,9 +153,12 @@ test("antigravity: HTTP poll/files routes, open access, UI markers", async () =>
     assert.match(res.headers.get("content-disposition"), /attachment/);
   } finally { server.close(); }
   const ui = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  for (const marker of ["Antigravity sandbox agent", "data-poll", "data-files", "Sandbox files",
-    "polling automatically (no extra request)", "verified live on free key 2026-12-26", "/poll"])
+  // Clean front: no model/lane picker naming the sandbox agent; the card
+  // still offers poll/files with the no-extra-request honesty.
+  for (const marker of ["data-poll", "data-files", "Sandbox files",
+    "polling automatically, no extra request spent", "Working in the sandbox", "/poll"])
     assert.ok(ui.includes(marker), `UI marker missing: ${marker}`);
+  assert.ok(!ui.includes("Antigravity sandbox agent"), "no lane/model picker clutter");
 });
 
 test("antigravity: interaction helpers", () => {

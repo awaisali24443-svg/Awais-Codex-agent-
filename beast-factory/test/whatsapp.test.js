@@ -84,7 +84,7 @@ test("whatsapp: commands status/quota/factories/task (EN + Roman Urdu), zero quo
   const { store, engine } = fresh();
   const env = { WHATSAPP_ALLOWED_NUMBERS: AWAIS };
   assert.match(await handleCommand(engine, "hal", { env }), /WAIS Studio: 0 missions/);
-  assert.match(await handleCommand(engine, "quota", { env }), /Brain: 0\/100/);
+  assert.match(await handleCommand(engine, "quota", { env }), /Deep: 0\/100/);
   assert.match(await handleCommand(engine, "factories", { env }), /code — Code Factory/);
   const reply = await handleCommand(engine, "task code: clinic app ka login banao", { env });
   assert.match(reply, /Mission ban gaya \[code\]/);
@@ -164,14 +164,16 @@ test("whatsapp: server transition hook notifies on verify-done via API", async (
   app.close();
 });
 
-test("whatsapp: config honesty + UI panel markers", async () => {
+test("whatsapp: config honesty + no UI panel on clean front", async () => {
   assert.equal(whatsappConfig({}).configured, false);
   assert.deepEqual(whatsappConfig({}).missing.length, 5);
   assert.equal(whatsappConfig({ WHATSAPP_TOKEN: "t", WHATSAPP_PHONE_NUMBER_ID: "1", WHATSAPP_ALLOWED_NUMBERS: AWAIS }).configured, true);
   const { readFileSync } = await import("node:fs");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(html, /whatsappPanel/);
-  assert.match(js, /renderWhatsApp/);
-  assert.match(js, /not configured — missing/);
+  // Clean front: no WhatsApp settings panel clutter. Backend config
+  // honesty above (missing names, no secret values in state) stands;
+  // whatsappPanelState remains an API/state surface, not a UI panel.
+  assert.ok(!html.includes("whatsappPanel"), "no WhatsApp panel in clean front");
+  assert.ok(!js.includes("renderWhatsApp"), "no WhatsApp panel renderer");
 });

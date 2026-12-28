@@ -1,14 +1,10 @@
-// WAIS Studio control room — mobile-first UI controller (2026-12-26 redesign).
-// Preserves every API contract, hash-routing rule and behaviour guard from
-// the previous controller; only presentation/rendering changed.
-// Hash routing: #/factory/<slug> — back/forward/deep-link/refresh keep the
-// factory. Bare "/" (empty hash), "#/" and any invalid hash mean Main
-// Office, and the URL is canonicalized to #/factory/main-office with
-// replaceState (no extra history entry, deep links untouched). A
-// syntactically valid but unknown slug is validated against state in
-// load() and falls back to Main Office there.
+// WAIS Studio clean front (2026-12-28): greeting + one composer + result
+// stream, minimal nav (Studio / Projects / Settings). Every task is
+// submitted to Main Office; the backend plans and routes it. Legacy
+// #/factory/<slug> links land on Studio — there is no specialist picker.
 const $ = (s) => document.querySelector(s);
 let state = null, current = "main-office";
+const DRAFT_KEY = "beastDraft"; // one composer draft, follows the user
 function parseFactoryHash(hash) {
   const m = typeof hash === "string" && hash.match(/^#\/factory\/([a-z-]+)$/);
   return m ? m[1] : "main-office";
@@ -18,25 +14,22 @@ function canonicalizeHash(slug) {
   const want = `#/factory/${slug}`;
   if (location.hash !== want) history.replaceState(null, "", want);
 }
-// Skills search is per-view text: carrying it across factories made the
-// next factory misleadingly show 0 skills, so every switch clears it.
-function clearSkillSearch() { const el = $("#skillSearch"); if (el) el.value = ""; }
+function clearSkillSearch() { const el = $("#skillSearch"); if (el) el.value = ""; } // legacy no-op guard
 function setCurrentFactory(slug) {
-  if (slug !== current) clearSkillSearch();
-  current = slug;
+  current = "main-office"; // front is WAIS only; routing is the backend's job
 }
 function goFactory(slug) {
-  if (factoryFromHash() === slug) { setCurrentFactory(slug); canonicalizeHash(slug); if (state) render(); }
-  else location.hash = `#/factory/${slug}`; // hashchange renders
+  setActiveTab("work"); // any legacy specialist link opens Studio
+  setCurrentFactory(slug); canonicalizeHash(current); if (state) render();
 }
 window.addEventListener("hashchange", () => {
-  const slug = factoryFromHash(); // empty/invalid hash -> Main Office
+  const slug = "main-office"; // legacy #/factory/* -> Studio
   setCurrentFactory(slug);
   canonicalizeHash(slug);
-  closeDrawer();
-  if (state) render(); // re-render even if slug unchanged: title/content must match the URL
+  setActiveTab("work");
+  if (state) render();
 });
-current = factoryFromHash();
+current = "main-office";
 canonicalizeHash(current); // initial load: bare "/" -> #/factory/main-office
 // Open access (owner removed the access key 2026-12-28): no sign-in,
 // no key storage, no auth header. Any stale saved key is forgotten.
@@ -55,10 +48,10 @@ async function api(path, opts = {}) {
     if (err && err.name === "AbortError") {
       // Honest timeout: the server may still be running the task. The busy
       // lock is released by withBusy; the card/poll shows the real status.
-      const e = new Error("Still running — server ne 65s mein jawab nahi diya. Card check karo, status wahin update hoga; dobara tap mat karo.");
+      const e = new Error("Still running — the server did not reply within 65s. Check the card; its status will update there. Do not tap again.");
       e.status = 0; e.code = "timeout"; throw e;
     }
-    const e = new Error("Network error — server tak pohanch nahi ho rahi."); e.status = 0; throw e;
+    const e = new Error("Network error — could not reach the server."); e.status = 0; throw e;
   } finally { clearTimeout(timer); }
   const j = await r.json().catch(() => ({}));
   const requestId = j.requestId || r.headers.get("x-request-id") || null;
@@ -75,7 +68,7 @@ function retryCountdown(nextRetryAt, now = Date.now()) {
   if (!Number.isFinite(t)) return "";
   const at = new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const ms = t - now;
-  if (ms <= 0) return `retry time ${at} guzar gaya — ab retry kar sakte ho`;
+  if (ms <= 0) return `retry time ${at} has passed — you can retry now`;
   const mins = Math.ceil(ms / 60000);
   return mins < 60 ? `next retry ${at} (in ~${mins} min)` : `next retry ${at} (in ~${Math.floor(mins / 60)}h ${mins % 60}m)`;
 }
@@ -86,18 +79,6 @@ function retryWaitMs(nextRetryAt, now = Date.now()) {
 // State polling cadence: fast only while something is running/verify.
 function pollDelayMs(st) {
   return st?.missions?.some((m) => ["running", "verify"].includes(m.status)) ? 20000 : 60000;
-}
-// Quota honesty: a lane meter shows its DEFAULT model's real daily limit
-// and that model's use today — never the summed lane budget (Bulk 28,800
-// is two Gemma models; the Bulk default Flash Lite is 500/day shared with
-// Workhorse). Router/Memory have no callable task model: no usable quota.
-const LANE_DEFAULT_MODEL_ID = { builder: "antigravity", brain: "helium", workhorse: "flash-lite-3-5", bulk: "flash-lite-3-5", router: "decision-2", memory: "embedding-2" };
-function laneQuotaDisplay(q, models) {
-  const m = (models || []).find((x) => x.id === LANE_DEFAULT_MODEL_ID[q.lane]);
-  if (!m || !m.callable) return { lane: q.lane, label: q.label, usable: false, note: "not a task model — no usable quota for chats" };
-  const used = m.usedToday || 0;
-  return { lane: q.lane, label: q.label, usable: true, modelName: m.name, used, rpd: m.rpd,
-    remaining: m.rpd == null ? null : Math.max(0, m.rpd - used) };
 }
 function showNetError(msg) {
   $("#skeleton")?.classList.add("hidden");
@@ -143,40 +124,16 @@ function restoreOpen(root, openIdx) {
   const ds = root.querySelectorAll("details");
   for (const i of openIdx) if (ds[i]) ds[i].open = true;
 }
-// Catalogue (skills/mines/factories/lanes/models) is static per deploy:
-// fetch ONCE, then poll /api/state?light=1 (no skills payload) and merge.
-// If the catalogue fetch fails, fall back to the full /api/state — the
-// skills tab must never break because the split endpoint hiccuped.
-let catalogue = null;
 async function load() {
-  if (!catalogue) { try { catalogue = await api("/api/catalogue"); } catch { catalogue = null; } }
-  state = await api(catalogue ? "/api/state?light=1" : "/api/state");
-  if (catalogue && !state.skills) {
-    state.skills = catalogue.skills; state.mines = catalogue.mines;
-    state.factories = state.factories || catalogue.factories;
-    state.lanes = state.lanes || catalogue.lanes;
-  }
-  const fromHash = factoryFromHash();
-  if (state.factories.some((x) => x.slug === fromHash)) setCurrentFactory(fromHash);
-  else setCurrentFactory("main-office"); // unknown slug -> Main Office
+  state = await api("/api/state?light=1");
+  setCurrentFactory("main-office");
   canonicalizeHash(current);
   $("#skeleton")?.classList.add("hidden");
   $("#netError")?.classList.add("hidden"); $("#app").classList.remove("hidden"); $("#mobileNav")?.classList.remove("hidden");
   renderIfChanged();
 }
-const fmtRpd = (rpd) => rpd == null ? "RPD not in study" : `${rpd.toLocaleString()}/day`;
-const tierTag = (m) => m.modelId === "antigravity" || m.id === "antigravity" ? " · sandbox agent: code+files+web · verified live on free key 2026-12-26" : m.liveVerifiedFree ? " · verified live on free key 2026-12-24" : m.pickerTier === "paid" ? " · picker: Paid tier — free quota unconfirmed" : m.pickerTier === "free" ? " · picker: Free" : m.freeQuotaUnconfirmed ? " · free quota unconfirmed" : "";
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 const safeUrl = (u) => /^https:\/\//i.test(String(u || "")) ? esc(u) : "#"; // URL scheme validation: https only
-const factoryPanelCache = {};
-async function loadFactoryPanel(slug) {
-  const el = document.querySelector("#factoryPanel");
-  if (!el) return;
-  try {
-    if (!factoryPanelCache[slug]) factoryPanelCache[slug] = await import(`/modules/factories/${slug}/ui.js`);
-    if (current === slug) el.innerHTML = factoryPanelCache[slug].renderPanel();
-  } catch { if (current === slug) el.innerHTML = '<p class="muted">Panel load nahi hua.</p>'; }
-}
 // Long card text is clamped with an explicit Show more/less — never
 // silently truncated.
 function expandable(text, cls = "") {
@@ -190,31 +147,33 @@ function wireExpanders(root = document) {
     b.textContent = open ? "Show less" : "Show full text"; b.setAttribute("aria-expanded", String(open));
   });
 }
-// Tab panels (work|team|projects|skills|setup) replace the long scroll
-// wall; the tab bar is the fixed bottom nav on phones, sticky tabs on desktop.
 let activeTab = "work";
+let draftFactory = null, lastRenderedFactory = null;
+// Hero heading/subtitle/chips follow the open section.
+const SECTION_CONTEXT = {
+  work: { heading: "What should WAIS Studio do?", tagline: "Write your task — WAIS completes it.", chips: true },
+  projects: { heading: "Client projects", tagline: "Track each project from intake to handover.", chips: false },
+  setup: { heading: "Settings", tagline: "API keys for WAIS and each agent.", chips: false },
+};
+function applySectionContext() {
+  const ctx = SECTION_CONTEXT[activeTab] || SECTION_CONTEXT.work;
+  const h = $("#factoryName"); if (h) h.textContent = ctx.heading;
+  const t = $("#heroTagline"); if (t) t.textContent = ctx.tagline;
+  const chips = $("#starterRow"); if (chips) chips.classList.toggle("hidden", !ctx.chips);
+}
 function setActiveTab(tab) {
-  activeTab = ["work", "team", "projects", "skills", "setup"].includes(tab) ? tab : "work";
+  saveDraft(); // composer draft survives every navigation
+  activeTab = ["work", "projects", "setup"].includes(tab) ? tab : "work";
   document.querySelectorAll("[data-panel]").forEach((el) => el.classList.toggle("hidden", el.dataset.panel !== activeTab));
   document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => {
     b.setAttribute("aria-selected", String(b.dataset.tab === activeTab));
     b.classList.toggle("active", b.dataset.tab === activeTab);
   });
+  applySectionContext();
+  if (activeTab === "work") restoreDraft(current);
 }
-document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => b.onclick = () => { setActiveTab(b.dataset.tab); closeDrawer(); });
-// Desktop sidebar layout (round 3): Sections menu lives INSIDE the
-// sidebar flow at >=860px so nothing fixed overlays the specialist
-// list; on mobile it moves back outside (fixed bottom nav must escape
-// the transformed drawer). Specialist list scrolls in its own region.
-const desktopMq = window.matchMedia("(min-width: 860px)");
-function placeSectionsMenu() {
-  const nav = $("#mobileNav"), side = $("#sidebar"), foot = side?.querySelector(".side-foot");
-  if (!nav || !side) return;
-  if (desktopMq.matches) { if (nav.parentElement !== side) side.insertBefore(nav, foot); nav.dataset.placed = "sidebar"; }
-  else if (nav.parentElement === side) { side.after(nav); nav.dataset.placed = "mobile"; }
-}
-placeSectionsMenu();
-desktopMq.addEventListener?.("change", placeSectionsMenu);
+document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => b.onclick = () => setActiveTab(b.dataset.tab));
+const closeDrawer = () => {}; // no drawer on the clean front; legacy calls stay safe
 setActiveTab("work");
 const statusBadgeClass = (s) => s === "done" ? "ok" : ["blocked", "failed"].includes(s) ? "bad" : s === "verify" ? "warn" : "";
 // Run THAT queued mission by id (never just "next in factory"), toast
@@ -224,10 +183,10 @@ async function runMissionById(id) {
   const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: id }) });
   await load();
   const title = r.mission?.title || before?.title || "Task";
-  if (r.ok) toast(`Done — “${title}” ka result neeche hai, verify karke close karo.`);
-  else if (r.reason === "antigravity_running") toast(`“${title}” sandbox mein chal raha hai — card auto-poll karega, extra request nahi lagegi.`);
-  else if (r.reason === "queue_empty") toast(`“${title}” queue mein nahi raha — card ka status dekho.`, true);
-  else toast(`“${title}” complete nahi hua: ${r.detail || r.reason}. Card par exact wajah hai.`, true);
+  if (r.ok) toast(`Done — the result for “${title}” is below; verify it to close.`);
+  else if (r.reason === "antigravity_running") toast(`“${title}” is running in the sandbox — the card auto-polls, no extra request is spent.`);
+  else if (r.reason === "queue_empty") toast(`“${title}” is no longer in the queue — check the card status.`, true);
+  else toast(`“${title}” did not complete: ${r.detail || r.reason}. The card shows the exact reason.`, true);
   if (voiceSettings().autoRead && r.evidence?.summary) speak(r.evidence.summary);
   return r;
 }
@@ -237,7 +196,7 @@ async function runMissionById(id) {
 async function requeueAndRun(id, body = {}) {
   const before = state?.missions.find((x) => x.id === id);
   if (before && retryWaitMs(before.nextRetryAt)) {
-    toast(`“${before.title}” — ${retryCountdown(before.nextRetryAt)}; us waqt ke baad hi retry hoga.`, true);
+    toast(`“${before.title}” — ${retryCountdown(before.nextRetryAt)}; retry only after that time.`, true);
     return null;
   }
   const r = await api(`/api/missions/${id}/requeue`, { method: "POST", body: JSON.stringify(body) });
@@ -247,7 +206,7 @@ async function requeueAndRun(id, body = {}) {
     toast(`Queued — “${m.title}” ${retryCountdown(m.nextRetryAt)}.`);
     return r;
   }
-  toast(`Requeued — “${m?.title || before?.title || "Task"}” ab chala raha hoon…`);
+  toast(`Requeued — running “${m?.title || before?.title || "Task"}” now…`);
   return runMissionById(id);
 }
 function missionRetryLine(m) {
@@ -257,6 +216,15 @@ function missionRetryLine(m) {
   const wait = retryWaitMs(m.nextRetryAt);
   return `<div class="retry-line">↻ Provider retry ${count}/${cap}${m.nextRetryAt ? ` · ${esc(retryCountdown(m.nextRetryAt))}` : ""}${wait ? ` · waiting: provider retry at ${esc(m.nextRetryAt)}` : ""}</div>`;
 }
+function missionStatusLine(m) {
+  const text = m.status === "running" ? "Running — wait, auto-updates. Run is unavailable until this finishes."
+    : m.status === "verify" ? "Finished — waiting for your verify. Verify & close, or send it back for repair."
+    : m.status === "queued" ? "Queued — tap Run to start it."
+    : m.status === "done" ? "Done — verified and closed."
+    : ["blocked", "failed"].includes(m.status) ? "Blocked — the reason and recovery options are on this card."
+    : "";
+  return text ? `<div class="mission-status" role="status">${esc(text)}</div>` : "";
+}
 function missionActs(m) {
   const wait = retryWaitMs(m.nextRetryAt);
   const waitLabel = wait ? `Retry at ${new Date(m.nextRetryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : null;
@@ -264,93 +232,189 @@ function missionActs(m) {
   const rc = m.requestCount || 0;
   const providerish = m.recoveryEligible || wait > 0 || /Gemini API (403|404|429|503)|\b503\b|UNAVAILABLE|overloaded|quota|tier|permission|timed out|timeout|high demand|Antigravity/i.test(m.blockedReason || "");
   return [
-    m.status === "queued" ? `<button data-run="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "▶ Run"}</button>` : "",
-    m.antigravity && m.status === "running" ? `<button data-poll="${m.id}">↻ Poll Antigravity</button>` : "",
-    m.antigravity?.environmentId ? `<button data-files="${m.id}">⬇ Sandbox files</button>` : "",
+    m.status === "queued" ? `<button data-run="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "▶ Run"}</button>${wait ? `<span class="btn-reason">Run unavailable — provider backoff, ${esc(retryCountdown(m.nextRetryAt))}.</span>` : ""}` : "",
+    m.status === "running" ? `<button class="primary small" disabled title="Running — wait, auto-updates">Running — wait, auto-updates</button><span class="btn-reason">Run is unavailable while this task is running. The card updates itself — no need to tap again.</span>` : "",
+    m.antigravity && m.status === "running" ? (m.antigravity.interactionId
+      ? `<button data-poll="${m.id}">↻ Poll sandbox</button>`
+      : `<button disabled title="Poll unavailable — no sandbox interaction yet">↻ Poll sandbox</button><span class="btn-reason">Poll unavailable — the sandbox has not started an interaction yet.</span>`) : "",
+    m.antigravity ? (m.antigravity.environmentId
+      ? `<button data-files="${m.id}">⬇ Sandbox files</button>`
+      : `<button disabled title="Sandbox files unavailable — no sandbox environment yet">⬇ Sandbox files</button><span class="btn-reason">Sandbox files unavailable — no sandbox environment was created for this task yet.</span>`) : "",
     m.evidence ? `<button data-read="${m.id}">Read result</button>` : "",
     `<button data-note="${m.id}">Voice note</button>`,
     m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify &amp; close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : "",
     ["blocked", "failed"].includes(m.status) && (rc < 2 || m.recoveryEligible || wait > 0)
       ? `<button data-requeue="${m.id}"${dis}>${wait ? esc(waitLabel) : "↻ Requeue &amp; run"}</button>` : "",
     ["blocked", "failed"].includes(m.status) && providerish && (rc < 3 || m.recoveryEligible || wait > 0)
-      ? `<button data-recover="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "Switch model, requeue &amp; run"}</button>` : "",
+      ? `<button data-recover="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "Recover &amp; run"}</button>` : "",
     m.workerRepairEligible && m.workerBlocker?.kind === "repair"
       ? `<button data-worker-repair="${m.id}" class="primary small">Repair &amp; requeue (${m.workerRepairCount || 0}/${m.workerRepairCap || 2})</button>` : "",
     m.workerBlocker?.kind === "human-decision"
       ? `<span class="decision-needed">Decision needed: ${esc(m.workerBlocker.decision)} — use the ${esc(m.workerBlocker.control)}</span>` : "",
   ].join("");
 }
-let lastRenderedFactory = null;
 // Composer draft preserved per chat (localStorage), restored on switch;
 // poll re-renders of the SAME chat never touch the textarea.
-let draftFactory = null;
-function draftKey(slug) { return `beastDraft:${slug}`; }
+function draftKey(slug) { return DRAFT_KEY; } // one draft, follows the user
 function updateDraftCount() {
   const el = $("#missionObjective"), c = $("#draftCount");
   if (el && c) c.textContent = `${el.value.length} / ${el.maxLength || 4000}`;
 }
 function saveDraft() {
-  const el = $("#missionObjective"); if (!el || !draftFactory) return;
-  try { el.value ? localStorage.setItem(draftKey(draftFactory), el.value) : localStorage.removeItem(draftKey(draftFactory)); } catch {}
+  const el = $("#missionObjective"); if (!el) return;
+  try { el.value ? localStorage.setItem(DRAFT_KEY, el.value) : localStorage.removeItem(DRAFT_KEY); } catch {}
   updateDraftCount();
 }
 function restoreDraft(slug) {
   const el = $("#missionObjective"); if (!el) return;
-  if (draftFactory && draftFactory !== slug) saveDraft(); // outgoing chat's draft
+  if (el.value) saveDraft(); // never lose typed text; never wipe stored draft
   draftFactory = slug;
-  try { el.value = localStorage.getItem(draftKey(slug)) || ""; } catch { el.value = ""; }
+  try { el.value = localStorage.getItem(DRAFT_KEY) || localStorage.getItem(`beastDraft:${slug}`) || ""; } catch { el.value = ""; }
   updateDraftCount();
 }
 function clearDraft() {
-  try { if (draftFactory) localStorage.removeItem(draftKey(draftFactory)); } catch {}
+  try { localStorage.removeItem(DRAFT_KEY); if (draftFactory) localStorage.removeItem(`beastDraft:${draftFactory}`); } catch {}
   updateDraftCount();
 }
-function render() {
-  const f = state.factories.find((x) => x.slug === current) || state.factories[0];
-  if (lastRenderedFactory && lastRenderedFactory !== f.slug) clearSkillSearch();
-  if (draftFactory !== f.slug) restoreDraft(f.slug);
-  lastRenderedFactory = f.slug;
-  current = f.slug;
-  canonicalizeHash(current); // URL + title + content always agree (unknown slug -> Main Office)
-  document.title = `${f.name.replace(" Factory","")} · WAIS Studio`;
-  $("#crumb").textContent = f.name;
-  const fIcon = $("#factoryIcon"); if (fIcon) fIcon.textContent = f.icon;
-  $("#factoryList").innerHTML = state.factories.map((x) => {
-    const n = state.missions.filter((m) => m.factory === x.slug && ["queued", "running", "verify"].includes(m.status)).length;
-    return `<button class="factory-btn ${x.slug === current ? "active" : ""}" data-f="${esc(x.slug)}" aria-current="${x.slug === current}"><span class="ic" aria-hidden="true">${esc(x.icon)}</span><span>${esc(x.name.replace(" Factory",""))}<small>${esc(x.lane)} lane${n ? ` · ${n} active` : ""}</small></span></button>`;
+// Single source of truth for board counts: the column headings and the
+// status line both read these, so "N waiting for verify" always equals
+// the Verify column count (same specialist, same search filter).
+function boardMissions(status) {
+  const bf = ($("#boardFilter")?.value || "").toLowerCase();
+  return (state?.missions || []).filter((m) => !m.projectId
+    && (m.status === status || (status === "queued" && ["blocked", "failed"].includes(m.status)))
+    && (!bf || (m.title + " " + m.objective + " " + m.status).toLowerCase().includes(bf)));
+}
+function boardCounts() {
+  return { queued: boardMissions("queued").length, running: boardMissions("running").length,
+    verify: boardMissions("verify").length, done: boardMissions("done").length,
+    blocked: boardMissions("queued").filter((m) => ["blocked", "failed"].includes(m.status)).length };
+}
+// Small evidence line on each result card: plan summary, the specialists
+// on the plan steps, and the skills used. Defensive about plan shape —
+// the backend owns it; absent fields simply don't render.
+const AGENT_NAMES = { "main-office": "Main Office", architect: "Architect", code: "Code", qa: "QA",
+  research: "Research", design: "Design", security: "Security", deploy: "Deploy", video: "Video", study: "Study" };
+function agentName(slug) {
+  return AGENT_NAMES[slug] || state?.factories?.find((x) => x.slug === slug)?.name?.replace(" Factory", "")
+    || String(slug || "").replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+}
+function missionEvidenceLine(m) {
+  const plan = m.plan || m.hydrogenPlan || m.evidence?.plan || null;
+  const summary = m.planSummary || plan?.summary || plan?.objective || "";
+  const steps = m.planSteps || plan?.steps || [];
+  const owners = [...new Set((Array.isArray(steps) ? steps : [])
+    .map((st) => st?.owner || st?.factory || st?.specialist || st?.agent).filter(Boolean).map(agentName))];
+  const skillNames = [...new Set([
+    ...(m.evidence?.skills_applied || []).map((x) => x?.skill || x),
+    ...(m.skillsApplied || []).map((x) => x?.skill || x),
+    ...(m.injectedSkills || []).map((x) => x?.skill || x?.name || x),
+  ].filter(Boolean))];
+  const bits = [];
+  if (summary) bits.push(`Plan: ${summary}`);
+  if (owners.length) bits.push(`Specialists: ${owners.join(", ")}`);
+  if (skillNames.length) bits.push(`Skills used: ${skillNames.join(", ")}`);
+  return bits.length ? `<div class="evidence-line">${esc(bits.join(" · "))}</div>` : "";
+}
+// Per-agent API keys (Settings): organization only, one quota ledger.
+const AGENTS = Object.entries(AGENT_NAMES).map(([slug, name]) => ({ slug, name }));
+// Result artifacts: registry records (state.artifacts, body via
+// /api/artifacts/:id/download) plus evidence artifact strings. HTML
+// artifacts get an in-app sandboxed preview — no public preview URL.
+function isHtmlArtifact(name, body) {
+  return /\.html?$/i.test(String(name || "")) || /<!doctype html|<html[\s>]/i.test(String(body || "").slice(0, 2000));
+}
+function missionArtifacts(m) {
+  const registry = (state?.artifacts || []).filter((a) => a.missionId === m.id);
+  const names = new Set(registry.map((a) => a.name));
+  const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""}</span>
+    ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><button type="button" data-art-download="${esc(a.id)}">Download</button>`
+      : `<span class="btn-reason">No stored file body for this artifact — preview/download unavailable.</span>`}</div>`);
+  for (const raw of m.evidence?.artifacts || []) {
+    const text = String(raw);
+    if (names.has(text)) continue;
+    if (isHtmlArtifact("", text)) {
+      const key = `${m.id}:${rows.length}`;
+      inlineArtifacts.set(key, { name: "result.html", body: text });
+      rows.push(`<div class="artifact-row"><span class="artifact-name">result.html</span><button type="button" data-art-preview-inline="${esc(key)}">Preview</button><button type="button" data-art-download-inline="${esc(key)}">Download</button></div>`);
+    } else if (!/\.html?$/i.test(text)) {
+      rows.push(`<div class="artifact-row"><span class="artifact-name">${esc(text)}</span></div>`);
+    }
+  }
+  return rows.length ? `<div class="artifacts"><strong>Artifacts</strong>${rows.join("")}</div>` : "";
+}
+const inlineArtifacts = new Map();
+async function fetchArtifactBody(id) {
+  const r = await fetch(`/api/artifacts/${encodeURIComponent(id)}/download`);
+  if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Artifact download failed (${r.status})`); }
+  return r.text();
+}
+function downloadArtifact(name, body) {
+  const safe = String(name || "artifact").replace(/[^\w.-]+/g, "_").slice(0, 80) || "artifact";
+  const fileName = /\.[a-z0-9]+$/i.test(safe) ? safe : safe + ".txt";
+  const blob = new Blob([body], { type: isHtmlArtifact(fileName, body) ? "text/html" : "text/plain" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = fileName; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`Downloaded ${fileName}.`);
+}
+let previewArtifact = null; // {name, body} currently in the modal
+function openPreview(name, body) {
+  previewArtifact = { name, body };
+  const modal = $("#previewModal"); if (!modal) return;
+  $("#previewTitle").textContent = name;
+  const frame = $("#previewFrame"), pre = $("#previewText");
+  if (isHtmlArtifact(name, body)) {
+    pre.classList.add("hidden"); frame.classList.remove("hidden");
+    frame.removeAttribute("src"); frame.srcdoc = body; // sandbox="" in markup: no scripts, no same-origin
+  } else {
+    frame.classList.add("hidden"); frame.removeAttribute("srcdoc"); pre.classList.remove("hidden");
+    pre.textContent = body;
+  }
+  modal.classList.remove("hidden");
+  $("#previewClose")?.focus();
+}
+function closePreview() {
+  const modal = $("#previewModal"); if (!modal) return;
+  modal.classList.add("hidden");
+  const frame = $("#previewFrame"); if (frame) frame.removeAttribute("srcdoc");
+  previewArtifact = null;
+}
+function renderAgentKeys() {
+  const el = $("#agentKeys"); if (!el) return;
+  const typed = {}; // never wipe a half-typed key on a poll re-render
+  el.querySelectorAll("[data-agent-key-input]").forEach((i) => { if (i.value) typed[i.dataset.agentKeyInput] = i.value; });
+  const keys = state.settings?.agentKeys || {};
+  el.innerHTML = AGENTS.map(({ slug, name }) => {
+    const k = keys[slug] || {};
+    const hint = k.configured ? (k.hint || "Configured") : "Not configured";
+    return `<div class="agent-key-row">
+      <div class="agent-key-head"><strong>${esc(name)}</strong><span class="badge ${k.configured ? "ok" : ""}">${esc(hint)}</span></div>
+      <div class="pw-row"><input type="password" data-agent-key-input="${slug}" placeholder="${esc(name)} API key" autocomplete="off" aria-label="${esc(name)} API key">
+      <button type="button" class="small-btn" data-agent-show="${slug}" aria-label="Show or hide ${esc(name)} API key">Show</button></div>
+      <div class="voice-row"><button type="button" class="primary small" data-agent-save="${slug}">Save</button>
+      <button type="button" data-agent-clear="${slug}" ${k.configured ? "" : "disabled"}>Clear</button></div>
+    </div>`;
   }).join("");
-  document.querySelectorAll(".factory-btn").forEach((b) => b.onclick = () => { closeDrawer(); goFactory(b.dataset.f); });
-  $("#factoryName").textContent = "What should WAIS Studio do?";
-  $("#factoryTitle").textContent = f.title;
-  $("#factoryMission").textContent = f.mission;
-  loadFactoryPanel(f.slug);
+  el.querySelectorAll("[data-agent-key-input]").forEach((i) => { if (typed[i.dataset.agentKeyInput]) i.value = typed[i.dataset.agentKeyInput]; });
+}
+function render() {
+  current = "main-office";
+  if (draftFactory !== current) restoreDraft(current);
+  lastRenderedFactory = current;
+  canonicalizeHash(current);
+  document.title = "WAIS Studio";
+  applySectionContext(); // heading/subtitle/chips match the open section
   const kb = $("#keyBadge");
-  kb.textContent = state.settings.mock ? "MOCK MODE" : state.settings.keyConfigured ? `Key ${state.settings.globalKeyHint || "configured"}` : "No API key";
+  kb.textContent = state.settings.mock ? "Demo mode" : state.settings.keyConfigured ? "Ready" : "Setup needed";
   kb.className = "badge " + (state.settings.keyConfigured || state.settings.mock ? "ok" : "warn");
   $("#ephemeralBanner").classList.toggle("hidden", !state.server?.storeEphemeral);
-  const eff = state.effectiveModels?.[current];
-  const effUse = state.models?.find((m) => m.id === eff?.modelId)?.usedToday || 0;
-  $("#modelChip").innerHTML = eff ? `⚙ ${esc(eff.name)} <small>· ${effUse}${eff.rpd == null ? "" : "/" + eff.rpd.toLocaleString()} used today · ${fmtRpd(eff.rpd)} · via ${esc(eff.source)} · ${esc(eff.apiModel || "no verified ID")}${tierTag(eff)}</small>` : "";
-  renderModelSelectors();
-  // Usage (Settings only, not main clutter): effective model first, then
-  // per-lane default-model meters — never summed lane budgets as usable.
-  const effRemaining = eff && eff.rpd != null ? Math.max(0, eff.rpd - effUse) : null;
-  $("#quotaBox").innerHTML =
-    (eff ? `<p class="muted">This chat runs on <strong>${esc(eff.name)}</strong> — ${effUse}${eff.rpd == null ? "" : "/" + eff.rpd.toLocaleString()} used today${effRemaining == null ? " · daily limit not in study" : ` · ${effRemaining.toLocaleString()} left`}. One key, per-model daily limits.</p>` : "")
-    + state.quota.map((q) => {
-      const d = laneQuotaDisplay(q, state.models);
-      if (!d.usable) return `<div class="meter"><small><span><strong>${esc(d.label)}</strong></span><span class="quota-num">${esc(d.note)}</span></small></div>`;
-      const pct = d.rpd ? Math.min(100, d.used / d.rpd * 100) : 0;
-      return `<div class="meter ${pct >= 95 ? "danger" : pct >= 80 ? "warn" : ""}"><small><span><strong>${esc(d.label)}</strong> · default ${esc(d.modelName)}</span><span class="quota-num">${d.used}${d.rpd == null ? "" : "/" + d.rpd.toLocaleString()} today${d.remaining == null ? " · limit not in study" : ` · ${d.remaining.toLocaleString()} left`} (${pct.toFixed(pct && pct < 1 ? 1 : 0)}%)</span></small><div class="bar" role="progressbar" aria-label="${esc(d.label)} usage" aria-valuenow="${d.used}" ${d.rpd == null ? "" : `aria-valuemax="${d.rpd}"`}><div class="fill" style="width:${pct}%"></div></div></div>`;
-    }).join("");
-  const cols = [["queued", "Queued"], ["running", "Running"], ["verify", "Verify"], ["done", "Done"]];
+  const cols = [["running", "Working"], ["verify", "Verify"], ["queued", "Queued"], ["done", "Done"]];
   const boardOpen = captureOpen($("#board"));
   $("#board").innerHTML = cols.map(([s, label]) => {
-    const bf = ($("#boardFilter")?.value || "").toLowerCase();
-    const all = state.missions.filter((m) => m.factory === current && (m.status === s || (s === "queued" && ["blocked", "failed"].includes(m.status)))
-      && (!bf || (m.title + " " + m.objective + " " + m.status).toLowerCase().includes(bf)));
+    const all = boardMissions(s);
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") + `<details><summary>Full result</summary>${(m.evidence.artifacts || []).length ? `<p><strong>Artifacts:</strong><br>${m.evidence.artifacts.map(esc).join("<br>")}</p>` : ""}${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}${m.skillsApplied?.length ? `<p><strong>Skills applied:</strong><br>${m.skillsApplied.map((x) => `${esc(x.skill)} — ${esc(x.how)}`).join("<br>")}</p>` : ""}</details>` : ""}${m.antigravity ? `<div class="model-line">◆ Antigravity sandbox agent · ${esc(m.antigravity.status || "running")}${m.status === "running" ? " · polling automatically (no extra request)" : ""}<br><small>interaction ${esc(String(m.antigravity.interactionId || "").slice(0, 18))}… · environment ${esc(String(m.antigravity.environmentId || "—").slice(0, 18))}… · steps ${m.antigravity.stepsCount || 0}${m.antigravity.stepTypes && Object.keys(m.antigravity.stepTypes).length ? " (" + esc(Object.entries(m.antigravity.stepTypes).map(([k, v]) => `${k}×${v}`).join(", ")) + ")" : ""} · polls ${m.antigravity.polls || 0}${m.antigravity.lastPollError ? " · last poll error: " + esc(m.antigravity.lastPollError) : ""}</small></div>` : ""}${m.autoRecovery ? `<div class="model-line">↻ Auto-recovery: ${esc(m.autoRecovery.fromModelId)} ${esc(m.autoRecovery.cause)} → completed on ${esc(m.autoRecovery.toModelId)} (repair request, both requests in ledger)</div>` : ""}${m.effectiveModel ? `<div class="model-line">Model: ${esc(m.effectiveModel.name)} · ${fmtRpd(m.effectiveModel.rpd)} · via ${esc(m.effectiveModel.source)}${tierTag(m.effectiveModel)}</div>` : ""}<small>Requests: ${m.requestCount || 0}${(m.requests || []).some((r) => r.reason !== "mission") ? " (incl. repair)" : ""} · one request = one complete task</small>${m.skillsApplied?.length ? `<div class="ev">Skills applied: ${m.skillsApplied.map((x) => esc(x.skill)).join(", ")}</div>` : m.injectedSkills?.length ? `<small>Skills injected: ${m.injectedSkills.map(esc).join(", ")}</small>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionArtifacts(m)}${m.evidence ? `<details><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   const mn = $("#missionsNote");
   if (mn) {
@@ -382,138 +446,47 @@ function render() {
   document.querySelectorAll("[data-worker-repair]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.workerRepair, { workerRepair: true }), null, b));
   document.querySelectorAll("[data-poll]").forEach((b) => b.onclick = () => act(async () => {
     const r = await api(`/api/missions/${b.dataset.poll}/poll`, { method: "POST", body: "{}" }); await load();
-    toast(r.ok ? "Antigravity finished — in Verify column." : r.reason === "antigravity_running" ? "Antigravity sandbox still working — auto-polling continues, no extra request spent." : `Poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "antigravity_running");
+    toast(r.ok ? "Finished — in the Verify column." : r.reason === "antigravity_running" ? "Sandbox still working — auto-polling continues, no extra request spent." : `Poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "antigravity_running");
   }));
   document.querySelectorAll("[data-files]").forEach((b) => b.onclick = () => act(async () => {
     const r = await fetch(`/api/missions/${b.dataset.files}/files`);
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `files download failed (${r.status})`); }
     const blob = await r.blob(); const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = `beast-${b.dataset.files.slice(0, 8)}-sandbox-files.tar`; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast(`Sandbox files downloaded (${r.headers.get("x-beast-files-variant") || "variant unknown"}).`);
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast("Sandbox files downloaded.");
   }));
+  document.querySelectorAll("[data-art-preview]").forEach((b) => b.onclick = () => act(async () => {
+    const a = (state.artifacts || []).find((x) => x.id === b.dataset.artPreview);
+    openPreview(a?.name || "Artifact", await fetchArtifactBody(b.dataset.artPreview));
+  }, null, b));
+  document.querySelectorAll("[data-art-download]").forEach((b) => b.onclick = () => act(async () => {
+    const a = (state.artifacts || []).find((x) => x.id === b.dataset.artDownload);
+    downloadArtifact(a?.name || "artifact", await fetchArtifactBody(b.dataset.artDownload));
+  }, null, b));
+  document.querySelectorAll("[data-art-preview-inline]").forEach((b) => b.onclick = () => {
+    const a = inlineArtifacts.get(b.dataset.artPreviewInline); if (a) openPreview(a.name, a.body);
+  });
+  document.querySelectorAll("[data-art-download-inline]").forEach((b) => b.onclick = () => {
+    const a = inlineArtifacts.get(b.dataset.artDownloadInline); if (a) downloadArtifact(a.name, a.body);
+  });
   restoreOpen($("#board"), boardOpen);
   wireExpanders($("#board"));
-  renderSkills();
-  $("#globalKeyState").textContent = state.settings.keyConfigured
-    ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. One global key serves all 10 factories.`
+  const gk = $("#globalKeyState");
+  if (gk) gk.textContent = state.settings.keyConfigured
+    ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. The global key is the fallback for every agent.`
     : "Not configured yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on server) or set GEMINI_API_KEY in server env.";
-  const ghEl = $("#githubState");
-  if (ghEl) ghEl.innerHTML = state.settings.githubConfigured
-    ? 'GitHub: <strong>configured ✓</strong> — Push to GitHub will auto-create a private repo (deploy approval first).'
-    : 'GitHub: <strong>not configured</strong> — Push to GitHub shows a dry-run preview only. Add PAT to Vercel env <code>GITHUB_TOKEN</code> and redeploy.';
-  renderLog();
-  renderProjects(); renderMines();
-  renderWhatsApp();
-  renderTeam();
+  renderAgentKeys();
+  renderProjects();
+  renderVoiceSettings();
   updateStatusLine();
 }
-// WhatsApp front door panel: configured or exactly which env names are
-// missing (names only, never values), webhook URL for Meta, allowlist
-// count, recent inbound/outbox log, setup checklist.
-let teamNodeFilter = "";
-function renderTeam() {
-  const el = $("#teamStatus"); if (!el) return;
-  const status = state.teamStatus || [];
-  el.innerHTML = status.length ? status.map((f) =>
-    `<button type="button" class="voice-note team-node ${teamNodeFilter === f.slug ? "active" : ""}" data-team-node="${esc(f.slug)}" aria-pressed="${teamNodeFilter === f.slug}" title="Tap: sirf is specialist ki requests dekho">${esc(f.icon)} <strong>${esc(f.name)}</strong> <span class="badge ${f.state === "working" ? "ok" : f.state === "blocked" ? "bad" : f.state === "waiting" ? "warn" : ""}">${esc(f.state)}</span> <small>working ${f.counts.working} · queued ${f.counts.queued} · helping ${f.counts.helping} · waiting on team ${f.counts.waitingOnTeam} · blocked ${f.counts.blocked} · services: ${esc(f.services.join(", "))}</small></button>`).join("")
-    + (teamNodeFilter ? `<button type="button" id="teamNodeClear" class="small-btn">✕ Clear team filter (${esc(teamNodeFilter)})</button>` : "")
-    : '<p class="muted">Team status unavailable in this deployment.</p>';
-  el.querySelectorAll("[data-team-node]").forEach((b) => b.onclick = () => { teamNodeFilter = teamNodeFilter === b.dataset.teamNode ? "" : b.dataset.teamNode; renderTeam(); });
-  const tc = $("#teamNodeClear"); if (tc) tc.onclick = () => { teamNodeFilter = ""; renderTeam(); };
-  const sel = $("#teamService");
-  if (sel && document.activeElement !== sel) {
-    const keep = sel.value;
-    sel.innerHTML = (state.teamServices || []).filter((x) => x.factory !== current)
-      .map((x) => `<option value="${esc(x.qualifiedId)}">${esc(x.factoryName)} — ${esc(x.name)} (${esc(x.qualifiedId)})</option>`).join("");
-    if (keep) sel.value = keep;
-  }
-  const reqs = [...(state.serviceRequests || [])].filter((r) => !teamNodeFilter || r.fromFactory === teamNodeFilter || r.toFactory === teamNodeFilter).reverse().slice(0, 20);
-  $("#teamRequests").innerHTML = reqs.length ? "<h3>Service requests — who helped whom</h3>" + reqs.map((r) =>
-    `<div class="voice-note">${esc(r.fromFactory)} → ${esc(r.toFactory)}/${esc(r.serviceId)} <span class="badge ${r.status === "done" ? "ok" : r.status === "blocked" ? "bad" : "warn"}">${esc(r.status)}</span> <small>depth ${r.depth} · quota ${r.quota?.requests ?? 0} request(s) on ${esc(r.quota?.lane || "")} lane${r.quota?.zeroModel ? " · zero-model" : ""}${r.quota?.repairException ? " · repair exception recorded" : ""}</small>${r.response?.summary ? `<br>${esc(r.response.summary)}` : ""}${r.blockedReason ? `<br><small class="err">${esc(r.blockedReason)}</small>` : ""}${(r.rootMissionId || r.childMissionId || r.parentMissionId) ? ` <button type="button" class="small-btn" data-team-timeline="${esc(r.rootMissionId || r.childMissionId || r.parentMissionId)}">Timeline</button>` : ""}</div>`).join("")
-    : '<p class="muted">Abhi koi service request nahi — pehli request upar se bhejo.</p>';
-  document.querySelectorAll("[data-team-timeline]").forEach((b) => b.onclick = () => act(async () => {
-    const t = await api(`/api/missions/${b.dataset.teamTimeline}/timeline`);
-    const wrap = $("#teamTimeline"); wrap.classList.remove("hidden");
-    $("#teamTimelineTitle").textContent = `Timeline — ${t.mission?.title || b.dataset.teamTimeline}`;
-    $("#teamTimelineBody").innerHTML =
-      (t.missions || []).map((m) => `<div class="voice-note">◆ <strong>${esc(m.factory)}</strong> ${esc(m.title)} <span class="badge">${esc(m.status)}</span></div>`).join("") +
-      (t.events || []).map((e) => `<div class="voice-note"><small>${esc(String(e.at || "").slice(11, 19))}</small> ${esc(e.type)}${e.fromFactory ? ` · ${esc(e.fromFactory)} → ${esc(e.toFactory || "")}` : ""}${e.serviceId ? `/${esc(e.serviceId)}` : ""}${(e.detail || e.note) ? ` — ${esc(e.detail || e.note)}` : ""}</div>`).join("")
-      || '<p class="muted">Timeline khaali hai.</p>';
-    wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, null, b));
+const previewModalEl = $("#previewModal");
+if (previewModalEl) {
+  $("#previewClose").onclick = closePreview;
+  $("#previewDownload").onclick = () => { if (previewArtifact) downloadArtifact(previewArtifact.name, previewArtifact.body); };
+  previewModalEl.addEventListener("click", (e) => { if (e.target === previewModalEl) closePreview(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !previewModalEl.classList.contains("hidden")) closePreview(); });
 }
-const teamTimelineCloseBtn = $("#teamTimelineClose");
-if (teamTimelineCloseBtn) teamTimelineCloseBtn.onclick = () => $("#teamTimeline")?.classList.add("hidden");
-
-function renderWhatsApp() {
-  const el = $("#whatsappPanel"); if (!el) return;
-  const w = state.whatsapp;
-  if (!w) { el.innerHTML = '<p class="muted">WhatsApp status unavailable in this deployment.</p>'; return; }
-  const webhookUrl = location.origin + w.webhookPath;
-  const statusBadge = w.configured
-    ? '<span class="badge ok">configured — commands + replies live</span>'
-    : `<span class="badge warn">not configured — missing: ${esc(w.missing.join(", "))}</span>`;
-  const inbound = (w.recentInbound || []).map((m) =>
-    `<div class="voice-note">⬅ ${esc(String(m.at || "").slice(0, 16).replace("T", " "))} · ${esc(m.from)}${m.allowed ? "" : ' <span class="badge bad">not allowlisted</span>'} — “${esc(m.text)}”</div>`).join("");
-  const outbox = (w.recentOutbox || []).map((o) =>
-    `<div class="voice-note">➡ ${esc(String(o.at || "").slice(0, 16).replace("T", " "))} · ${esc(o.to)} · <span class="badge ${o.status === "sent" ? "ok" : o.status === "failed" ? "bad" : "warn"}">${esc(o.status)}</span> ${esc(o.kind)} — “${esc(String(o.text).slice(0, 140))}”${o.error ? `<br><small class="err">${esc(o.error)}</small>` : ""}</div>`).join("");
-  const a = w.agent || {};
-  const agentBadge = a.blocked
-    ? `<span class="badge bad">agent key rejected — regenerate karke dobara paste karo</span>`
-    : a.configured ? `<span class="badge ok">personal agent configured (${esc(a.keySource)} ${esc(a.keyHint || "")})</span>`
-    : '<span class="badge warn">personal agent not configured — key paste karo</span>';
-  el.innerHTML = `
-    <p>${agentBadge}</p>
-    <p class="muted">Last poll: ${a.lastPollAt ? esc(String(a.lastPollAt).slice(0, 19).replace("T", " ")) + " UTC" : "kabhi nahi"}${a.lastPollResult ? ` — ${esc(a.lastPollResult)}` : ""}${a.blocked ? `<br><small class="err">${esc(a.blocked.error)}</small>` : ""}</p>
-    <p class="muted">Background polling ke liye parent Muse cron har minute poll endpoint call karega; page khula ho to auto-poll toggle on kar do. Commands: <code>status</code> · <code>quota</code> · <code>task code: …</code> · <code>run code</code> · <code>madad</code>.</p>
-    ${a.configured && !a.blocked ? "" : `<details open><summary>Personal Agent setup — WhatsApp Settings → Agents</summary><ol>${(a.setupSteps || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ol></details>`}
-    <h4>Cloud API (dusra route)</h4>
-    <p>${statusBadge}</p>
-    <p class="muted">Official WhatsApp Business Cloud API only — koi QR/linked-device bridge nahi (number ban ka risk). Commands quota-free hain: <code>status</code> · <code>quota</code> · <code>task code: …</code> · <code>run code</code> · <code>madad</code>. Mission done/blocked par notification jayegi.</p>
-    <p class="muted">Webhook URL (Meta mein paste karo):<br><code>${esc(webhookUrl)}</code> <button type="button" class="small-btn" data-copy-webhook="${esc(webhookUrl)}">Copy webhook URL</button></p>
-    <p class="muted">Allowlist: ${w.allowlistCount} number(s)${w.allowlistCount ? "" : " — khaali hai, koi command nahi chalegi (honest default)"}. Env: ${Object.entries(w.present).map(([k, v]) => `${v ? "✓" : "✗"} ${esc(k)}`).join(" · ")}</p>
-    ${w.configured ? "" : `<details><summary>Setup checklist — Awais ko kya dena hai (tafseel WHATSAPP-SETUP.md)</summary><ol>${w.setupSteps.map((s) => `<li>${esc(s)}</li>`).join("")}</ol></details>`}
-    ${inbound ? `<h4>Recent inbound</h4>${inbound}` : '<p class="muted">Abhi koi WhatsApp message nahi aaya.</p>'}
-    ${outbox ? `<h4>Outbox (replies + notifications)</h4>${outbox}` : ""}`;
-  el.querySelectorAll("[data-copy-webhook]").forEach((b) => b.onclick = () => withBusy(b, async () => {
-    try { await navigator.clipboard.writeText(b.dataset.copyWebhook); toast("Webhook URL copy ho gaya."); }
-    catch { toast("Copy nahi ho saka — URL long-press karke copy karo.", true); }
-  }));
-}
-let logShowAll = false;
-function renderLog() {
-  const entries = logShowAll ? state.runLog : state.runLog.slice(-40);
-  const logOpen = captureOpen($("#log"));
-  $("#log").innerHTML = entries.map((e) => {
-    const line = `${e.at.slice(11, 19)} ${e.type}${e.factory ? " · " + e.factory : ""}${e.modelId ? " · " + e.modelId : ""}${e.reason ? " · " + e.reason : ""}`;
-    return `<details class="log-entry"><summary>${esc(line)}</summary><pre>${esc(JSON.stringify(e, null, 1))}</pre></details>`;
-  }).join("") || '<p class="muted">No log entries yet.</p>';
-  restoreOpen($("#log"), logOpen);
-  const btn = $("#logToggle");
-  if (btn) btn.textContent = logShowAll ? `Show latest 40 (of ${state.runLog.length})` : `Show all ${state.runLog.length} log entries`;
-}
-function renderSkills() {
-  const q = ($("#skillSearch").value || "").toLowerCase();
-  const stateFilter = $("#skillStateFilter")?.value || "all";
-  const skills = state.skills.filter((s) => s.factory === current && (!q || (s.name + " " + s.what + " " + s.why).toLowerCase().includes(q))
-    && (stateFilter === "all" || (stateFilter === "starter" ? s.starter : (state.skillStates[`${current}:${s.name}`] || "shelf") === stateFilter)));
-  $("#skillCount").textContent = `${skills.length} skills`;
-  $("#skills").innerHTML = skills.map((s) => {
-    const st = state.skillStates[`${current}:${s.name}`] || "shelf";
-    return `<div class="skill"><a href="${safeUrl(s.url)}" target="_blank" rel="noopener">${esc(s.name)}</a>${s.starter ? ' <span class="badge ok">starter · auto-applied</span>' : ""}${st === "adopted" ? ' <span class="badge ok">adopted · applied</span>' : ""}<p>${esc(s.what)}</p><p>${esc(s.why)}</p>
-    <div class="acts skill-states" role="group" aria-label="Skill state for ${esc(s.name)}">${["shelf", "vetting", "adopted", "rejected"].map((x) => `<button data-skill="${esc(s.name)}" data-state="${x}" class="${st === x ? "on" : ""}" aria-pressed="${st === x}">${st === x ? "✓ " : ""}${x}</button>`).join("")}</div></div>`;
-  }).join("") || '<p class="muted">No skills match.</p>';
-  document.querySelectorAll("[data-skill]").forEach((b) => b.onclick = () => act(async () => {
-    await api("/api/skills/state", { method: "POST", body: JSON.stringify({ factory: current, skillName: b.dataset.skill, state: b.dataset.state }) }); await load();
-  }, `${b.dataset.skill} → ${b.dataset.state}`));
-}
-const closeDrawer = () => { $("#sidebar").classList.remove("open"); $("#scrim").classList.remove("show"); $("#drawerBtn").setAttribute("aria-expanded", "false"); };
-$("#drawerBtn").onclick = () => { $("#sidebar").classList.add("open"); $("#scrim").classList.add("show"); $("#drawerBtn").setAttribute("aria-expanded", "true"); };
-$("#scrim").onclick = closeDrawer;
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
-$("#skillSearch").oninput = renderSkills;
-const skillClearBtn = $("#skillSearchClear"); if (skillClearBtn) skillClearBtn.onclick = () => { $("#skillSearch").value = ""; if ($("#skillStateFilter")) $("#skillStateFilter").value = "all"; renderSkills(); $("#skillSearch").focus(); };
-const skillFilterSel = $("#skillStateFilter"); if (skillFilterSel) skillFilterSel.onchange = renderSkills;
 const boardFilterEl = $("#boardFilter");
 if (boardFilterEl) boardFilterEl.oninput = () => { const v = boardFilterEl.value, pos = boardFilterEl.selectionStart; if (state) render(); boardFilterEl.focus(); boardFilterEl.setSelectionRange(pos, pos); };
 const boardClearBtn = $("#boardFilterClear"); if (boardClearBtn) boardClearBtn.onclick = () => { boardFilterEl.value = ""; if (state) render(); boardFilterEl.focus(); };
@@ -525,71 +498,55 @@ document.querySelectorAll("[data-toggle-password]").forEach((b) => b.onclick = (
 });
 const netRetryBtn = $("#netRetryBtn");
 if (netRetryBtn) netRetryBtn.onclick = () => withBusy(netRetryBtn, async () => {
-  try { await load(); toast("Connection wapas aa gayi."); }
+  try { await load(); toast("Connection is back."); }
   catch (e) { showNetError(e.message); }
 });
-const logToggleBtn = $("#logToggle"); if (logToggleBtn) logToggleBtn.onclick = () => { logShowAll = !logShowAll; renderLog(); };
 $("#missionObjective").addEventListener("input", saveDraft);
 $("#missionForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
   setStatusLine("Working…", true); // optimistic feedback <=100ms
   act(async () => {
-    const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: String(fd.get("objective")||"Task").slice(0,80), objective: fd.get("objective"), modelId: fd.get("modelId") || null }) });
-    const keepLang = $("#voiceLang").value, keepModel = $("#missionModel").value;
-    e.target.reset(); $("#voiceLang").value = keepLang; $("#missionModel").value = keepModel; clearDraft(); await load();
+    const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: "main-office", title: String(fd.get("objective")||"Task").slice(0,80), objective: fd.get("objective") }) });
+    e.target.reset(); clearDraft(); await load();
     if (!r.deduplicated && r.mission?.id) await runMissionById(r.mission.id); // run the mission just created, by id
-    else toast(`Same task already exists — “${r.mission?.title || "Task"}” (${r.mission?.status || "queued"}). Card par Run dabao agar queued hai.`);
+    else toast(`Same task already exists — “${r.mission?.title || "Task"}” (${r.mission?.status || "queued"}). Tap Run on its card if it is queued.`);
   });
 };
-$("#teamRequestForm").onsubmit = (e) => {
-  e.preventDefault();
-  const serviceId = $("#teamService").value, need = $("#teamNeed").value.trim();
-  if (!serviceId || !need) { toast("Service aur need dono chahiye.", true); return; }
-  act(async () => {
-    const r = await api(`/api/factories/${current}/request-service`, { method: "POST", body: JSON.stringify({ serviceId, need }) });
-    e.target.reset(); $("#teamService").value = serviceId; await load();
-    toast(r.request?.status === "done" ? `Teammate helped: ${r.request.response?.summary || "done"}` : `Service request ${r.request?.status || "filed"} — team card par dekho.`, r.request?.status === "blocked");
-  });
-};
-
 $("#globalKeyForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
   act(async () => { const r = await api("/api/settings/global-key", { method: "POST", body: JSON.stringify({ apiKey: fd.get("apiKey") }) }); e.target.reset(); await load(); toast(r.note || "Global key saved."); });
 };
-$("#waAgentKeyForm").onsubmit = (e) => {
-  e.preventDefault(); const fd = new FormData(e.target);
-  act(async () => { const r = await api("/api/settings/whatsapp-agent-key", { method: "POST", body: JSON.stringify({ apiKey: fd.get("apiKey") }) }); e.target.reset(); await load(); toast(r.note || "Agent key saved."); });
-};
-$("#clearWaAgentKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/whatsapp-agent-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
-let waAgentPolling = false;
-async function waAgentPollOnce() {
-  if (waAgentPolling) return null;
-  waAgentPolling = true;
-  try { return await api("/api/whatsapp/agent/poll", { method: "POST", body: JSON.stringify({ timeoutSec: 20 }) }); }
-  finally { waAgentPolling = false; }
-}
-$("#waAgentPollBtn").onclick = () => act(async () => {
-  const r = await waAgentPollOnce(); await load();
-  toast(r.ok ? `Agent poll ok — ${r.updates} update(s).` : r.reason === "already-polling" ? "Ek poll pehle se chal raha hai." : `Agent poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "already-polling");
+// Per-agent key Save/Clear/Show (delegated: rows re-render on poll).
+const agentKeysEl = $("#agentKeys");
+if (agentKeysEl) agentKeysEl.addEventListener("click", (e) => {
+  const showBtn = e.target.closest("[data-agent-show]");
+  if (showBtn) {
+    const input = agentKeysEl.querySelector(`[data-agent-key-input="${showBtn.dataset.agentShow}"]`);
+    if (input) { const show = input.type === "password"; input.type = show ? "text" : "password"; showBtn.textContent = show ? "Hide" : "Show"; }
+    return;
+  }
+  const saveBtn = e.target.closest("[data-agent-save]");
+  if (saveBtn) {
+    const slug = saveBtn.dataset.agentSave;
+    const input = agentKeysEl.querySelector(`[data-agent-key-input="${slug}"]`);
+    const apiKey = input?.value.trim();
+    if (!apiKey) { toast(`Paste the ${agentName(slug)} API key first.`, true); input?.focus(); return; }
+    act(async () => {
+      const r = await api("/api/settings/agent-key", { method: "POST", body: JSON.stringify({ factory: slug, apiKey }) });
+      if (input) input.value = "";
+      await load(); toast(r.note || `${agentName(slug)} key saved.`);
+    }, null, saveBtn);
+    return;
+  }
+  const clearBtn = e.target.closest("[data-agent-clear]");
+  if (clearBtn) {
+    const slug = clearBtn.dataset.agentClear;
+    act(async () => {
+      const r = await api("/api/settings/agent-key/clear", { method: "POST", body: JSON.stringify({ factory: slug }) });
+      await load(); toast(r.note || `${agentName(slug)} key cleared.`);
+    }, null, clearBtn);
+  }
 });
-let waAutoPollLoop = false;
-$("#waAgentAutoPoll").onchange = async (e) => {
-  if (waAutoPollLoop) return; // one loop only
-  waAutoPollLoop = true;
-  try { while (e.target.checked && state) {
-    const r = await waAgentPollOnce().catch(() => null);
-    if (r && (r.updates > 0 || !r.ok)) await load().catch(() => {});
-    if (r && r.reason === "agent_key_not_configured") { e.target.checked = false; toast(r.detail, true); break; }
-    await new Promise((res) => setTimeout(res, r && r.ok ? 1000 : 15000));
-  } } finally { waAutoPollLoop = false; }
-};
-const githubTestBtn = $("#githubTestBtn");
-if (githubTestBtn) githubTestBtn.onclick = () => act(async () => {
-  const r = await api("/api/github/test");
-  const el = $("#githubTestResult");
-  if (r.ok) { el.textContent = `GitHub connected ✓ — logged in as ${r.login}.`; toast(`GitHub connected as ${r.login}.`); }
-  else { el.textContent = `GitHub test failed: ${r.error || "not configured"}`; toast(`GitHub test failed: ${r.error || "not configured"}`, true); }
-}, null, githubTestBtn);
 $("#clearKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
 load().catch((e) => showNetError(e.message));
 // Live updates: SSE is short-lived replay on serverless (Vercel), so poll
@@ -617,52 +574,13 @@ function pollTick() {
 }
 schedulePoll();
 
-// ---- Model switching -------------------------------------------------------
-function modelOptions(selected, autoLabel) {
-  const lanes = [...new Set(state.models.map((m) => m.lane))];
-  return `<option value="">${autoLabel}</option>` + lanes.map((lane) =>
-    `<optgroup label="${esc(state.models.find((m) => m.lane === lane).laneLabel)} lane">` +
-    state.models.filter((m) => m.lane === lane).map((m) =>
-      `<option value="${esc(m.id)}" ${m.id === selected ? "selected" : ""} ${m.callable ? "" : "disabled"}>${esc(m.name)} — ${m.usedToday || 0}${m.rpd == null ? "" : "/" + m.rpd.toLocaleString()} today · ${fmtRpd(m.rpd)}${m.callable ? "" : " (not a chat model)"}${m.idVerified ? "" : " · ID unverified"}${tierTag(m)}</option>`).join("") +
-    `</optgroup>`).join("");
-}
-function renderModelSelectors() {
-  if (!state.models) return;
-  const keep = (el, html) => { if (document.activeElement !== el) el.innerHTML = html; };
-  keep($("#missionModel"), modelOptions($("#missionModel").value, `Auto — factory/global/lane default (${state.effectiveModels[current].name})`));
-  keep($("#globalModel"), modelOptions(state.settings.globalModelId, "Auto — lane default per factory"));
-  keep($("#factoryModel"), modelOptions(state.settings.factoryModels?.[current], "Auto — global/lane default"));
-  const eff = state.effectiveModels[current];
-  $("#modelNote").textContent = `Effective now: ${eff.name} (${fmtRpd(eff.rpd)}, via ${eff.source}, calls ${eff.apiModel || "no verified ID"}). ${eff.note}`;
-  renderVoiceSettings();
-}
-function applyModelFeedback(eff, scopeLabel) {
-  if (!eff) return;
-  state.effectiveModels[current] = eff; // immediate, before reload returns
-  $("#modelNote").textContent = `Effective now: ${eff.name} (${fmtRpd(eff.rpd)}, via ${eff.source}, calls ${eff.apiModel || "no verified ID"}). ${eff.note}`;
-  const effUse = state.models?.find((m) => m.id === eff.modelId)?.usedToday || 0;
-  $("#modelChip").innerHTML = `⚙ ${esc(eff.name)} <small>· ${effUse}${eff.rpd == null ? "" : "/" + eff.rpd.toLocaleString()} used today · ${fmtRpd(eff.rpd)} · via ${esc(eff.source)} · ${esc(eff.apiModel || "no verified ID")}${tierTag(eff)}</small>`;
-  toast(`${scopeLabel} model: ${eff.name} — effective now (${fmtRpd(eff.rpd)}, via ${eff.source}).`);
-}
-$("#globalModel").onchange = (e) => act(async () => {
-  const r = await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "global", modelId: e.target.value || null }) });
-  e.target.blur(); applyModelFeedback(r.effectiveModels?.[current], "Global"); await load();
-});
-$("#factoryModel").onchange = (e) => act(async () => {
-  const r = await api("/api/settings/model", { method: "POST", body: JSON.stringify({ scope: "factory", factory: current, modelId: e.target.value || null }) });
-  e.target.blur(); applyModelFeedback(r.effective, state.factories.find((x) => x.slug === current)?.name || "Factory"); await load();
-});
-$("#missionModel").onchange = (e) => {
-  const m = state.models.find((x) => x.id === e.target.value);
-  toast(m ? `This task will run on ${m.name} (${fmtRpd(m.rpd)})${tierTag(m)}.` : `This task uses the auto default: ${state.effectiveModels[current].name}.`);
-};
-
 // ---- Voice A-to-Z ----------------------------------------------------------
 // Recognition + synthesis are browser-native (zero quota). Where the
 // browser lacks an API we say so honestly; typing always works.
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const canListen = Boolean(SR), canSpeak = "speechSynthesis" in window, canRecord = Boolean(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
-function voiceSettings() { return state?.settings?.factoryVoice?.[current] || state?.settings?.voice || { lang: "ur-PK", voiceURI: "", rate: 1, pitch: 1, autoRead: false }; }
+function voiceSettings() { return state?.settings?.voice || { lang: "ur-PK", voiceURI: "", rate: 1, pitch: 1, autoRead: false }; }
+function voiceLangValue() { return $("#voiceLang")?.value || voiceSettings().lang || "ur-PK"; }
 function voiceSupportText() {
   const bits = [];
   bits.push(canListen ? "Voice input: available in this browser." : "Voice input: NOT available in this browser (recognition unsupported) — typing works, try Chrome/Edge for dictation.");
@@ -687,7 +605,7 @@ function listenOnce({ lang, onText, onState }) {
     ? "Microphone permission denied — allow mic access in the browser, or type instead."
     : `Voice input error: ${e.error}. Typing still works.`);
   rec.onend = () => finish(finalText ? `Heard: “${finalText.trim()}”` : "Listening stopped — nothing heard.");
-  try { rec.start(); onState("Listening… bolo"); } catch { finish("Could not start microphone."); }
+  try { rec.start(); onState("Listening… speak now"); } catch { finish("Could not start microphone."); }
   return rec;
 }
 let dictateRec = null;
@@ -696,7 +614,7 @@ $("#dictateBtn").onclick = () => {
   $("#dictateBtn").classList.add("listening");
   const baseObjective = $("#missionObjective").value.trim();
   dictateRec = listenOnce({
-    lang: $("#voiceLang").value,
+    lang: voiceLangValue(),
     onText: (text) => { if (!$("#missionTitle").value) $("#missionTitle").value = text.slice(0, 80); $("#missionObjective").value = baseObjective ? baseObjective + " " + text : text; saveDraft(); },
     onState: (msg) => { $("#dictateState").textContent = msg + " Edit before adding — nothing is submitted automatically."; $("#dictateBtn").classList.remove("listening"); dictateRec = null; },
   });
@@ -708,8 +626,8 @@ $("#commandBtn").onclick = () => {
   $("#commandBtn").classList.add("listening");
   let heard = "", fired = false;
   commandRec = listenOnce({
-    lang: $("#voiceLang").value,
-    onText: (text, isFinal) => { heard = text; $("#voiceState").textContent = `“${text}”${isFinal ? " — confirm karo, voice khud side-effect nahi chalata" : ""}`;
+    lang: voiceLangValue(),
+    onText: (text, isFinal) => { heard = text; $("#voiceState").textContent = `“${text}”${isFinal ? " — tap Confirm; voice never runs anything by itself" : ""}`;
       if (isFinal && !fired) { fired = true; pendingVoiceCommand = text; $("#voiceConfirmRow").hidden = false; } },
     onState: (msg) => { if (!heard) $("#voiceState").textContent = msg; $("#commandBtn").classList.remove("listening"); commandRec = null; },
   });
@@ -717,7 +635,7 @@ $("#commandBtn").onclick = () => {
 };
 let pendingVoiceCommand = null;
 $("#voiceConfirmBtn").onclick = () => { const t = pendingVoiceCommand; pendingVoiceCommand = null; $("#voiceConfirmRow").hidden = true; if (t) runVoiceCommand(t); };
-$("#voiceCancelBtn").onclick = () => { pendingVoiceCommand = null; $("#voiceConfirmRow").hidden = true; $("#voiceState").textContent = "Voice command cancelled — kuch nahi chalaya."; };
+$("#voiceCancelBtn").onclick = () => { pendingVoiceCommand = null; $("#voiceConfirmRow").hidden = true; $("#voiceState").textContent = "Voice command cancelled — nothing was run."; };
 let voiceCommandBusy = false;
 async function runVoiceCommand(text) {
   if (voiceCommandBusy) return;
@@ -732,18 +650,16 @@ async function runVoiceCommandInner(text) {
   if (!command.recognized) { speak(command.message); return; }
   if (command.action === "switch-factory") { goFactory(command.factory); speak(command.message); }
   else if (command.action === "create-task") {
-    if (command.factory) { setCurrentFactory(command.factory); canonicalizeHash(current); }
-    await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: current, title: command.title.slice(0, 80), objective: command.title }) });
-    await load(); speak(`Task created in ${current.replace(/-/g, " ")}: ${command.title}`);
+    await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: "main-office", title: command.title.slice(0, 80), objective: command.title }) });
+    await load(); speak(`Task created: ${command.title}`);
   } else if (command.action === "run-task") {
-    if (command.factory) { setCurrentFactory(command.factory); canonicalizeHash(current); }
-    const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: current }) });
+    const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ factory: "main-office" }) });
     await load(); speak(r.evidence?.summary || `Run finished: ${r.reason || "done"}`);
-  } else if (command.action === "read-status") { if (command.factory) goFactory(command.factory); readStatus(); }
+  } else if (command.action === "read-status") { readStatus(); }
   else if (command.action === "stop-reading") window.speechSynthesis?.cancel();
 }
 function speak(text, overrides = null) {
-  if (!canSpeak) { $("#voiceState").textContent = "Voice output not available in this browser."; return; }
+  if (!canSpeak) { const vs = $("#voiceState"); if (vs) vs.textContent = "Voice output not available in this browser."; return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(String(text).slice(0, 1200));
   const v = { ...voiceSettings(), ...(overrides || {}) };
@@ -754,7 +670,7 @@ function speak(text, overrides = null) {
   if (voice) u.voice = voice;
   const warn = $("#voiceUrduWarn");
   if (warn) warn.textContent = v.lang === "ur-PK" && !voices.some((x) => x.lang?.toLowerCase().startsWith("ur"))
-    ? "Is browser mein Urdu voice nahi hai — Urdu text English voice mein ajeeb lagega. English summary ya Roman Urdu behtar hai." : "";
+    ? "This browser has no Urdu voice — Urdu text will sound odd in an English voice. An English summary works better." : "";
   // Chunk long text by sentence (browser TTS truncates long utterances).
   const chunks = String(text).slice(0, 4000).match(/[^.!?۔]+[.!?۔]*/g) || [String(text)];
   for (const c of chunks.map((x) => x.trim()).filter(Boolean)) {
@@ -764,49 +680,28 @@ function speak(text, overrides = null) {
   }
 }
 function readStatus() {
-  const f = state.factories.find((x) => x.slug === current);
-  const ms = state.missions.filter((m) => m.factory === current);
-  const counts = ["queued", "running", "verify", "done", "blocked"].map((s) => `${ms.filter((m) => m.status === s).length} ${s}`).join(", ");
-  const eff = state.effectiveModels[current];
-  speak(`${f.name}. Model ${eff.name}, ${eff.rpd == null ? "daily limit not in study" : eff.rpd + " requests per day"}. Missions: ${counts}.`);
+  const c = boardCounts();
+  speak(`WAIS Studio. ${c.running} working, ${c.verify} waiting for verify, ${c.queued} queued, ${c.done} done.`);
 }
-$("#readStatusBtn").onclick = readStatus;
-$("#stopReadBtn").onclick = () => window.speechSynthesis?.cancel();
-// Voice settings UI
+// Voice settings UI: language select only (dictation + commands).
 function renderVoiceSettings() {
-  $("#voiceSupport").textContent = voiceSupportText();
-  $("#dictateBtn").disabled = !canListen; $("#commandBtn").disabled = !canListen;
-  if (!canListen) { $("#dictateBtn").title = "Speech recognition not supported in this browser"; $("#commandBtn").title = $("#dictateBtn").title; }
-  const scope = $("#voiceScope").value;
-  const v = scope === "factory" ? voiceSettings() : (state.settings.voice || voiceSettings());
-  const langCtx = scope + ":" + current;
-  if (document.activeElement !== $("#voiceLang") && renderVoiceSettings._langCtx !== langCtx) {
-    $("#voiceLang").value = v.lang; renderVoiceSettings._langCtx = langCtx;
-  }
-  const voices = canSpeak ? speechSynthesis.getVoices() : [];
-  const sel = $("#ttsVoice");
-  if (document.activeElement !== sel) {
-    sel.innerHTML = `<option value="">Browser default voice</option>` + voices.map((x) =>
-      `<option value="${esc(x.voiceURI)}" ${x.voiceURI === v.voiceURI ? "selected" : ""}>${esc(x.name)} (${esc(x.lang)})</option>`).join("");
-  }
-  $("#ttsRate").value = v.rate; $("#ttsPitch").value = v.pitch;
-  $("#rateVal").textContent = `${Number(v.rate).toFixed(1)}×`; $("#pitchVal").textContent = Number(v.pitch).toFixed(1);
-  $("#autoRead").checked = Boolean(v.autoRead);
+  const support = $("#voiceSupport"); if (support) support.textContent = voiceSupportText();
+  const dBtn = $("#dictateBtn"), cBtn = $("#commandBtn");
+  if (dBtn) dBtn.disabled = !canListen;
+  if (cBtn) cBtn.disabled = !canListen;
+  const langEl = $("#voiceLang");
+  if (langEl && document.activeElement !== langEl && !langEl.dataset.touched)
+    langEl.value = voiceSettings().lang || "ur-PK";
 }
-if (canSpeak) speechSynthesis.onvoiceschanged = () => state && renderVoiceSettings();
-$("#voiceScope").onchange = renderVoiceSettings;
-$("#ttsRate").oninput = (e) => $("#rateVal").textContent = `${Number(e.target.value).toFixed(1)}×`;
-$("#ttsPitch").oninput = (e) => $("#pitchVal").textContent = Number(e.target.value).toFixed(1);
-$("#saveVoice").onclick = () => act(async () => {
-  const scope = $("#voiceScope").value;
-  await api("/api/settings/voice", { method: "POST", body: JSON.stringify({ scope, factory: current, voice: {
-    lang: $("#voiceLang").value, voiceURI: $("#ttsVoice").value,
-    rate: Number($("#ttsRate").value), pitch: Number($("#ttsPitch").value), autoRead: $("#autoRead").checked } }) });
-  $("#voiceSettingsState").textContent = `Saved for ${scope === "factory" ? current.replace(/-/g, " ") : "all factories"}.`;
-  await load();
-});
-$("#testVoice").onclick = () => speak($("#voiceLang").value === "ur-PK" ? "WAIS Studio tayyar hai. Main Office se report." : "WAIS Studio is ready. Reporting from Main Office.",
-  { lang: $("#voiceLang").value, voiceURI: $("#ttsVoice").value, rate: Number($("#ttsRate").value), pitch: Number($("#ttsPitch").value) });
+const voiceLangEl = $("#voiceLang");
+if (voiceLangEl) voiceLangEl.onchange = () => {
+  voiceLangEl.dataset.touched = "1";
+  act(async () => {
+    await api("/api/settings/voice", { method: "POST", body: JSON.stringify({ scope: "global",
+      voice: { ...voiceSettings(), lang: voiceLangEl.value } }) });
+    await load();
+  }, "Voice language saved.");
+};
 // Voice notes: MediaRecorder audio + browser-recognition transcript.
 // Transcription is browser-only by design — no model quota is ever spent.
 let noteRec = null;
@@ -831,14 +726,10 @@ async function toggleVoiceNote(missionId, btn) {
     } catch (e) { toast(`Voice note save failed: ${e.message}`, true); }
   };
   noteRec = mr; mr.start(); btn.textContent = "Stop & save note"; btn.classList.add("listening");
-  if (canListen) listenOnce({ lang: $("#voiceLang").value, onText: (t) => transcript = t, onState: () => {} });
+  if (canListen) listenOnce({ lang: voiceLangValue(), onText: (t) => transcript = t, onState: () => {} });
 }
 
 // ---- Client projects --------------------------------------------------------
-function renderMines() {
-  const el = $("#mines"); if (!el || !state.mines) return;
-  el.innerHTML = state.mines.map((m) => `<div class="skill"><a href="${safeUrl(m.url)}" target="_blank" rel="noopener">${esc(m.name)}</a><p>${esc(m.what)}</p><p>${esc(m.why)}</p></div>`).join("");
-}
 const crDrafts = {}; // change-request drafts survive the poll re-render
 const PROJECT_STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
 // Mirror of the server push gate (qa+security+video+deploy verified +
@@ -848,7 +739,7 @@ function pushMissingFor(ms, deployApproved) {
   for (const factory of ["qa", "security", "video", "deploy"]) {
     const fms = ms.filter((m) => m.factory === factory);
     if (!fms.some((m) => m.status === "done"))
-      missing.push(`${factory} not verified${fms.length ? ` (${fms.map((m) => m.status).join(", ")})` : " (no mission)"}`);
+      missing.push(`${agentName(factory)} not verified${fms.length ? ` (${fms.map((m) => m.status).join(", ")})` : " (no mission)"}`);
   }
   if (!deployApproved) missing.push("deploy approval");
   return missing;
@@ -875,8 +766,9 @@ function renderProjects() {
     const pushReady = pushMissing.length === 0;
     const draftLabel = handoverDraftLabel(p, done, ms.length);
     const stageIdx = Math.max(0, PROJECT_STAGES.indexOf(p.stage));
-    const stepper = `<div class="pipeline-stepper" aria-label="Pipeline stage ${esc(p.stage)}">${PROJECT_STAGES.map((st, i) =>
-      `<div class="pipe-step ${i < stageIdx ? "done" : i === stageIdx ? "current" : ""}"><div class="pipe-node" aria-hidden="true">${i < stageIdx ? "✓" : i + 1}</div>${esc(st.replace("-approval", " ✓"))}</div>`).join("")}</div>`;
+    const STAGE_LABELS = { intake: "Intake", spec: "Spec", "spec-approval": "Approve spec", build: "Build", qa: "QA check", "deploy-approval": "Approve deploy", handover: "Handover", maintenance: "Maintenance" };
+    const stepper = `<div class="pipeline-stepper" aria-label="Pipeline stage ${esc(STAGE_LABELS[p.stage] || p.stage)}">${PROJECT_STAGES.map((st, i) =>
+      `<div class="pipe-step ${i < stageIdx ? "done" : i === stageIdx ? "current" : ""}"><div class="pipe-node" aria-hidden="true">${i < stageIdx ? "✓" : i + 1}</div>${esc(STAGE_LABELS[st] || st)}</div>`).join("")}</div>`;
     return `<div class="mission tilt-card"><strong>${esc(p.name)}</strong> <span class="badge">${esc(p.stage)}</span>${stepper}
       <small>${esc(client?.name || "")}${client?.business ? " · " + esc(client.business) : ""} · features: ${esc((p.intake?.features || []).join(", ") || "—")} · tasks ${done}/${ms.length} done${supersededCount ? ` · ${supersededCount} superseded duplicate(s) (recorded, not counted)` : ""} · spec ${approved("spec") ? "approved ✓" : "not approved"} · deploy ${approved("deploy") ? "approved ✓" : "not approved"}</small>
       <div class="acts">
@@ -889,14 +781,14 @@ function renderProjects() {
       </div>
       ${pushReady ? (ghConfigured ? '<small>GitHub configured ✓ — push auto-creates a private repo.</small>' : '<small>GitHub not configured — push is a dry-run preview, nothing is pushed.</small>') : `<small class="push-missing">Push locked — missing: ${esc(pushMissing.join("; "))}.</small>`}
       ${p.github?.url ? `<div class="ev">GitHub: <a href="${safeUrl(p.github.url)}" target="_blank" rel="noopener">${esc(p.github.owner || "")}/${esc(p.github.repo || "")}</a> · branch ${esc(p.github.branch || "")} · commit ${esc(String(p.github.commitSha || "").slice(0, 12))}${p.github.pr ? ` · <a href="${safeUrl(p.github.pr.url)}" target="_blank" rel="noopener">PR #${esc(p.github.pr.number)} (${esc(p.github.pr.state || "open")})</a>` : ""}</div>` : ""}
-      ${p.github?.prError ? `<div class="err">PR nahi ban saka: ${esc(p.github.prError)} — repo/branch push ho chuka hai, PR GitHub par manually banao.</div>` : ""}
+      ${p.github?.prError ? `<div class="err">PR could not be created: ${esc(p.github.prError)} — the repo/branch is pushed; create the PR manually on GitHub.</div>` : ""}
       ${blockedMs.map((m) => { const wait = retryWaitMs(m.nextRetryAt);
         const ctl = m.workerBlocker?.kind === "human-decision"
           ? `<br><span class="decision-needed">Decision needed: ${esc(m.workerBlocker.decision)} — use the ${esc(m.workerBlocker.control)}</span>`
           : m.workerRepairEligible && m.workerBlocker?.kind === "repair"
             ? ` <button data-worker-repair-project="${m.id}" class="primary small">Repair &amp; requeue (${m.workerRepairCount || 0}/${m.workerRepairCap || 2})</button>`
-            : ` <button data-recover-project="${m.id}" class="primary small" ${wait ? `disabled title="Provider backoff — ${esc(retryCountdown(m.nextRetryAt))}"` : ""}>${wait ? `Retry at ${new Date(m.nextRetryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Switch model, requeue &amp; run"}</button>`;
-        return `<div class="ev">⚠ ${esc(m.factory)} blocked: ${esc(String(m.blockedReason || "").slice(0, 160))}${wait ? `<br><span class="retry-line">waiting: provider retry at ${esc(m.nextRetryAt)} · retry ${m.providerRetryCount || 0}/${m.providerRetryCap || 6} · ${esc(retryCountdown(m.nextRetryAt))}</span>` : ""}${ctl}</div>`; }).join("")}
+            : ` <button data-recover-project="${m.id}" class="primary small" ${wait ? `disabled title="Provider backoff — ${esc(retryCountdown(m.nextRetryAt))}"` : ""}>${wait ? `Retry at ${new Date(m.nextRetryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Recover &amp; run"}</button>`;
+        return `<div class="ev">⚠ ${esc(agentName(m.factory))} blocked: ${esc(String(m.blockedReason || "").slice(0, 160))}${wait ? `<br><span class="retry-line">waiting: provider retry at ${esc(m.nextRetryAt)} · retry ${m.providerRetryCount || 0}/${m.providerRetryCap || 6} · ${esc(retryCountdown(m.nextRetryAt))}</span>` : ""}${ctl}</div>`; }).join("")}
       <div class="voice-row"><input id="cr-${p.id}" placeholder="Change request — bug or new feature detail" aria-label="Change request detail" value="${esc(crDrafts[p.id]?.detail || "")}">
       <select id="crk-${p.id}" aria-label="Change request kind">${["bug", "feature", "improvement"].map((k) => `<option value="${k}" ${crDrafts[p.id]?.kind === k ? "selected" : ""}>${k}</option>`).join("")}</select>
       <button data-cr="${p.id}">+ Change request</button></div>
@@ -908,12 +800,12 @@ function renderProjects() {
     $("#projectOutTitle").textContent = title;
     $("#projectOutSummary").textContent = obj?.label || obj?.nextAction || obj?.summary || obj?.stage
       ? [obj.label, obj.stage && `Stage: ${obj.stage}`, obj.summary, obj.nextAction && `Next: ${obj.nextAction}`].filter(Boolean).join(" · ")
-      : "Tafseel neeche Raw JSON mein hai — band karne ke liye ✕ Close.";
+      : "Details are in the Raw JSON below — tap ✕ Close to hide.";
     $("#projectOut").textContent = JSON.stringify(obj, null, 1);
     wrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
   };
   el.querySelectorAll("[data-pipe]").forEach((b) => b.onclick = () => act(async () => {
-    toast("Pipeline step — one mission, phir verify tumhara…");
+    toast("Pipeline step — one mission, then your verify…");
     const r = await api(`/api/projects/${b.dataset.pipe}/run-pipeline`, { method: "POST", body: JSON.stringify({ step: true }) });
     await load(); out(r, "Pipeline step"); toast(r.nextAction || r.steps?.[r.steps.length - 1] || "Pipeline step done.");
   }));
@@ -932,7 +824,7 @@ function renderProjects() {
   el.querySelectorAll("[data-handover]").forEach((b) => b.onclick = () => act(async () => { const r = await api(`/api/projects/${b.dataset.handover}/handover`); out(r, r.draft ? `Handover bundle — ${r.label || "DRAFT"}` : "Handover bundle"); }, null, b));
   el.querySelectorAll("[data-cr]").forEach((b) => b.onclick = () => act(async () => {
     const detail = document.querySelector(`#cr-${CSS.escape(b.dataset.cr)}`).value.trim();
-    if (!detail) { toast("Change request detail likho pehle.", true); return; }
+    if (!detail) { toast("Write the change request detail first.", true); return; }
     const kind = document.querySelector(`#crk-${CSS.escape(b.dataset.cr)}`).value;
     await api(`/api/projects/${b.dataset.cr}/change-requests`, { method: "POST", body: JSON.stringify({ kind, detail }) });
     delete crDrafts[b.dataset.cr]; document.querySelector(`#cr-${CSS.escape(b.dataset.cr)}`).value = ""; await load(); toast("Change request added — work + regression QA missions queued.");
@@ -961,19 +853,17 @@ function setStatusLine(text, working = false) {
 }
 function updateStatusLine() {
   if (!state) return;
-  const running = state.missions.filter((m) => m.status === "running");
-  const verify = state.missions.filter((m) => m.status === "verify");
-  const blocked = state.missions.filter((m) => ["blocked", "failed"].includes(m.status));
-  if (running.length) setStatusLine(`Working… ${running.length} task${running.length > 1 ? "s" : ""} running`, true);
-  else if (verify.length) setStatusLine(`Done — ${verify.length} result${verify.length > 1 ? "s" : ""} waiting for your verify`);
-  else if (blocked.length) setStatusLine(`${blocked.length} task${blocked.length > 1 ? "s" : ""} blocked — card par wajah aur recovery hai`);
+  const c = boardCounts(); // same numbers as the board columns
+  if (c.running) setStatusLine(`Working… ${c.running} task${c.running > 1 ? "s" : ""} running`, true);
+  else if (c.verify) setStatusLine(`Done — ${c.verify} result${c.verify > 1 ? "s" : ""} waiting for your verify`);
+  else if (c.blocked) setStatusLine(`${c.blocked} task${c.blocked > 1 ? "s" : ""} blocked — the card shows why, with recovery`);
   else setStatusLine("Ready");
 }
 // Diff-before-DOM-write: unchanged poll = zero DOM writes (no scroll jump,
 // no selection loss). Signature excludes static catalogue payload.
 let lastRenderSig = "";
 function renderIfChanged() {
-  const { skills, mines, ...rest } = state || {};
+  const { skills, mines, runLog, whatsapp, teamStatus, ...rest } = state || {};
   const sig = JSON.stringify(rest) + "|" + current + "|" + activeTab + "|" + ($("#boardFilter")?.value || "");
   if (sig === lastRenderSig && !$("#app").classList.contains("hidden")) { updateStatusLine(); return; }
   lastRenderSig = sig;
@@ -1003,17 +893,13 @@ document.querySelectorAll("[data-starter]").forEach((b) => b.onclick = () => {
 // Command palette: local fuzzy, no network per keystroke (Raycast).
 let paletteSel = 0, paletteItems = [];
 function paletteAll() {
-  const items = [
+  return [
     { label: "Studio — give a task", hint: "section", run: () => { setActiveTab("work"); $("#missionObjective")?.focus(); } },
+    { label: "New task", hint: "action", run: () => { setActiveTab("work"); $("#missionObjective")?.focus(); } },
     { label: "Projects", hint: "section", run: () => setActiveTab("projects") },
-    { label: "Skills", hint: "section", run: () => setActiveTab("skills") },
     { label: "Settings", hint: "section", run: () => setActiveTab("setup") },
-    { label: "Ask for help", hint: "section", run: () => setActiveTab("team") },
     { label: "Toggle theme", hint: "action", run: () => themeBtn?.click() },
   ];
-  for (const f of state?.factories || []) items.push({ label: f.name.replace(" Factory", ""), hint: "specialist", run: () => { setActiveTab("work"); goFactory(f.slug); } });
-  for (const pr of state?.projects || []) items.push({ label: pr.name || pr.projectName || "Project", hint: "project", run: () => setActiveTab("projects") });
-  return items;
 }
 function fuzzy(q, text) {
   q = q.toLowerCase(); text = text.toLowerCase();
@@ -1086,7 +972,7 @@ if (latestBtn) latestBtn.onclick = () => scrollTo({ top: document.documentElemen
   };
   document.addEventListener("pointermove", (e) => {
     if (e.pointerType !== "mouse" && e.pointerType !== "pen") return;
-    const card = e.target.closest?.(".tilt-card,.skill,.team-node");
+    const card = e.target.closest?.(".tilt-none");
     if (target && target !== card) { target.classList.remove("tilting"); target.style.transform = ""; }
     target = card || null; lastEvent = e;
     if (target) { target.classList.add("tilting"); if (!raf) raf = requestAnimationFrame(apply); }

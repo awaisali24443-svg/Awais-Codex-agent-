@@ -279,7 +279,14 @@ test("hardening6: evidence caps reject oversize with clear errors", () => {
   assert.equal(validateEvidence(base).ok, true);
   assert.match(validateEvidence({ ...base, summary: "s".repeat(8001) }).errors.join(), /summary too long \(max 8000/);
   assert.match(validateEvidence({ ...base, artifacts: Array(101).fill("a") }).errors.join(), /artifacts\[\] too many/);
-  assert.match(validateEvidence({ ...base, artifacts: ["a".repeat(501)] }).errors.join(), /artifacts\[\] entry too long/);
+  // >500-char artifact bodies are the deliverable now (2026-12-28): a
+  // 501-char (and full HTML) body validates; only the 200k registry cap
+  // and the 500-char summary cap still reject oversize.
+  assert.equal(validateEvidence({ ...base, artifacts: ["a".repeat(501)] }).ok, true);
+  assert.equal(validateEvidence({ ...base, artifacts: [{ name: "index.html", content: "<!doctype html>" + "x".repeat(5000), summary: "page" }] }).ok, true);
+  assert.match(validateEvidence({ ...base, artifacts: ["a".repeat(200001)] }).errors.join(), /artifacts\[\] entry too long \(max 200000/);
+  assert.match(validateEvidence({ ...base, artifacts: [{ name: "index.html", content: "x".repeat(200001) }] }).errors.join(), /artifacts\[\] content too long \(max 200000/);
+  assert.match(validateEvidence({ ...base, artifacts: [{ name: "index.html", content: "ok", summary: "s".repeat(501) }] }).errors.join(), /artifacts\[\] summary must be text \(max 500/);
   assert.match(validateEvidence({ ...base, evidence: [42] }).errors.join(), /evidence\[\] entries must be text/);
 });
 

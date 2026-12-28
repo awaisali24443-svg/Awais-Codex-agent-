@@ -170,7 +170,7 @@ test("voice: settings sanitize + factory override persistence shape", () => {
   assert.equal(resolveVoiceSettings(store, "video").autoRead, true);
 });
 
-test("http: model/voice settings, catalogue, UI markers, voice note", async () => {
+test("http: model/voice settings APIs, catalogue, clean UI markers, voice note", async () => {
   const env = { BEAST_ACCESS_KEY: "test-key", BEAST_MOCK: "1" };
   const { server } = createApp({ store: new Store(null), env });
   await new Promise((res) => server.listen(0, res));
@@ -178,12 +178,18 @@ test("http: model/voice settings, catalogue, UI markers, voice note", async () =
   const H = { "content-type": "application/json", "x-access-key": "test-key" };
   try {
     const html = await (await fetch(base + "/")).text();
-    for (const marker of ["missionModel", "globalModel", "factoryModel", "dictateBtn", "commandBtn", "voiceLang", "ttsVoice", "autoRead", "modelChip", "skeleton", "logToggle"])
+    // Clean front: voice + skeleton stay; model picker / log / TTS
+    // settings clutter is gone (model+voice APIs below still work).
+    for (const marker of ["dictateBtn", "commandBtn", "voiceLang", "skeleton", "agentKeys", "globalKeyForm", "previewModal"])
       assert.ok(html.includes(marker), `UI marker ${marker}`);
+    for (const gone of ["missionModel", "globalModel", "factoryModel", "ttsVoice", "autoRead", "modelChip", "logToggle"])
+      assert.ok(!html.includes(gone), `clean front removed ${gone}`);
     const js = await (await fetch(base + "/app.js")).text();
-    for (const marker of ["SpeechRecognition", "speechSynthesis", "MediaRecorder", "skills_applied", "modelOptions",
-      "factoryFromHash", "hashchange", "document.title", "applyModelFeedback", "data-recover", "data-expand", "renderLog", "aria-pressed", "free quota unconfirmed"])
-      assert.ok(js.includes(marker) || marker === "skills_applied", `JS marker ${marker}`);
+    for (const marker of ["SpeechRecognition", "speechSynthesis", "MediaRecorder",
+      "factoryFromHash", "hashchange", "document.title", "data-recover", "data-expand", "aria-pressed"])
+      assert.ok(js.includes(marker), `JS marker ${marker}`);
+    for (const gone of ["modelOptions", "applyModelFeedback", "renderLog", "tierTag"])
+      assert.ok(!js.includes(gone), `clean front removed ${gone}`);
 
     let state = await (await fetch(base + "/api/state", { headers: H })).json();
     assert.equal(state.models.length, 17);

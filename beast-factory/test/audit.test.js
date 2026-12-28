@@ -70,15 +70,22 @@ test("audit: rejecting every starter skill does not block missions forever", asy
   engine.createMission({ factory: "research", title: "R", objective: "x" });
   const r = await runNext(engine, { factory: "research", env: mockEnv });
   assert.equal(r.ok, true);
-  assert.deepEqual(r.evidence.skills_applied, []);
+  // Top-3 always (2026-12-28): rejected starters are excluded and the
+  // next-best eligible skills fill the three slots — never blocked, and
+  // a rejected skill is never injected.
+  assert.equal(r.evidence.skills_applied.length, 3);
+  for (const n of ["research", "competitor-profiling", "defuddle"])
+    assert.ok(!r.evidence.skills_applied.some((x) => x.skill === n), `rejected ${n} not injected`);
 });
 
-test("audit: adopted skills capped at 6 injected", () => {
+test("audit: adopted skills capped at 3 injected (top-3 relevance)", () => {
   const { store } = fresh();
   const names = JSON.parse(readFileSync(new URL("../data/skills.json", import.meta.url), "utf8"))
     .skills.filter((s) => s.factory === "code").map((s) => s.name);
   for (const n of names) store.insert("skillStates", { factory: "code", skillName: n, state: "adopted" });
-  assert.equal(selectSkills(store, "code").length, 6);
+  const picked = selectSkills(store, "code", "build a website with tests");
+  assert.equal(picked.length, 3, "top-3 cap even when everything is adopted");
+  assert.ok(picked.every((x) => x.source === "adopted"));
 });
 
 test("audit: pipeline runs only its own project, no fake handover", async () => {
@@ -152,7 +159,7 @@ test("audit: HTTP validation — bad JSON, junk skill, XSS voice note, 404s, ico
     const manifest = await (await fetch(base + "/manifest.webmanifest")).json();
     assert.ok(manifest.icons?.length, "manifest has icons");
     const html = await (await fetch(base + "/")).text();
-    for (const marker of ["projectsCard", "projectForm", "toast", "ephemeralBanner", "clearKeyBtn", "Write your task — specialist agents complete it."])
+    for (const marker of ["projectsCard", "projectForm", "toast", "ephemeralBanner", "clearKeyBtn", "Write your task — WAIS completes it."])
       assert.ok(html.includes(marker), `UI marker ${marker}`);
     const js = await (await fetch(base + "/app.js")).text();
     for (const marker of ["data-requeue", "data-reject", "renderProjects", "run-pipeline", "change-requests"])

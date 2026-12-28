@@ -20,15 +20,75 @@ export function registerArtifact(store, { name, content = "", missionId = null, 
     bytes: Buffer.byteLength(cleanContent),
   });
 }
+// Audit fix (2026-12-28): a full HTML/app artifact is thousands of chars —
+// the old 500-char artifacts cap rejected exactly the deliverable a build
+// mission exists to produce. Artifact BODIES now live in the registry
+// (exact content, capped 200k, downloadable); evidence keeps only
+// name + summary + sha (legacy string shape, so UI/pipeline/handover
+// consumers keep working) plus evidence.artifactRefs for download links.
+// Entries may be short strings (legacy), long strings (the body itself),
+// or structured {name, content, summary?}.
+export const ARTIFACTS_MAX_ITEMS = 20;
+export function deriveArtifactName(content) {
+  const s = String(content || "").trimStart();
+  if (/^<!doctype\s+html/i.test(s) || /^<html[\s>]/i.test(s)) return "index.html";
+  if (/^[[{]/.test(s)) return "artifact.json";
+  if (/^#{1,6}\s/.test(s)) return "artifact.md";
+  if (/\b(function|const|let|var|import|export)\b/.test(s) && /[;{}]/.test(s)) return "artifact.js";
+  return "artifact.txt";
+}
+export function normalizeArtifactEntry(a) {
+  if (typeof a === "string") {
+    if (a.length <= 500) return { name: a.slice(0, 200), content: null, summary: "", legacy: a };
+    // "index.html\n<!doctype html>..." — filename line, then the body.
+    const nl = a.indexOf("\n");
+    const first = nl > 0 ? a.slice(0, nl).trim() : "";
+    if (/^[\w][\w.-]{0,79}\.[a-z0-9]{1,10}$/i.test(first) && a.slice(nl + 1).trim())
+      return { name: first, content: a.slice(nl + 1), summary: "" };
+    return { name: deriveArtifactName(a), content: a, summary: "" };
+  }
+  if (a && typeof a === "object") {
+    const content = typeof a.content === "string" ? a.content : "";
+    return {
+      name: (typeof a.name === "string" && a.name.trim() ? a.name.trim().slice(0, 200) : deriveArtifactName(content)),
+      content: content || null,
+      summary: typeof a.summary === "string" ? a.summary.slice(0, 500) : "",
+    };
+  }
+  return { name: "artifact", content: null, summary: "" };
+}
 export function registerEvidenceArtifacts(store, mission, evidence) {
-  return (evidence.artifacts || []).slice(0, 20).map((a) => registerArtifact(store, {
-    name: String(a).slice(0, 200), missionId: mission.id, projectId: mission.projectId || null,
-    factory: mission.factory, producer: evidence.modelId || evidence.model || mission.factory,
-    content: `${a}\n\nSummary: ${evidence.summary || ""}\nEvidence: ${(evidence.evidence || []).join("; ")}`,
-  }));
+  const registered = [], normalized = [], refs = [];
+  for (const a of (evidence.artifacts || []).slice(0, ARTIFACTS_MAX_ITEMS)) {
+    const entry = normalizeArtifactEntry(a);
+    const hasBody = typeof entry.content === "string" && entry.content.length > 0;
+    const rec = registerArtifact(store, {
+      name: entry.name, missionId: mission.id, projectId: mission.projectId || null,
+      factory: mission.factory, producer: evidence.modelId || evidence.model || mission.factory,
+      // Body artifacts store the EXACT body (download = the real file);
+      // legacy name-only artifacts keep the summary wrapper.
+      content: hasBody ? entry.content
+        : `${entry.legacy ?? entry.name}\n\nSummary: ${evidence.summary || ""}\nEvidence: ${(evidence.evidence || []).join("; ")}`,
+    });
+    registered.push(rec);
+    const summary = entry.summary || String(evidence.summary || "").slice(0, 300);
+    refs.push({ id: rec.id, name: rec.name, summary, sha256: rec.sha256, bytes: rec.bytes, version: rec.version });
+    if (entry.legacy != null) normalized.push(entry.legacy);
+    else {
+      const suffix = ` (sha256:${rec.sha256.slice(0, 16)}…, ${rec.bytes} bytes, artifact:${rec.id})`;
+      const head = `${rec.name} — ${summary}`.slice(0, Math.max(0, 500 - suffix.length));
+      normalized.push(head + suffix);
+    }
+  }
+  // finishEvidence stores this same evidence object on the mission next,
+  // so normalizing here keeps full bodies OUT of mission.evidence/state.
+  evidence.artifacts = normalized;
+  evidence.artifactRefs = refs;
+  return registered;
 }
 export const publicArtifact = ({ content, ...a }) => ({ ...a, hasContent: Boolean(content) });
 import { selectSkills, skillsGuidanceBlock } from "../skills/backend.js";
+import { routeSkillsForTask, skillGuidanceBlock as routedSkillBlock } from "../skill-loader/backend.js";
 // ---- context pack + evidence contract ------------------------------------
 // Artifact chaining (Helium AI Studio finding 2026-12-26): a project
 // mission receives the REAL verified output of its upstream missions, not
@@ -93,6 +153,24 @@ export function formatGateState(gs, factory) {
     "DEPLOY MISSION CONTRACT: your deliverable is the deploy CHECKLIST + SMOKE-TEST PLAN prepared from verified upstream artifacts. Execution is the separate Push to GitHub button in the project panel, clicked by Awais after this mission is verified — you do not deploy, push, or need production env values. This mission is COMPLETE (status done) when checklist + smoke plan + rollback note are ready. Return status blocked ONLY for a named input that is truly absent from the upstream artifacts, and name that exact input; awaiting approval or env details is NOT a valid blocker when the gate state above shows approval recorded / GitHub configured.");
   return lines.join("\n");
 }
+// Hydrogen plan block: the plan made before this mission was created is
+// dispatch truth for the worker — steps, owners and acceptance checks.
+// Included for fresh-context factories too: it is Main Office's plan, not
+// the writer's reasoning. Caps re-applied defensively (plan is stored data).
+export function formatPlanBlock(plan) {
+  if (!plan || !Array.isArray(plan.steps) || !plan.steps.length) return "";
+  const clip = (v, n) => String(v ?? "").slice(0, n);
+  const lines = [
+    `PLAN (made before dispatch by ${clip(plan.planner?.used || "planner", 60)}; follow it, you own your steps): ${clip(plan.summary, 2000)}`,
+    ...plan.steps.slice(0, 12).map((s, i) =>
+      `${s.n || i + 1}. [${clip(s.owner, 60)}] ${clip(s.title, 160)} — ${clip(s.detail, 1200)} (check: ${clip(s.check, 500)})`),
+  ];
+  if (Array.isArray(plan.checks) && plan.checks.length)
+    lines.push(`PLAN ACCEPTANCE CHECKS: ${plan.checks.slice(0, 12).map((c) => clip(c, 500)).join("; ")}`);
+  if (Array.isArray(plan.risks) && plan.risks.length)
+    lines.push(`PLAN RISKS: ${plan.risks.slice(0, 10).map((r) => clip(r, 500)).join("; ")}`);
+  return lines.join("\n");
+}
 export function buildContextPack(store, mission, env = process.env) {
   const f = factoryBySlug(mission.factory);
   const project = mission.projectId ? store.get("projects", mission.projectId) : null;
@@ -100,7 +178,13 @@ export function buildContextPack(store, mission, env = process.env) {
   // Fresh-context factories (QA/Security) do NOT receive the writer's
   // reasoning — only the objective and the artifact summary to check.
   const fresh = FRESH_CONTEXT_FACTORIES.includes(mission.factory); // factory data.js freshContext
-  const skills = selectSkills(store, mission.factory); // deterministic, no model call
+  // Top-3 relevance-ranked skills for THIS objective (deterministic).
+  const skills = selectSkills(store, mission.factory, mission.objective || "");
+  const plan = mission.plan || null;
+  // Skill Loader progressive disclosure: max 1-2 orchestration skills
+  // matched to task+plan, sanitized prompt templates only, never executed.
+  let loadedSkills = [];
+  try { loadedSkills = routeSkillsForTask(`${mission.objective || ""} ${plan?.summary || ""} ${(plan?.steps || []).map((x) => x.title).join(" ")}`, 2); } catch { loadedSkills = []; }
   const upstreamArtifacts = buildUpstreamArtifacts(store, mission);
   const upstreamContext = formatUpstreamContext(upstreamArtifacts);
   const teamResponses = buildTeamResponses(store, mission);
@@ -108,8 +192,9 @@ export function buildContextPack(store, mission, env = process.env) {
   const gateState = buildGateState(store, mission, env);
   return {
     gateState, gateStateText: formatGateState(gateState, mission.factory),
+    plan, planText: formatPlanBlock(plan),
     upstreamArtifacts, upstreamContext, teamResponses, teamContext,
-    skills, skillsGuidance: skillsGuidanceBlock(skills),
+    skills, loadedSkills, skillsGuidance: [skillsGuidanceBlock(skills), routedSkillBlock(loadedSkills)].filter(Boolean).join("\n"),
     factory: f.slug, contract: f.mission, rules: f.rules, lane: mission.lane,
     model: resolveModel(store, { factory: mission.factory, mission }, env),
     title: mission.title, objective: mission.objective,
@@ -118,7 +203,7 @@ export function buildContextPack(store, mission, env = process.env) {
     client: client ? { name: client.name, business: client.business } : null,
     project: project ? { name: project.name, stage: project.stage } : null,
     checkpoint: mission.checkpoint,
-    outputContract: `Reply with ONLY a JSON object: {"status":"done|partial|blocked","summary":"...","artifacts":["..."],"evidence":["observable proof"],"risks":["..."],"next":"one next step or none","skills_applied":[${skills.map((x) => `{"skill":${JSON.stringify(x.name)},"how":"how this skill changed the output"}`).join(",")}] } — skills_applied MUST list exactly the injected skills above, each with how it affected the result.`, 
+    outputContract: `Reply with ONLY a JSON object: {"status":"done|partial|blocked","summary":"...","artifacts":[{"name":"index.html","content":"FULL artifact body — complete file content, never a placeholder or summary of it","summary":"one line"}],"evidence":["observable proof"],"risks":["..."],"next":"one next step or none","skills_applied":[${skills.map((x) => `{"skill":${JSON.stringify(x.name)},"how":"how this skill changed the output"}`).join(",")}] } — artifacts MUST contain the real deliverable body in content (a full HTML/app file is expected and accepted, up to 200000 characters per artifact; short name-only strings only when there is truly no body). skills_applied MUST list exactly the injected skills above, each with how it affected the result.`,
   };
 }
 export function validateEvidence(ev, expectedSkills = null) {
@@ -140,7 +225,26 @@ export function validateEvidence(ev, expectedSkills = null) {
       if (x.length > maxChars) { errors.push(`${name}[] entry too long (max ${maxChars} characters)`); break; }
     }
   };
-  capList("artifacts", ev.artifacts, 100, 500);
+  // Artifacts (audit fix 2026-12-28): full bodies are welcome — a long
+  // string IS the artifact, or {name, content, summary?}. Bodies are
+  // capped at the registry cap (200k) and stored separately by
+  // registerEvidenceArtifacts; summary fields stay capped. The old
+  // 500-char cap rejected full HTML deliverables outright.
+  if (Array.isArray(ev.artifacts)) {
+    if (ev.artifacts.length > ARTIFACTS_MAX_ITEMS)
+      errors.push(`artifacts[] too many items (max ${ARTIFACTS_MAX_ITEMS})`);
+    for (const a of ev.artifacts) {
+      if (typeof a === "string") {
+        if (a.length > ARTIFACT_CONTENT_CAP) { errors.push(`artifacts[] entry too long (max ${ARTIFACT_CONTENT_CAP} characters)`); break; }
+      } else if (a && typeof a === "object" && !Array.isArray(a)) {
+        if (a.name != null && (typeof a.name !== "string" || a.name.length > 200)) { errors.push("artifacts[] name must be text (max 200 characters)"); break; }
+        if (a.content != null && typeof a.content !== "string") { errors.push("artifacts[] content must be text"); break; }
+        if (typeof a.content === "string" && a.content.length > ARTIFACT_CONTENT_CAP) { errors.push(`artifacts[] content too long (max ${ARTIFACT_CONTENT_CAP} characters)`); break; }
+        if (a.summary != null && (typeof a.summary !== "string" || a.summary.length > 500)) { errors.push("artifacts[] summary must be text (max 500 characters)"); break; }
+        if (!String(a.name || "").trim() && !String(a.content || "").trim()) { errors.push("artifacts[] entry needs a name or content"); break; }
+      } else { errors.push("artifacts[] entries must be text or {name, content}"); break; }
+    }
+  }
   capList("evidence", ev.evidence, 100, 1000);
   capList("risks", ev.risks, 50, 500);
   if (ev.next != null && (typeof ev.next !== "string" || ev.next.length > 1000)) errors.push("next must be text (max 1000 characters)");
@@ -248,5 +352,5 @@ export function rawReplySnippet(text, apiKey = "") {
   return s.length > 300 ? `${s.slice(0, 300)}…` : s;
 }
 export function buildPrompt(pack) {
-  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):\n${pack.upstreamContext}\n` : ""}${pack.teamContext && !pack.checkTarget ? `TEAM RESPONSES (teammates already helped — build on these, do not redo them):\n${pack.teamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.gateStateText ? `${pack.gateStateText}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
+  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.planText ? `${pack.planText}\n` : ""}${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):\n${pack.upstreamContext}\n` : ""}${pack.teamContext && !pack.checkTarget ? `TEAM RESPONSES (teammates already helped — build on these, do not redo them):\n${pack.teamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.gateStateText ? `${pack.gateStateText}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
 }

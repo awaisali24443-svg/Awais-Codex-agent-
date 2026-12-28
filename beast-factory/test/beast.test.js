@@ -146,7 +146,11 @@ test("phase3: HTTP open access, state, mission flow, mobile UI markers", async (
     assert.equal((await fetch(`${base}/healthz`)).status, 200);
     assert.equal((await fetch(`${base}/api/state`)).status, 200, "open access: no key needed");
     const html = await (await fetch(`${base}/`)).text();
-    assert.match(html, /width=device-width/); assert.match(html, /sidebar/); assert.match(html, /WAIS Studio/);
+    assert.match(html, /width=device-width/); assert.match(html, /WAIS Studio/);
+    // Clean front: Studio/Projects/Settings only, no specialist sidebar.
+    for (const label of ["Studio", "Projects", "Settings"])
+      assert.ok(html.includes(`<span>${label}</span>`), label);
+    assert.ok(!html.includes('id="sidebar"') && !html.includes('id="factoryList"'), "no specialist list");
     const H = { "x-access-key": "test-access", "content-type": "application/json" };
     const state = await (await fetch(`${base}/api/state`, { headers: H })).json();
     assert.equal(state.factories.length, 10);
@@ -163,7 +167,7 @@ test("phase3: HTTP open access, state, mission flow, mobile UI markers", async (
 });
 
 // ---- Awais 2026-12-24: skills applied + one request per complete task ----
-test("skills: context pack injects starter skills; adopted markings override", () => {
+test("skills: context pack injects top-3 starter skills; adopted markings rank first", () => {
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "code", title: "C", objective: "build" });
   const pack = buildContextPack(store, mission);
@@ -171,10 +175,12 @@ test("skills: context pack injects starter skills; adopted markings override", (
   assert.ok(pack.skills.every((x) => x.url.startsWith("https://github.com/") && x.instruction.includes(x.name)));
   assert.match(pack.skillsGuidance, /SKILLS APPLIED/);
   assert.match(pack.outputContract, /skills_applied/);
-  // Adopted override: only adopted skills are injected.
+  // Adopted boost (top-3 always): adopted ranks first, next-best fill to 3.
   store.insert("skillStates", { factory: "code", skillName: "tdd", state: "adopted" });
-  assert.deepEqual(selectSkills(store, "code").map((x) => x.name), ["tdd"]);
-  assert.equal(selectSkills(store, "code")[0].source, "adopted");
+  const picked = selectSkills(store, "code", "build");
+  assert.equal(picked.length, 3);
+  assert.equal(picked[0].name, "tdd");
+  assert.equal(picked[0].source, "adopted");
   // Every factory has a starter pack present in the catalogue.
   for (const f of FACTORIES) assert.equal(selectSkills(store, f.slug).length >= 1, true, f.slug);
 });

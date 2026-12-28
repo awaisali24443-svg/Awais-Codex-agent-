@@ -29,17 +29,19 @@ test("hash parsing: empty/main/factory/invalid", () => {
     assert.equal(parseFactoryHash(h), "main-office", h);
 });
 
-test("canonical hash + search-clear wiring markers", () => {
+test("canonical hash wiring markers (clean front: legacy links land on Studio)", () => {
   for (const marker of [
     "canonicalizeHash(current); // initial load",
     "history.replaceState(null, \"\", want)",
     "setCurrentFactory(slug);", // hashchange path (back to bare "/")
-    "clearSkillSearch()",
-    "lastRenderedFactory !== f.slug) clearSkillSearch()",
-    "canonicalizeHash(current); // URL + title + content always agree",
+    'current = "main-office"; // front is WAIS only',
+    'setActiveTab("work"); // any legacy specialist link opens Studio',
   ]) assert.ok(js.includes(marker), `marker: ${marker}`);
-  // No direct current= assignment bypassing search-clear remains in voice paths
-  assert.ok(!js.includes("current = command.factory"), "voice switch clears search too");
+  // No skills page/search on the clean front; clearSkillSearch is only a
+  // legacy no-op guard and must not be wired to a (gone) search input.
+  assert.ok(js.includes("legacy no-op guard"));
+  assert.ok(!js.includes("lastRenderedFactory !== f.slug) clearSkillSearch()"));
+  assert.ok(!js.includes("current = command.factory"), "voice switch lands on Studio too");
 });
 
 test("clearSkillSearch actually clears the input (and tolerates missing)", () => {

@@ -213,7 +213,7 @@ test("hardening2-5: agent poll caps 20 + truncation note; base https-only; graph
 });
 
 // ---- 6. catalogue split --------------------------------------------------------
-test("hardening2-6: /api/catalogue cacheable; light state excludes skills, measurably smaller; UI merge+fallback", async () => {
+test("hardening2-6: /api/catalogue cacheable; light state excludes skills, measurably smaller; clean UI polls light only", async () => {
   const app = await serve({ BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1" });
   try {
     assert.equal((await fetch(app.base + "/api/catalogue")).status, 200, "catalogue open");
@@ -231,9 +231,11 @@ test("hardening2-6: /api/catalogue cacheable; light state excludes skills, measu
     assert.ok(saved > 10_000, `light poll saves ${saved} bytes (full ${Buffer.byteLength(fullText)}, light ${Buffer.byteLength(lightText)}, catalogue ${Buffer.byteLength(catText)} once)`);
   } finally { app.close(); }
   const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(js, /api\("\/api\/catalogue"\)/, "UI fetches catalogue once");
-  assert.match(js, /catalogue \? "\/api\/state\?light=1" : "\/api\/state"/, "UI light poll + full fallback");
-  assert.match(js, /state\.skills = catalogue\.skills/, "UI merges catalogue skills");
+  // Clean front needs no catalogue (no skills/model/lane pages): the UI
+  // polls light state only. The catalogue endpoint above stays cacheable
+  // for API consumers; light state still excludes the skills bulk.
+  assert.match(js, /api\("\/api\/state\?light=1"\)/, "UI polls light state");
+  assert.ok(!js.includes("/api/catalogue"), "clean front does not fetch the catalogue");
 });
 
 // ---- 7. bounded autonomous team bus -------------------------------------------
