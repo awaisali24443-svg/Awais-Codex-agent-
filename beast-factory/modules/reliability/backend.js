@@ -10,7 +10,7 @@ export const AUTONOMY_CAPS = Object.freeze({
   maxSteps: 25,          // mission attempts/transitions budget (server-side)
   maxModelCalls: 6,      // provider ladder hard cap already; named here
   maxTokensPerMission: 120000, // estimate ceiling, objective+context capped lower
-  maxCostUsdPerDay: null,      // env WAIS_DAILY_COST_CAP_USD; free tier = 0
+  maxCostUsdPerDay: null,      // env WAIS_DAILY_COST_CAP_USD; enforced vs estimateCostUsd ledger
   deadlineMs: 55000,     // one run invocation, inside 60s serverless window
   maxParallel: 3,        // running missions across the studio
   evaluatorIters: 3,     // verify-reject/repair rounds ceiling
@@ -115,6 +115,19 @@ export function recordProviderOutcome(store, modelId, ok, now = Date.now()) {
 }
 
 // ---- cost cap --------------------------------------------------------------
+// Planning estimate ONLY (not billing, not a price quote): free-tier use
+// costs $0, but a $0 ledger made WAIS_DAILY_COST_CAP_USD a dead claim that
+// could never trip. Default $0.0001/1k tokens ($0.10/1M) is a conservative
+// non-zero planning rate; override with WAIS_EST_COST_PER_1K_TOKENS_USD
+// (set 0 only if you also accept the cap can never trip).
+export function estimateCostUsd(estTokens, env = process.env) {
+  const tokens = Math.max(0, Number(estTokens) || 0);
+  if (!tokens) return 0;
+  const raw = Number(env.WAIS_EST_COST_PER_1K_TOKENS_USD);
+  const ratePer1k = Number.isFinite(raw) && raw >= 0 ? raw : 0.0001;
+  if (!ratePer1k) return 0;
+  return Math.max(0.000001, Number(((tokens / 1000) * ratePer1k).toFixed(6)));
+}
 export function dailyCostCapUsd(env = process.env) {
   const n = Number(env.WAIS_DAILY_COST_CAP_USD);
   return Number.isFinite(n) && n > 0 ? n : null;

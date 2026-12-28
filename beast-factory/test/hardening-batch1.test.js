@@ -55,9 +55,15 @@ function githubMock(handler) {
 function projectWith(store, doneFactories) {
   const { project } = createClientProject(store, { clientName: "C", projectName: "Clinic Manager", intake: { features: ["Patients"] } });
   store.update("projects", project.id, { stage: "deploy-approval" });
-  for (const factory of doneFactories)
-    store.insert("missions", { projectId: project.id, factory, title: `${factory} t`, status: "done",
-      evidence: { status: "done", summary: "ok", artifacts: ["a"] } });
+  let codeMission;
+  for (const factory of doneFactories) {
+    const m = store.insert("missions", { projectId: project.id, factory, title: `${factory} t`, status: "done",
+      evidence: { status: "done", summary: "ok", artifacts: ["app.js"] } });
+    if (factory === "code") codeMission = m;
+  }
+  store.insert("approvals", { projectId: project.id, gate: "spec", decision: "approved", byWhom: "Awais" });
+  if (codeMission) store.insert("artifacts", { name: "app.js", content: "console.log('clinic');\n", summary: "app",
+    summaryOnly: false, missionId: codeMission.id, projectId: project.id, factory: "code", version: 1, bytes: 22 });
   approveGate(store, project.id, "deploy", "Awais");
   return project;
 }
@@ -71,7 +77,7 @@ test("hardening1: healthz liveness only, no key oracle; clientIp last hop", asyn
     for (const headers of [{}, { "x-access-key": "anything" }]) {
       const r = await fetch(app.base + "/healthz", { headers });
       assert.equal(r.status, 200);
-      assert.deepEqual(await r.json(), { ok: true, service: "beast-factory" }, "no diagnostics/config leak");
+      assert.deepEqual(await r.json(), { ok: true, service: "beast-factory", skillRegistryLoaded: 25 }, "no diagnostics/config leak");
     }
     assert.equal((await fetch(app.base + "/api/state")).status, 200, "open access");
   } finally { app.close(); }
@@ -267,7 +273,7 @@ test("hardening3: HTTP github-push ignores client owner/repo/branch/files", asyn
     assert.equal(r.status, 200);
     const j = await r.json();
     assert.equal(j.repo, "clinic-manager"); assert.equal(j.owner, "awais");
-    assert.deepEqual(j.files, ["README.md", "WAIS-ARTIFACTS.md"]);
+    assert.deepEqual(j.files, ["README.md", "WAIS-ARTIFACTS.md", "app.js"]);
     assert.ok(!JSON.stringify(calls).includes("evil"));
   } finally { app.close(); }
 });

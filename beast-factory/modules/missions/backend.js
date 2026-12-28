@@ -5,7 +5,7 @@ import { validateModelChoice, modelById } from "../models/backend.js";
 import { today } from "../storage/backend.js";
 import { randomUUID } from "node:crypto";
 import { redactSecrets } from "../security/backend.js";
-import { AUTONOMY_CAPS, appendMissionEvent, estimateTokens, dailyCostCapUsd, costLedgerToday } from "../reliability/backend.js";
+import { AUTONOMY_CAPS, appendMissionEvent, estimateTokens, estimateCostUsd, dailyCostCapUsd, costLedgerToday } from "../reliability/backend.js";
 export { AUTONOMY_CAPS };
 // BF-01: every runner gets a unique worker id by default; a claim carries
 // a random token + fence (attempt number). After flush+refresh the token
@@ -100,6 +100,16 @@ export function workerRepairEligible(m) {
 // verify -> superseded: a duplicate awaiting verify beside a verified
 // (done) same-stage mission is stale, not in flight (2026-12-27 live
 // 6/7). Running has no superseded edge: in-flight work is never cut.
+// Planning/lease resume helpers (audit P0-4): a mission still being planned
+// (submission.state=planning, no plan) must never be claimed/run unplanned;
+// stale planning (>90s: planner function died) is replanned by the server
+// before run. A running mission whose lease expired is reclaimable.
+export const PLANNING_STALE_MS = 90_000;
+export const isPlanningMission = (m) => m?.submission?.state === "planning" && !m?.plan;
+export const isStalePlanning = (m, now = Date.now()) => isPlanningMission(m)
+  && now - (Date.parse(m.submission?.at || "") || 0) >= PLANNING_STALE_MS;
+export const isLeaseExpired = (m, now = Date.now()) => m?.status === "running"
+  && (!m.lease || !(m.lease.expiresAt >= now));
 const TRANSITIONS = { queued: ["running", "blocked", "superseded"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed", "superseded"], blocked: ["queued", "superseded"], failed: ["queued", "superseded"], done: [], superseded: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
@@ -144,13 +154,20 @@ export class Engine {
       && freshMission.workerRepair.approvedForRequest === requestNumber
       && (freshMission.workerRepairCount || 0) <= WORKER_REPAIR_CAP;
     if (requestNumber > 2 && !providerRecoveryRun && !workerRepairRun) return { ok: false, reason: `request cap: a mission gets 1 request + 1 repair request (+ bounded provider-retry ladder to ${PROVIDER_RETRY_CAP} total for structured provider failures, + ${WORKER_REPAIR_CAP} recorded worker-blocked repair rounds), no more` };
+    // Autonomy cap enforced, not just named: hard ceiling on model calls
+    // per mission whatever path (ladder/repair/reclaim) asks for one more.
+    if (requestNumber > AUTONOMY_CAPS.maxModelCalls)
+      return { ok: false, reason: `autonomy cap: maxModelCalls=${AUTONOMY_CAPS.maxModelCalls} per mission reached — no model call made` };
     const pf = this.preflight(lane, 1); // selected model's lane budget; one request = one unit
     if (!pf.ok) return pf;
-    // Cost ledger hard cap (research P0-3): only when Awais sets
-    // WAIS_DAILY_COST_CAP_USD; free tier estimates 0 and never blocks.
+    // Cost ledger hard cap: enforced against the non-zero planning estimate
+    // (estimateCostUsd) including THIS call's projected estimate, so the
+    // cap trips before overspend instead of never (old $0 ledger).
+    const estTokens = estimateTokens(`${freshMission.objective || ""} ${freshMission.context || ""}`) + 2000; // + output allowance
+    const estCostUsd = estimateCostUsd(estTokens);
     const costCap = dailyCostCapUsd();
-    if (costCap != null && costLedgerToday(this.store, today()).estCostUsd >= costCap)
-      return { ok: false, reason: `cost cap: estimated $${costLedgerToday(this.store, today()).estCostUsd} today reached WAIS_DAILY_COST_CAP_USD=$${costCap} — no model call made` };
+    if (costCap != null && costLedgerToday(this.store, today()).estCostUsd + estCostUsd > costCap)
+      return { ok: false, reason: `cost cap: estimated $${costLedgerToday(this.store, today()).estCostUsd} today + $${estCostUsd} for this call would exceed WAIS_DAILY_COST_CAP_USD=$${costCap} — no model call made` };
     // Per-model daily cap: the lane budget is the rotation total (e.g. Brain
     // 100 = 5 models x 20). One model must not burn past its own RPD.
     if (modelId && modelRpd) {
@@ -163,8 +180,7 @@ export class Engine {
       missionId: mission.id, lane, modelId, model, modelRpd: modelRpd || null, units: 1, day: today(),
       status: "reserved", phase: "reserved", requestNumber, reason: requestNumber === 1 ? "mission" : reason,
       idempotencyKey: `quota:${mission.id}:req${requestNumber}`,
-      estTokens: estimateTokens(`${freshMission.objective || ""} ${freshMission.context || ""}`),
-      estCostUsd: 0, // free-tier default; paid pricing unverified, never invented
+      estTokens, estCostUsd, // planning estimate (see estimateCostUsd), not billing
     });
     return { ok: true, entry, reused: false, requestNumber };
   }
@@ -193,6 +209,7 @@ export class Engine {
     const workerRepairRun = Boolean(m.workerRepair?.approvedAt)
       && m.workerRepair.approvedForRequest === requestCount
       && (m.workerRepairCount || 0) <= WORKER_REPAIR_CAP;
+    if (requestCount > AUTONOMY_CAPS.maxModelCalls) { const e = new Error(`autonomy cap: maxModelCalls=${AUTONOMY_CAPS.maxModelCalls} per mission reached`); e.statusCode = 429; throw e; }
     if (requestCount > 2 && !providerRecoveryRun && !workerRepairRun) { const e = new Error("request cap reached (1 request + 1 repair already spent; provider-retry ladder / worker-blocked repair need a recorded approval)"); e.statusCode = 429; throw e; }
     const requests = [...(m.requests || []), { n: requestCount, at: new Date().toISOString(), mock, model, modelId, lane, reason, skills }];
     const updated = this.store.update("missions", missionId, { requestCount, requests });
@@ -296,6 +313,7 @@ export class Engine {
       (!factory || m.factory === factory) &&
       (!projectId || m.projectId === projectId) &&
       !this.inFlight.has(m.id) &&
+      !isPlanningMission(m) && // never run unplanned; stale planning is replanned first (server)
       (m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now))));
     // Code Factory is sole writer: never two running code missions per project.
     for (const m of candidates) {
@@ -322,6 +340,7 @@ export class Engine {
     if (this.inFlight.has(m.id)) return null;
     const runningOthers = this.store.all("missions", (x) => x.id !== m.id && x.status === "running" && x.lease?.expiresAt >= now).length;
     if (runningOthers >= AUTONOMY_CAPS.maxParallel) return null;
+    if (isPlanningMission(m)) return null; // plan-first, never unplanned
     if (!(m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now)))) return null;
     if (m.factory === "code" && m.projectId) {
       const other = this.store.all("missions", (x) => x.id !== m.id && x.factory === "code" && x.projectId === m.projectId && x.status === "running" && x.lease?.expiresAt >= now)[0];

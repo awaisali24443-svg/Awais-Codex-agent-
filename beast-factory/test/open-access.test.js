@@ -23,7 +23,7 @@ test("open-access: home + API work with no key; no sign-in markup; stranger firs
     assert.equal(state.status, 200, "API open with no key");
     assert.equal((await state.json()).factories.length, 10);
     assert.deepEqual(await (await fetch(base + "/healthz")).json(),
-      { ok: true, service: "beast-factory" }, "healthz liveness only");
+      { ok: true, service: "beast-factory", skillRegistryLoaded: 25 }, "healthz liveness only");
     // Wrong/stale key header is simply ignored, never a lockout.
     assert.equal((await fetch(base + "/api/state", { headers: { "x-access-key": "stale" } })).status, 200);
     // Security headers stay.

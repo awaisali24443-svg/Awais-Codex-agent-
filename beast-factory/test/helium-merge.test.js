@@ -55,6 +55,6 @@ test("server: module ui descriptor served, app.js controller intact", async () =
     assert.equal((await fetch(base + "/modules/nope/ui.js")).status, 404);
     assert.equal((await fetch(base + "/api/state")).status, 200, "open access");
     const health = await (await fetch(base + "/healthz", { headers: { "x-access-key": "k" } })).json();
-    assert.deepEqual(health, { ok: true, service: "beast-factory" });
+    assert.deepEqual(health, { ok: true, service: "beast-factory", skillRegistryLoaded: 25 });
   });
 });

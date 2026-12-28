@@ -105,9 +105,15 @@ function projectAtDeployGate() {
   const { project } = createClientProject(store, {
     clientName: "Clinic", projectName: "Clinic Manager", intake: { features: ["Patients"] } });
   store.update("projects", project.id, { stage: "deploy-approval" });
-  for (const factory of ["code", "qa", "security", "video", "deploy"])
-    store.insert("missions", { projectId: project.id, factory, title: `${factory}: Patients`,
+  let codeMission;
+  for (const factory of ["code", "qa", "security", "video", "deploy"]) {
+    const m = store.insert("missions", { projectId: project.id, factory, title: `${factory}: Patients`,
       status: "done", evidence: { status: "done", summary: "built", artifacts: ["app.js"] } });
+    if (factory === "code") codeMission = m;
+  }
+  store.insert("approvals", { projectId: project.id, gate: "spec", decision: "approved", byWhom: "Awais" });
+  store.insert("artifacts", { name: "app.js", content: "console.log('clinic');\n", summary: "app", summaryOnly: false,
+    missionId: codeMission.id, projectId: project.id, factory: "code", version: 1, bytes: 22 });
   return { store, project };
 }
 
@@ -123,7 +129,7 @@ test("github: approval gate blocks push; dry-run preview without token", async (
   const preview = await pushProjectArtifactsToGitHub(store, project.id, { env: {} });
   assert.equal(preview.dryRun, true);
   assert.equal(preview.configured, false);
-  assert.deepEqual(preview.files, ["README.md", "WAIS-ARTIFACTS.md"]);
+  assert.deepEqual(preview.files, ["README.md", "WAIS-ARTIFACTS.md", "app.js"]);
   assert.equal(preview.repo, "clinic-manager");
   assert.equal(store.get("projects", project.id).github, undefined, "preview records nothing");
 });

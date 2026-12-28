@@ -92,7 +92,7 @@ test("BF-05/09 http errors, open access, minimal healthz", async () => {
   const app = createApp({ store: new Store(null), env: { VERCEL: "1", BEAST_MOCK: "1" } });
   await withServer(app, async (base) => {
     const pub = await (await fetch(base + "/healthz")).json();
-    assert.deepEqual(pub, { ok: true, service: "beast-factory" }, "healthz liveness only, no diagnostics leak");
+    assert.deepEqual(pub, { ok: true, service: "beast-factory", skillRegistryLoaded: 25 }, "healthz liveness only, no diagnostics leak");
     const st = await fetch(base + "/api/state");
     assert.equal(st.status, 200, "open access: state without any key");
     assert.ok(st.headers.get("x-request-id"));

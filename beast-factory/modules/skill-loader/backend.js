@@ -31,6 +31,14 @@ export function loadRegistry(registryPath = REGISTRY_PATH) {
   return registry;
 }
 export const _resetRegistryCache = () => { cache = null; };
+// Surfaced in /api/state + /healthz so a Vercel bundle missing
+// data/skills_registry.json or skills/*.md is visible (loaded:0), not silent.
+export function registryStatus(registry = loadRegistry()) {
+  const skills = Array.isArray(registry?.skills) ? registry.skills : [];
+  return { loaded: skills.length,
+    cached: skills.filter((s) => s?.status === "cached").length,
+    generated: registry?.generated || null };
+}
 
 // Token-overlap routing over name/description/category/triggers.
 // Only status:"cached" skills route. Score 0 -> not relevant (returns fewer
@@ -117,4 +125,4 @@ export function routeSkillsForTask(task, topK = 2, registry = loadRegistry()) {
   }
   return out;
 }
-export default { loadRegistry, findRelevantSkills, loadSkillContent, sanitizeSkillContent, skillGuidanceBlock, routeSkillsForTask };
+export default { loadRegistry, registryStatus, findRelevantSkills, loadSkillContent, sanitizeSkillContent, skillGuidanceBlock, routeSkillsForTask };

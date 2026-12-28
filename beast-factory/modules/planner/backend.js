@@ -280,25 +280,36 @@ export function deterministicPlan({ objective = "", factories = [], skills = [],
   };
 }
 
+// Auth/validation failures (401/403/400) will fail identically on every
+// ladder model (same key, same prompt shape) — retrying only burns quota
+// and time. Stop the ladder immediately; deterministic plan, honestly labelled.
+export const isNonRetryablePlannerError = (e) => {
+  const status = e?.status || Number(String(e?.message || "").match(/Gemini API (\d{3})\b/)?.[1]) || null;
+  return [400, 401, 403].includes(status);
+};
 // planTask: Hydrogen first, ladder on error/unparseable, deterministic last.
 // fallbacks[] records each failed attempt {model, error} in order.
-export async function planTask({ objective, factories = [], skills = [], callModel, requestedFactory = null } = {}) {
+// onAttempt(modelId, ok, error) fires per real attempt (breaker recording).
+export async function planTask({ objective, factories = [], skills = [], callModel, requestedFactory = null, onAttempt = null, maxModelCalls = 6 } = {}) {
   const fallbacks = [];
   if (typeof callModel !== "function") {
     return deterministicPlan({ objective, factories, skills, requestedFactory,
       fallbacks: [{ model: PLANNER_MODEL, error: "no model caller configured" }] });
   }
   const prompt = buildPlannerPrompt({ objective, factories, skills, requestedFactory });
-  for (const modelId of PLANNER_LADDER) {
+  for (const modelId of PLANNER_LADDER.slice(0, Math.max(1, maxModelCalls))) {
     try {
       const text = await callModel(modelId, prompt);
       const plan = parsePlan(text, { objective, factories, skills, requestedFactory });
+      try { onAttempt?.(modelId, true, null); } catch {}
       return { ...plan, intent: classifyIntent(objective), clarify: clarifyBrief(objective),
         planner: { requested: PLANNER_MODEL, used: modelId, fallbacks, deterministic: false },
         createdAt: new Date().toISOString() };
     } catch (e) {
+      try { onAttempt?.(modelId, false, e); } catch {}
       fallbacks.push({ model: modelId,
         error: cap(redactSecrets(e?.message || e), PLAN_CAPS.error) || "planner call failed" });
+      if (isNonRetryablePlannerError(e)) break; // same key/prompt: ladder cannot fix 400/401/403
     }
   }
   return deterministicPlan({ objective, factories, skills, fallbacks, requestedFactory });

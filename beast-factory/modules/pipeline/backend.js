@@ -5,6 +5,8 @@ import { runNext } from "../workers/backend.js";
 import { pushProjectToGitHub } from "../github/backend.js";
 import { recoveryEligible, providerRetryWaiting, PROVIDER_RETRY_CAP, isWorkerBlocked, workerRepairEligible, WORKER_REPAIR_CAP } from "../missions/backend.js";
 import { buildGateState, formatGateState } from "../evidence/backend.js";
+import { hasBody, exportFilename } from "../preview-deploy/backend.js";
+import { githubConfigured } from "../github/backend.js";
 
 export const STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
 
@@ -249,14 +251,24 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
         report.nextAction = `Click ✓ Verify & close on [${factory}] "${held.title}" mission card, then ▶ Run pipeline button`;
         return "held";
       }
+      const planning = projectMissions().find((m) => m.factory === factory && m.status === "queued" && m.submission?.state === "planning" && !m.plan);
+      if (planning) {
+        const stale = Date.now() - (Date.parse(planning.submission?.at || "") || 0) >= 90000;
+        report.steps.push(`waiting: ${factory} mission "${planning.title}" is ${stale ? "stale-planning (planner died) — replan needed, pipeline will not run it unplanned" : "still planning"}`);
+        report.nextAction = stale
+          ? `Replan [${factory}] "${planning.title}": resubmit the same task or tap Run on its card (plan-first), then Run pipeline again`
+          : `Wait for planning [${factory}] "${planning.title}", then Run pipeline again`;
+        return "held";
+      }
       const running = projectMissions().find((m) => m.factory === factory && m.status === "running");
-      if (running) {
+      if (running && running.lease?.expiresAt >= Date.now()) {
         report.steps.push(`waiting: ${factory} mission "${running.title}" is running`);
         report.nextAction = `Wait for [${factory}] "${running.title}", then Run pipeline again`;
         return "held";
       }
+      if (running) report.steps.push(`reclaiming lease-expired ${factory} mission "${running.title}" (killed runner — resume, no silent hold)`);
       if (stepBudget <= 0) { report.nextAction = "Click ▶ Run pipeline button for the next mission (step mode)"; return "step"; }
-      const r = await runNext(engine, { ...opts, factory, projectId }); // ONLY this project's missions
+      const r = running ? await runNext(engine, { ...opts, factory, projectId, missionId: running.id }) : await runNext(engine, { ...opts, factory, projectId }); // ONLY this project's missions; lease-expired = reclaim that one
       if (!r.ok && r.reason === "queue_empty") return null;
       stepBudget--;
       if (!r.ok) {
@@ -404,16 +416,55 @@ export function clientProgressReport(store, projectId) {
   };
 }
 
-// GitHub push (2026-12-27): only after the deploy gate is approved, only
-// verified (done) mission artifacts, preview/dry-run when GITHUB_TOKEN is
-// absent. Explicit files may be supplied by the caller (real code files);
-// otherwise a README + verified-artifacts bundle is pushed — never raw
-// unverified output, never secrets (env inventory names only).
-// Real push gate: deploy approval AND qa+security+video+deploy missions
-// verified (done). Dry-run preview is allowed earlier, labelled partial
-// with this missing list ("security not verified" etc.).
+// GitHub push: only after spec + deploy gates approved, only verified
+// (done) missions, and REAL artifact bodies (latest per name from project
+// missions) pushed as files. README/WAIS-ARTIFACTS.md are an honest index
+// of summaries — never dressed up as the artifacts themselves. If no real
+// body exists (summary-only), a real push is BLOCKED with the reason;
+// dry-run preview is labelled summary-only/partial. Never secrets.
+// Real push gate: spec approval + code done WITH a real artifact body +
+// qa+security+video+deploy verified + deploy approval (github module).
+export function projectArtifactBodies(store, projectId) {
+  const missions = store.all("missions", (m) => m.projectId === projectId);
+  const doneIds = new Set(missions.filter((m) => m.status === "done").map((m) => m.id));
+  const arts = store.all("artifacts", (a) =>
+    (a.projectId === projectId || doneIds.has(a.missionId)) && doneIds.has(a.missionId));
+  const byName = new Map();
+  for (const a of arts) { if (!byName.has(a.name)) byName.set(a.name, []); byName.get(a.name).push(a); }
+  const bodies = [], summaryOnly = [];
+  for (const [name, versions] of byName) {
+    const sorted = [...versions].sort((x, y) => (y.version || 1) - (x.version || 1)
+      || String(y.createdAt || "").localeCompare(String(x.createdAt || "")));
+    const real = sorted.find(hasBody);
+    if (real) bodies.push(real); else summaryOnly.push(sorted[0]);
+  }
+  return { bodies, summaryOnly, missions };
+}
+const safePushPath = (name, used) => {
+  let path = String(name || "artifact").replace(/\\/g, "/").split("/")
+    .filter((seg) => seg && seg !== "." && seg !== "..").join("/") || "artifact.txt";
+  if (!/\.[a-z0-9]+$/i.test(path)) path += ".txt";
+  if (["readme.md", "wais-artifacts.md"].includes(path.toLowerCase())) path = `artifacts/${path}`;
+  if (used.has(path.toLowerCase())) {
+    const dot = path.lastIndexOf("."), stem = dot > 0 ? path.slice(0, dot) : path, ext = dot > 0 ? path.slice(dot) : "";
+    let n = 2; while (used.has(`${stem}-${n}${ext}`.toLowerCase())) n++;
+    path = `${stem}-${n}${ext}`;
+  }
+  used.add(path.toLowerCase());
+  return path;
+};
 export function pushGateMissing(store, projectId) {
   const missing = [];
+  if (!hasApproval(store, projectId, "spec")) missing.push("spec approval");
+  const codeMs = store.all("missions", (m) => m.projectId === projectId && m.factory === "code");
+  if (!codeMs.some((m) => m.status === "done"))
+    missing.push(`code not verified${codeMs.length ? ` (${codeMs.map((m) => m.status).join(", ")})` : " (no mission)"}`);
+  else {
+    const { bodies } = projectArtifactBodies(store, projectId);
+    const codeIds = new Set(codeMs.filter((m) => m.status === "done").map((m) => m.id));
+    if (!bodies.some((a) => codeIds.has(a.missionId)))
+      missing.push("code artifact body missing (summary-only — regenerate the real file)");
+  }
   for (const factory of ["qa", "security", "video", "deploy"]) {
     const ms = store.all("missions", (m) => m.projectId === projectId && m.factory === factory);
     if (!ms.some((m) => m.status === "done"))
@@ -426,11 +477,18 @@ export async function pushProjectArtifactsToGitHub(store, projectId, opts = {}) 
   if (!p) { const e = new Error("project not found"); e.statusCode = 404; throw e; }
   const missingMissions = pushGateMissing(store, projectId);
   let files = Array.isArray(opts.files) && opts.files.length ? opts.files : null;
+  let summaryOnly = false, artifactWarnings = [];
   if (!files) {
     const done = store.all("missions", (m) => m.projectId === projectId && m.status === "done" && m.evidence);
+    const { bodies, summaryOnly: summaryArts } = projectArtifactBodies(store, projectId);
+    summaryOnly = bodies.length === 0;
+    artifactWarnings = summaryArts.map((a) => `${a.name}: summary-only, no file body stored — not pushed as a file`);
+    const realPush = !opts.dryRun && githubConfigured(opts.env || process.env);
+    if (realPush && summaryOnly && hasApproval(store, projectId, "deploy")) {
+      const e = new Error(`push blocked: no real artifact bodies to push — verified missions are summary-only (${artifactWarnings.join("; ") || "no artifacts registered"}). Regenerate the real files first; a README/summary bundle will not be pushed as if it were the product (dry-run preview is available, labelled summary-only)`);
+      e.statusCode = 409; e.code = "summary_only_artifacts"; e.missing = missingMissions; throw e;
+    }
     if (!done.length && !opts.dryRun) {
-      // Real push: gate error (with missing list) if incomplete, else the
-      // honest no-artifacts error. Preview may still show the bundle shape.
       if (missingMissions.length && hasApproval(store, projectId, "deploy")) {
         const e = new Error(`push gate incomplete: ${missingMissions.join("; ")} — verify those missions before a real push (dry-run preview is available)`);
         e.statusCode = 409; e.code = "push_gate_incomplete"; e.missing = missingMissions; throw e;
@@ -439,15 +497,18 @@ export async function pushProjectArtifactsToGitHub(store, projectId, opts = {}) 
         const e = new Error("no verified artifacts to push: complete and verify missions first");
         e.statusCode = 409; throw e;
       }
-      // No approval + no artifacts: fall through with preview-shaped files;
-      // the github module refuses the real push on approval, or previews.
     }
     const client = store.get("clients", p.clientId);
+    const used = new Set(["readme.md", "wais-artifacts.md"]);
+    const realFiles = bodies.map((a) => ({ path: safePushPath(a.name, used), content: a.content }));
     files = [
-      { path: "README.md", content: `# ${p.name}\n\nClient: ${client?.name || ""}\nBuilt with WAIS Studio. Features: ${(p.intake?.features || []).join(", ")}\n\nDeploy needs Awais approval. Secrets live in server env only, never in this repo.\n` },
-      { path: "WAIS-ARTIFACTS.md", content: (done.length ? done.map((m) =>
-        `## ${m.factory}: ${m.title}\n\n${m.evidence.summary || ""}\n\n${(m.evidence.artifacts || []).map((a) => `- ${a}`).join("\n")}`).join("\n\n") : "No verified artifacts yet — partial preview only.") + "\n" },
+      { path: "README.md", content: `# ${p.name}\n\nClient: ${client?.name || ""}\nBuilt with WAIS Studio. Features: ${(p.intake?.features || []).join(", ")}\n\n${summaryOnly ? "WARNING: summary-only — no real artifact file bodies are included in this bundle yet. WAIS-ARTIFACTS.md is a summary index, not the product.\n" : `Real artifact files included: ${realFiles.map((f) => f.path).join(", ")}. WAIS-ARTIFACTS.md is the summary index.\n`}\nDeploy needs Awais approval. Secrets live in server env only, never in this repo.\n` },
+      { path: "WAIS-ARTIFACTS.md", content: `# WAIS artifacts index (summaries only — real files are pushed separately)\n\n` + (done.length ? done.map((m) =>
+        `## ${m.factory}: ${m.title}\n\n${m.evidence.summary || ""}\n\n${(m.evidence.artifacts || []).map((a) => `- ${a}`).join("\n")}`).join("\n\n") : "No verified artifacts yet — partial preview only.")
+        + (artifactWarnings.length ? `\n\nSummary-only (no body, not pushed as files):\n${artifactWarnings.map((w) => `- ${w}`).join("\n")}` : "") + "\n" },
+      ...realFiles,
     ];
   }
-  return pushProjectToGitHub(store, projectId, { ...opts, files, missingMissions, hasDeployApproval: hasApproval });
+  return pushProjectToGitHub(store, projectId, { ...opts, files, missingMissions, hasDeployApproval: hasApproval,
+    summaryOnly, artifactWarnings });
 }

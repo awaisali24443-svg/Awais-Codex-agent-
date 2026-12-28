@@ -48,7 +48,7 @@ async function api(path, opts = {}) {
     if (err && err.name === "AbortError") {
       // Honest timeout: the server may still be running the task. The busy
       // lock is released by withBusy; the card/poll shows the real status.
-      const e = new Error("Still running — the server did not reply within 65s. Check the card; its status will update there. Do not tap again.");
+      const e = new Error("Timed out after 65s — the server did not reply. Your submission card stays below with the reason and a Retry button; retrying finds the same task instead of duplicating it.");
       e.status = 0; e.code = "timeout"; throw e;
     }
     const e = new Error("Network error — could not reach the server."); e.status = 0; throw e;
@@ -88,7 +88,41 @@ function showNetError(msg) {
 let toastTimer = null;
 function toast(msg, isErr = false) {
   const t = $("#toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err-toast" : "");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), 6000);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), isErr ? 12000 : 6000);
+}
+// ---- submission cards: NEVER silent (2026-12-28 Noor Coffee fail) ----
+// Optimistic pending card the instant Send is tapped; it resolves to the
+// real mission card, or stays as a persistent error card (reason +
+// Retry + Dismiss), saved in localStorage so poll/reload cannot erase it.
+const SUBMISSIONS_KEY = "waisSubmissions";
+let localSubmissions = (() => {
+  try {
+    const rows = JSON.parse(localStorage.getItem(SUBMISSIONS_KEY) || "[]");
+    return (Array.isArray(rows) ? rows : []).map((r) => r.state === "pending"
+      ? { ...r, state: "error", error: "Submission was interrupted (page closed or connection lost) before the server confirmed. Retry — it finds the same task if it was saved." }
+      : r).filter((r) => r && r.id && r.objective);
+  } catch { return []; }
+})();
+function saveSubmissions() {
+  try { localStorage.setItem(SUBMISSIONS_KEY, JSON.stringify(localSubmissions.slice(-10))); } catch {}
+}
+function upsertSubmission(row) {
+  const i = localSubmissions.findIndex((r) => r.id === row.id);
+  if (i >= 0) localSubmissions[i] = { ...localSubmissions[i], ...row };
+  else localSubmissions.push(row);
+  saveSubmissions();
+  if (state) render();
+}
+function removeSubmission(id) {
+  localSubmissions = localSubmissions.filter((r) => r.id !== id);
+  saveSubmissions();
+  if (state) render();
+}
+function submissionCardsHtml() {
+  return localSubmissions.map((r) => r.state === "pending"
+    ? `<div class="mission submission-card" data-status="running"><div class="m-title"><strong>${esc(r.title)}</strong> <span class="badge warn">submitting</span></div><div class="objective">${esc(r.objective)}</div><div class="mission-status" role="status">Working… planning and running. This card stays until the real task card replaces it or an error is shown here.</div></div>`
+    : `<div class="mission submission-card" data-status="failed"><div class="m-title"><strong>${esc(r.title)}</strong> <span class="badge bad">submission failed</span></div><div class="objective">${esc(r.objective)}</div><div class="err" role="alert">⚠ ${esc(r.error || "Submission failed for an unknown reason.")}</div><div class="acts"><button type="button" class="primary small" data-sub-retry="${esc(r.id)}">↻ Retry</button><button type="button" data-sub-dismiss="${esc(r.id)}">Dismiss</button></div></div>`
+  ).join("");
 }
 // Every user action goes through act(): errors are shown, never silent,
 // and the clicked control is locked while in flight (double-submit guard).
@@ -124,12 +158,28 @@ function restoreOpen(root, openIdx) {
   const ds = root.querySelectorAll("details");
   for (const i of openIdx) if (ds[i]) ds[i].open = true;
 }
+let loadSeq = 0, lastLoadOkAt = 0, renderDeferredForFocus = false;
+function setStaleNote(msg) {
+  const el = $("#staleNote"); if (!el) return;
+  el.textContent = msg || ""; el.classList.toggle("hidden", !msg);
+}
 async function load() {
-  state = await api("/api/state?light=1");
+  const seq = ++loadSeq; // sequencing: only the latest load may apply
+  let fresh;
+  try { fresh = await api("/api/state?light=1"); }
+  catch (e) {
+    if (seq === loadSeq && lastLoadOkAt)
+      setStaleNote(`⚠ Data may be stale — last updated ${new Date(lastLoadOkAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Retrying automatically.`);
+    throw e;
+  }
+  if (seq !== loadSeq) return; // a newer load already won; drop stale reply
+  state = fresh; lastLoadOkAt = Date.now();
   setCurrentFactory("main-office");
   canonicalizeHash(current);
   $("#skeleton")?.classList.add("hidden");
   $("#netError")?.classList.add("hidden"); $("#app").classList.remove("hidden"); $("#mobileNav")?.classList.remove("hidden");
+  if (renderDeferredForFocus) setStaleNote("⚠ New data waiting — finish typing / tap outside the card and it will refresh (nothing you typed is wiped).");
+  else setStaleNote("");
   renderIfChanged();
 }
 function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
@@ -216,8 +266,14 @@ function missionRetryLine(m) {
   const wait = retryWaitMs(m.nextRetryAt);
   return `<div class="retry-line">↻ Provider retry ${count}/${cap}${m.nextRetryAt ? ` · ${esc(retryCountdown(m.nextRetryAt))}` : ""}${wait ? ` · waiting: provider retry at ${esc(m.nextRetryAt)}` : ""}</div>`;
 }
+const leaseExpired = (m) => m.status === "running" && (!m.lease || !(Number(m.lease.expiresAt) >= Date.now()));
 function missionStatusLine(m) {
-  const text = m.status === "running" ? "Running — wait, auto-updates. Run is unavailable until this finishes."
+  const planning = m.submission?.state === "planning" && !m.plan;
+  const stalePlanning = planning && Date.now() - Date.parse(m.submission?.at || 0) >= 90000;
+  const text = stalePlanning && m.status === "queued" ? "Planning died (over 90s, no plan) — tap Replan & run: it replans first, never runs unplanned."
+    : planning && m.status === "queued" ? "Planning… Hydrogen is writing the plan. Card is saved; Run unlocks when planning finishes (or replans first after 90s if planning died)."
+    : leaseExpired(m) ? "Runner died / lease expired — tap Reclaim & resume. Sandbox builds resume polling; no silent hold."
+    : m.status === "running" ? "Running — wait, auto-updates. Run is unavailable until this finishes."
     : m.status === "verify" ? "Finished — waiting for your verify. Verify & close, or send it back for repair."
     : m.status === "queued" ? "Queued — tap Run to start it."
     : m.status === "done" ? "Done — verified and closed."
@@ -232,8 +288,13 @@ function missionActs(m) {
   const rc = m.requestCount || 0;
   const providerish = m.recoveryEligible || wait > 0 || /Gemini API (403|404|429|503)|\b503\b|UNAVAILABLE|overloaded|quota|tier|permission|timed out|timeout|high demand|Antigravity/i.test(m.blockedReason || "");
   return [
-    m.status === "queued" ? `<button data-run="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "▶ Run"}</button>${wait ? `<span class="btn-reason">Run unavailable — provider backoff, ${esc(retryCountdown(m.nextRetryAt))}.</span>` : ""}` : "",
-    m.status === "running" ? `<button class="primary small" disabled title="Running — wait, auto-updates">Running — wait, auto-updates</button><span class="btn-reason">Run is unavailable while this task is running. The card updates itself — no need to tap again.</span>` : "",
+    m.status === "queued" && m.submission?.state === "planning" && !m.plan && Date.now() - Date.parse(m.submission.at || 0) < 90000
+      ? `<button class="primary small" disabled>Planning…</button><span class="btn-reason">Run unavailable while Hydrogen plans — this card is already saved.</span>`
+      : m.status === "queued" && m.submission?.state === "planning" && !m.plan
+      ? `<button data-run="${m.id}" class="primary small"${dis}>↻ Replan &amp; run</button><span class="btn-reason">Planning died — this replans first, then runs. Never runs unplanned.</span>`
+      : m.status === "queued" ? `<button data-run="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "▶ Run"}</button>${wait ? `<span class="btn-reason">Run unavailable — provider backoff, ${esc(retryCountdown(m.nextRetryAt))}.</span>` : ""}` : "",
+    leaseExpired(m) ? `<button data-run="${m.id}" class="primary small">↻ Reclaim &amp; resume</button><span class="btn-reason">Lease expired — the runner is gone. Reclaim resumes this same task.</span>`
+      : m.status === "running" ? `<button class="primary small" disabled title="Running — wait, auto-updates">Running — wait, auto-updates</button><span class="btn-reason">Run is unavailable while this task is running. The card updates itself — no need to tap again.</span>` : "",
     m.antigravity && m.status === "running" ? (m.antigravity.interactionId
       ? `<button data-poll="${m.id}">↻ Poll sandbox</button>`
       : `<button disabled title="Poll unavailable — no sandbox interaction yet">↻ Poll sandbox</button><span class="btn-reason">Poll unavailable — the sandbox has not started an interaction yet.</span>`) : "",
@@ -328,9 +389,9 @@ function missionArtifacts(m) {
   const registry = (state?.artifacts || []).filter((a) => a.missionId === m.id);
   const names = new Set(registry.map((a) => a.name));
   const fmtB = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
-  const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small></span>
+  const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small>${a.truncated ? ` <span class="btn-reason warn">⚠ Truncated — stored file is incomplete (${esc(a.originalChars || "?")} chars originally).</span>` : ""}</span>
     ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><button type="button" data-art-download="${esc(a.id)}">Download</button><button type="button" data-art-bundle="${esc(a.id)}">ZIP bundle</button><button type="button" data-art-deploy="${esc(a.id)}">Deploy</button>`
-      : `<span class="btn-reason warn">⚠ Summary-only — no file body stored. Preview/download would be a stub; re-run the build.</span>`}</div>`);
+      : `<span class="btn-reason warn">⚠ Summary-only — no file body stored. Preview/download would be a stub.</span><button type="button" data-art-regen="${esc(a.id)}">↻ Regenerate real file</button>`}</div>`);
   if (registry.length) rows.push(`<div class="artifact-row"><button type="button" data-mission-report="${esc(m.id)}">Run report (trace + cost + eval)</button></div>`);
   for (const raw of m.evidence?.artifacts || []) {
     const text = String(raw);
@@ -361,6 +422,13 @@ function downloadArtifact(name, body) {
   toast(`Downloaded ${fileName}.`);
 }
 let previewArtifact = null; // {id, name, body, versions} currently in the modal
+const pendingActionKeys = new Map();
+function actionKey(scope) {
+  if (!pendingActionKeys.has(scope))
+    pendingActionKeys.set(scope, `${scope}:${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+  return pendingActionKeys.get(scope);
+}
+const clearActionKey = (scope) => pendingActionKeys.delete(scope);
 async function openPreview(name, body, id = null) {
   previewArtifact = { id, name, body, versions: [] };
   const modal = $("#previewModal"); if (!modal) return;
@@ -387,6 +455,25 @@ async function openPreview(name, body, id = null) {
     frame.classList.add("hidden"); frame.removeAttribute("srcdoc"); pre.classList.remove("hidden");
     pre.textContent = body;
   }
+  // Dead buttons are disabled WITH the reason (title + visible line),
+  // never silently doing nothing. Close is always enabled/reachable.
+  const isHtml = isHtmlArtifact(name, body);
+  const reasons = [];
+  const setBtn = (sel, enabled, reason) => {
+    const b = $(sel); if (!b) return;
+    b.disabled = !enabled;
+    b.title = enabled ? "" : reason;
+    if (!enabled && reason) reasons.push(reason);
+  };
+  setBtn("#previewOpenFull", Boolean(id), "Open full unavailable — this is an inline result, not a saved artifact.");
+  setBtn("#previewDeploy", Boolean(id && body), id ? "Deploy unavailable — no file body to deploy." : "Deploy unavailable — save the artifact first (inline result).");
+  setBtn("#previewDownload", Boolean(body), "Download unavailable — no file body stored.");
+  setBtn("#previewDesktop", isHtml, "Desktop/Mobile sizes apply to HTML previews only.");
+  setBtn("#previewMobile", isHtml, "");
+  setBtn("#previewVersion", Boolean(id && previewArtifact.versions.length), "No saved versions for this preview.");
+  setBtn("#previewClose", true, "");
+  const reasonEl = $("#previewReason");
+  if (reasonEl) reasonEl.textContent = [...new Set(reasons)].join(" ");
   modal.classList.remove("hidden");
   $("#previewClose")?.focus();
 }
@@ -430,7 +517,7 @@ function render() {
   $("#board").innerHTML = cols.map(([s, label]) => {
     const all = boardMissions(s);
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionArtifacts(m)}${m.evidence ? `<details><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<div class="col"><h3>${label} (${all.length})</h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionArtifacts(m)}${m.evidence ? `<details><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   const mn = $("#missionsNote");
   if (mn) {
@@ -438,6 +525,8 @@ function render() {
     mn.classList.toggle("hidden", total <= state.missions.length);
     if (total > state.missions.length) mn.textContent = `Showing latest ${state.missions.length} of ${total} tasks.`;
   }
+  document.querySelectorAll("[data-sub-retry]").forEach((b) => b.onclick = () => submitObjective(localSubmissions.find((r) => r.id === b.dataset.subRetry)));
+  document.querySelectorAll("[data-sub-dismiss]").forEach((b) => b.onclick = () => removeSubmission(b.dataset.subDismiss));
   document.querySelectorAll("[data-run]").forEach((b) => b.onclick = () => act(() => runMissionById(b.dataset.run), null, b));
   document.querySelectorAll("[data-read]").forEach((b) => b.onclick = () => { const m = state.missions.find((x) => x.id === b.dataset.read); speak(`${m.title}. ${m.evidence?.summary || ""} ${(m.evidence?.evidence || []).join(". ")}`); });
   document.querySelectorAll("[data-note]").forEach((b) => b.onclick = () => toggleVoiceNote(b.dataset.note, b));
@@ -491,6 +580,13 @@ function render() {
     await openPreview(a?.name || "Artifact", await fetchArtifactBody(b.dataset.artDeploy), b.dataset.artDeploy);
     deployWithApproval(b.dataset.artDeploy);
   }, null, b));
+  document.querySelectorAll("[data-art-regen]").forEach((b) => b.onclick = () => act(async () => {
+    const scope = `regenerate:${b.dataset.artRegen}`;
+    const r = await api(`/api/artifacts/${encodeURIComponent(b.dataset.artRegen)}/regenerate`, { method: "POST", body: JSON.stringify({ idempotencyKey: actionKey(scope) }) });
+    clearActionKey(scope);
+    await load(); toast("Regenerating the real file — new task card created.");
+    if (r.mission?.id) await runMissionById(r.mission.id);
+  }, null, b));
   document.querySelectorAll("[data-mission-report]").forEach((b) => b.onclick = () => {
     window.open(`/api/missions/${encodeURIComponent(b.dataset.missionReport)}/report?format=md`, "_blank", "noopener");
   });
@@ -517,7 +613,9 @@ async function deployWithApproval(id) {
     box.innerHTML = `Deploy this artifact to a public GitHub Pages site? <button type="button" id="deployApprove" class="small-btn primary">Approve & deploy</button> <button type="button" id="deployCancel" class="small-btn">Cancel</button>`;
     $("#deployCancel").onclick = () => box.classList.add("hidden");
     $("#deployApprove").onclick = () => act(async () => {
-      const r = await api(`/api/artifacts/${encodeURIComponent(id)}/deploy`, { method: "POST", body: JSON.stringify({ approved: true }) });
+      const scope = `deploy:${id}`;
+      const r = await api(`/api/artifacts/${encodeURIComponent(id)}/deploy`, { method: "POST", body: JSON.stringify({ approved: true, idempotencyKey: actionKey(scope) }) });
+      clearActionKey(scope);
       const d = r.deployment;
       box.innerHTML = d.liveUrl ? `Live: <a href="${esc(d.liveUrl)}" target="_blank" rel="noopener">${esc(d.liveUrl)}</a>`
         : `${esc(d.status)} — ${esc(d.note || (d.logs || []).join(" · "))}`;
@@ -557,16 +655,63 @@ if (netRetryBtn) netRetryBtn.onclick = () => withBusy(netRetryBtn, async () => {
   catch (e) { showNetError(e.message); }
 });
 $("#missionObjective").addEventListener("input", saveDraft);
-$("#missionForm").onsubmit = (e) => {
-  e.preventDefault(); const fd = new FormData(e.target);
-  setStatusLine("Working…", true); // optimistic feedback <=100ms
-  act(async () => {
-    const r = await api("/api/missions", { method: "POST", body: JSON.stringify({ factory: "main-office", title: String(fd.get("objective")||"Task").slice(0,80), objective: fd.get("objective") }) });
-    e.target.reset(); clearDraft(); await load();
-    if (!r.deduplicated && r.mission?.id) await runMissionById(r.mission.id); // run the mission just created, by id
-    else toast(`Same task already exists — “${r.mission?.title || "Task"}” (${r.mission?.status || "queued"}). Tap Run on its card if it is queued.`);
-  });
-};
+// One submit = one visible outcome: pending card -> real card, or a
+// persistent error card with reason + Retry. Same idempotency key on
+// retry, so a timeout-after-save finds the same mission, never a copy.
+let submitInFlight = null; // double-tap guard: same submission, same idempotency key
+async function submitObjective(existing) {
+  if (submitInFlight) return submitInFlight; // second tap joins the first, never a second task/key
+  const run = submitObjectiveInner(existing);
+  submitInFlight = run;
+  try { return await run; } finally { if (submitInFlight === run) submitInFlight = null; }
+}
+async function submitObjectiveInner(existing) {
+  const objective = String(existing?.objective || $("#missionObjective")?.value || "").trim();
+  if (!objective) { toast("Write the task first.", true); return; }
+  const row = existing || { id: `submit-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    title: objective.slice(0, 80), objective, at: new Date().toISOString() };
+  const form = $("#missionForm");
+  // Lock the REAL Send button by id — the old selector picked the hidden
+  // voice-confirm button (first button.primary in the form), so Send was
+  // never locked and double-taps created duplicate submissions.
+  const btn = $("#sendBtn");
+  if (btn?.dataset.busy) return;
+  if (btn) { btn.dataset.busy = "1"; btn.disabled = true; btn.dataset.label = btn.textContent; btn.textContent = "Working…"; }
+  const filter = $("#boardFilter"); if (filter) filter.value = ""; // never hide the new card behind search
+  setStatusLine("Working…", true);
+  upsertSubmission({ ...row, state: "pending", error: null });
+  $("#board")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  let missionId = row.missionId || null;
+  try {
+    const r = await api("/api/missions", { method: "POST", body: JSON.stringify({
+      factory: "main-office", title: row.title, objective, idempotencyKey: row.id }) });
+    missionId = r.mission?.id || missionId;
+    if (!missionId) throw new Error("Server replied without a task card — submission not confirmed.");
+    upsertSubmission({ ...row, state: "pending", missionId });
+    form?.reset(); clearDraft(); await load();
+    let mission = state?.missions.find((m) => m.id === missionId) || r.mission;
+    // Dedupe while planning: wait visibly on the pending card, then run.
+    for (let i = 0; mission?.submission?.state === "planning" && i < 14; i++) {
+      await new Promise((res) => setTimeout(res, 5000)); await load();
+      mission = state?.missions.find((m) => m.id === missionId) || mission;
+    }
+    if (mission?.status === "queued") await runMissionById(missionId);
+    else if (["blocked", "failed"].includes(mission?.status)) await requeueAndRun(missionId);
+    else toast(`Task card is below — “${mission?.title || row.title}” (${mission?.status || "queued"}).`);
+    removeSubmission(row.id); // real card now carries the outcome
+    await load();
+  } catch (e) {
+    // Visible forever until Retry/Dismiss — never a vanishing toast only.
+    upsertSubmission({ ...row, state: "error", missionId,
+      error: `${e.message || "Submission failed."}${e.requestId ? ` (request ${e.requestId})` : ""}` });
+    toast(e.message || "Submission failed — see the error card below.", true);
+    load().catch(() => {});
+  } finally {
+    if (btn) { delete btn.dataset.busy; btn.disabled = false; btn.textContent = btn.dataset.label || "Send"; }
+    updateStatusLine();
+  }
+}
+$("#missionForm").onsubmit = (e) => { e.preventDefault(); submitObjective(null); };
 $("#globalKeyForm").onsubmit = (e) => {
   e.preventDefault(); const fd = new FormData(e.target);
   act(async () => { const r = await api("/api/settings/global-key", { method: "POST", body: JSON.stringify({ apiKey: fd.get("apiKey") }) }); e.target.reset(); await load(); toast(r.note || "Global key saved."); });
@@ -616,8 +761,19 @@ function pollTick() {
   if ([...document.querySelectorAll("audio")].some((a) => !a.paused)) return; // don't wipe playing voice note
   if (typeof noteRec !== "undefined" && noteRec) return;
   if (document.querySelector(".listening")) return;
-  const tag = document.activeElement?.tagName;
-  if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+  // Focus freeze fix: typing in the composer/search/settings must not
+  // freeze the board forever (those areas are not re-rendered). Only
+  // defer when focus is inside a re-rendered container (board/projects/
+  // agent keys/preview) where a re-render would destroy the focused
+  // control — and say data is waiting instead of going silently stale.
+  const ae = document.activeElement;
+  const inRerendered = ae && ae.closest?.("#board, #projects, #agentKeys, #previewModal");
+  if (inRerendered && ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(ae.tagName)) {
+    renderDeferredForFocus = true;
+    setStaleNote("⚠ New data waiting — finish typing / tap outside the card and it will refresh (nothing you typed is wiped).");
+    return;
+  }
+  renderDeferredForFocus = false;
   const agRunning = state.missions.filter((m) => m.status === "running" && m.antigravity?.interactionId);
   if (agRunning.length && !window.__agPolling) {
     window.__agPolling = true;
@@ -789,8 +945,13 @@ const crDrafts = {}; // change-request drafts survive the poll re-render
 const PROJECT_STAGES = ["intake", "spec", "spec-approval", "build", "qa", "deploy-approval", "handover", "maintenance"];
 // Mirror of the server push gate (qa+security+video+deploy verified +
 // deploy approval) so the button can say exactly what is missing.
-function pushMissingFor(ms, deployApproved) {
+function pushMissingFor(ms, deployApproved, opts = {}) {
   const missing = [];
+  if (!opts.specApproved) missing.push("spec approval");
+  const codeMs = ms.filter((m) => m.factory === "code");
+  if (!codeMs.some((m) => m.status === "done"))
+    missing.push(`Code not verified${codeMs.length ? ` (${codeMs.map((m) => m.status).join(", ")})` : " (no mission)"}`);
+  else if (!opts.hasCodeBody) missing.push("code artifact body missing (summary-only — regenerate the real file)");
   for (const factory of ["qa", "security", "video", "deploy"]) {
     const fms = ms.filter((m) => m.factory === factory);
     if (!fms.some((m) => m.status === "done"))
@@ -817,7 +978,9 @@ function renderProjects() {
     const deployApproved = approved("deploy");
     const ghConfigured = Boolean(state.settings?.githubConfigured);
     const blockedMs = ms.filter((m) => ["blocked", "failed"].includes(m.status) && (m.recoveryEligible || m.workerRepairEligible || m.workerBlocker || (m.requestCount || 0) < 2 || retryWaitMs(m.nextRetryAt)));
-    const pushMissing = pushMissingFor(ms, deployApproved);
+    const codeIds = new Set(ms.filter((m) => m.factory === "code" && m.status === "done").map((m) => m.id));
+    const hasCodeBody = (state.artifacts || []).some((a) => a.hasContent && codeIds.has(a.missionId));
+    const pushMissing = pushMissingFor(ms, deployApproved, { specApproved: approved("spec"), hasCodeBody });
     const pushReady = pushMissing.length === 0;
     const draftLabel = handoverDraftLabel(p, done, ms.length);
     const stageIdx = Math.max(0, PROJECT_STAGES.indexOf(p.stage));
@@ -869,7 +1032,9 @@ function renderProjects() {
     await api(`/api/projects/${pid}/approve`, { method: "POST", body: JSON.stringify({ gate }) }); await load();
   }, "Gate approved. Run pipeline to continue."));
   el.querySelectorAll("[data-github-push]").forEach((b) => b.onclick = () => act(async () => {
-    const r = await api(`/api/projects/${b.dataset.githubPush}/github-push`, { method: "POST", body: "{}" });
+    const scope = `github-push:${b.dataset.githubPush}`;
+    const r = await api(`/api/projects/${b.dataset.githubPush}/github-push`, { method: "POST", body: JSON.stringify({ idempotencyKey: actionKey(scope) }) });
+    clearActionKey(scope);
     await load(); out(r, r.dryRun ? "GitHub push — dry-run preview" : "GitHub push — done");
     toast(r.dryRun ? (r.note || "Dry-run preview — nothing pushed.") : `Pushed to ${r.owner}/${r.repo} · commit ${String(r.commitSha || "").slice(0, 12)}${r.pr ? ` · PR #${r.pr.number} (${r.pr.state || "open"})` : r.prError ? ` · PR failed: ${r.prError}` : ""}`, Boolean(r.prError));
   }, null, b));
@@ -919,8 +1084,9 @@ function updateStatusLine() {
 let lastRenderSig = "";
 function renderIfChanged() {
   const { skills, mines, runLog, whatsapp, teamStatus, ...rest } = state || {};
-  const sig = JSON.stringify(rest) + "|" + current + "|" + activeTab + "|" + ($("#boardFilter")?.value || "");
+  const sig = JSON.stringify(rest) + "|" + current + "|" + activeTab + "|" + ($("#boardFilter")?.value || "") + "|" + JSON.stringify(localSubmissions);
   if (sig === lastRenderSig && !$("#app").classList.contains("hidden")) { updateStatusLine(); return; }
+  if (renderDeferredForFocus && document.activeElement?.closest?.("#board, #projects, #agentKeys, #previewModal")) return; // keep sig: next poll renders
   lastRenderSig = sig;
   if (document.hidden) render(); else requestAnimationFrame(() => render());
 }

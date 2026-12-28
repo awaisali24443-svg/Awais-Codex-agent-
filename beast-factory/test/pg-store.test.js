@@ -124,7 +124,7 @@ test("server: DATABASE_URL -> storage postgres in state, healthz minimal, mutati
   const app = createApp({ env, fetchImpl });
   const health = await invoke(app, "/healthz", { headers: { "x-access-key": "k" } });
   assert.equal(health.status, 200);
-  assert.deepEqual(JSON.parse(health.body), { ok: true, service: "beast-factory" }, "healthz liveness only");
+  assert.deepEqual(JSON.parse(health.body), { ok: true, service: "beast-factory", skillRegistryLoaded: 25 }, "healthz liveness only");
   assert.ok(!health.body.includes("s3cret-pw"));
   const created = await invoke(app, "/api/missions", { method: "POST", headers: { "x-access-key": "k" },
     body: { factory: "research", title: "pg mission", objective: "persist across cold start" } });
@@ -149,7 +149,7 @@ test("server: bad DATABASE_URL -> health 503 honest, api 503, no fake ok", async
 test("server: no DATABASE_URL -> JSON fallback unchanged (ephemeral on Vercel)", async () => {
   const app = createApp({ store: new Store(null), env: { VERCEL: "1", BEAST_ACCESS_KEY: "k" } });
   const health = await invoke(app, "/healthz", { headers: { "x-access-key": "k" } });
-  assert.deepEqual(JSON.parse(health.body), { ok: true, service: "beast-factory" });
+  assert.deepEqual(JSON.parse(health.body), { ok: true, service: "beast-factory", skillRegistryLoaded: 25 });
   const st = JSON.parse((await invoke(app, "/api/state")).body);
   assert.equal(st.server.storage, "json-ephemeral"); assert.equal(st.server.storeEphemeral, true);
   const local = createApp({ store: new Store(null), env: {} });

@@ -47,7 +47,7 @@ test("batch2-1/2: Run-by-id, requeue auto-run, retry ladder card behaviour", () 
   assert.match(retryCountdown(new Date(Date.now() - 1000).toISOString()), /has passed/);
 
   const prelude = `${extractFn("retryWaitMs")}\n${extractFn("retryCountdown")}`;
-  const missionActs = extract("missionActs", { esc }, prelude);
+  const missionActs = extract("missionActs", { esc, leaseExpired: (m) => m.status === "running" && (!m.lease || !(Number(m.lease.expiresAt) >= Date.now())) }, prelude);
   const missionRetryLine = extract("missionRetryLine", { esc }, prelude);
   // Queued card gets a contextual Run button.
   assert.match(missionActs({ id: "m1", status: "queued", requestCount: 0 }), /data-run="m1"[^>]*>▶ Run</);
@@ -119,7 +119,7 @@ test("batch2-4/5: open access — no sign-in/key storage, api timeout + requestI
       opts.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
     }) });
   await assert.rejects(timeoutApi("/api/run-next", { method: "POST" }),
-    (e) => e.code === "timeout" && /Still running/.test(e.message) && /Check the card/.test(e.message));
+    (e) => e.code === "timeout" && /Timed out/.test(e.message) && /Retry button/.test(e.message));
 });
 
 test("batch2-6: quota honesty — no quota/lane clutter, one-ledger note, no Bulk 28800 as usable", () => {
@@ -152,9 +152,11 @@ test("batch2-7/8: handover DRAFT, push missing list, PR/prError rendering", () =
     { factory: "video", status: "verify" },
   ];
   assert.deepEqual(pushMissingFor(ms, false),
-    ["Security not verified (queued)", "Video not verified (verify)", "Deploy not verified (no mission)", "deploy approval"]);
-  const allDone = ["qa", "security", "video", "deploy"].map((factory) => ({ factory, status: "done" }));
-  assert.deepEqual(pushMissingFor(allDone, true), []);
+    ["spec approval", "Code not verified (no mission)", "Security not verified (queued)", "Video not verified (verify)", "Deploy not verified (no mission)", "deploy approval"]);
+  const allDone = ["code", "qa", "security", "video", "deploy"].map((factory) => ({ factory, status: "done" }));
+  assert.deepEqual(pushMissingFor(allDone, true, { specApproved: true, hasCodeBody: true }), []);
+  assert.deepEqual(pushMissingFor(allDone, true, { specApproved: true, hasCodeBody: false }),
+    ["code artifact body missing (summary-only — regenerate the real file)"]);
   for (const m of ["Push locked — missing:", "p.github.pr", "PR #", "p.github.prError"])
     assert.ok((js + html).includes(m), `marker ${m}`);
   // Clean front: GitHub test button was Settings clutter (API still

@@ -1,8 +1,8 @@
 // M6a Workers / execution providers (Gemini + mission runner)
 import { resolveModel, autoRecoveryFallback } from "../models/backend.js";
 import { resolveApiKey } from "../auth-vault/backend.js";
-import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, buildPrompt, registerEvidenceArtifacts } from "../evidence/backend.js";
-import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP } from "../missions/backend.js";
+import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, buildPrompt, registerEvidenceArtifacts, salvageArtifactBodies } from "../evidence/backend.js";
+import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP, isPlanningMission, isLeaseExpired } from "../missions/backend.js";
 import { createAntigravityInteraction, pollAntigravityInteraction, summarizeSteps, interactionOutputText, interactionState, ANTIGRAVITY_AGENT_ID } from "../antigravity/backend.js";
 export { encryptSecret, decryptSecret, resolveApiKey } from "../auth-vault/backend.js";
 import { redactSecrets } from "../security/backend.js";
@@ -54,7 +54,10 @@ export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always 
     status: "done", mock: true,
     skills_applied: skills.map((s) => ({ skill: s.name, how: `[MOCK] applied ${s.name} (${s.purpose}) to structure this simulated output.` })),
     summary: `[MOCK] ${mission.factory} completed "${mission.title}" in mock mode — no model was called.`,
-    artifacts: [`mock-artifact:${mission.factory}/${mission.id.slice(0, 8)}`],
+    artifacts: /\b(landing page|website|web ?app|html|page|app)\b/i.test(`${mission.title} ${mission.objective}`)
+      ? [{ name: "index.html", summary: "[MOCK] landing page body",
+          content: `<!doctype html><html><head><title>${mission.title}</title></head><body><h1>${mission.title}</h1><p>[MOCK] ${mission.objective}</p>${"<p>Mock section — no model was called.</p>".repeat(24)}</body></html>` }]
+      : [`mock-artifact:${mission.factory}/${mission.id.slice(0, 8)}`],
     evidence: [`mock run for mission ${mission.id}`, `objective addressed: ${mission.objective.slice(0, 120)}`],
     risks: ["Mock output: not real work. Configure GEMINI_API_KEY for live missions."],
     next: "none",
@@ -71,7 +74,15 @@ export async function runMission(engine, mission, { workerId = null, env = proce
   finally { engine.inFlight.delete(mission.id); }
 }
 async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs = 40000, pollIntervalMs = 5000, sleepImpl = sleep, random = Math.random, now = Date.now }) {
-  const deadline = Date.now() + 55000; // whole run incl. recovery < 60s serverless cap
+  // Autonomy deadline enforced: mission budget deadlineMs (default 55s)
+  // bounds the whole run incl. recovery, inside the 60s serverless cap.
+  const deadlineMs = Math.min(55000, Math.max(5000, mission.budget?.deadlineMs || 55000));
+  const deadline = Date.now() + deadlineMs;
+  if (isPlanningMission(mission)) {
+    // Never run unplanned: hand it back to queued for plan-first/replan.
+    if (mission.status === "running") { try { engine.transition(mission, "queued", { lease: null }); } catch {} }
+    return { ok: false, reason: "planning_incomplete", detail: "mission has no plan yet (planning) — plan/replan first, no model call made" };
+  }
   const store = engine.store;
   // BEAST_MOCK is refused in production (fail closed): mock evidence must
   // never be produced on the live deployment, whatever the env says.
@@ -222,6 +233,7 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   else if (kind === "429-short") delayMs = Math.min(Math.max((pf?.retryDelaySec || 2) * 1000, 1000), 10000);
   const cappedDelay = Math.min(delayMs, Math.max(0, deadline - Date.now() - 15000));
   if (cappedDelay >= 500) await sleepImpl(cappedDelay); // sleep only if >=15s remains after it
+  recordProviderOutcome(store, selected.modelId, false, now()); // breaker sees primary failure even when fallback rescues
   engine.spendQuota(mission); // the failed first request is spent, honestly
   const reason = `auto-recovery: ${selected.modelId} ${kind}`;
   const reserve = engine.reserveQuota(fresh, { reason, lane: fallback.lane, modelId: fallback.modelId, model: fallback.apiModel, modelRpd: fallback.rpd });
@@ -241,6 +253,7 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   let text;
   try { text = await callGemini({ apiKey: key, model: fallback.apiModel, pack, fetchImpl, timeoutMs: deadline - Date.now() - 5000 }); }
   catch (e2) {
+    if (classifyProviderError(e2)) recordProviderOutcome(store, fallback.modelId, false, now()); // breaker sees fallback failure
     engine.spendQuota(mission);
     const detail2 = e2.name === "TimeoutError" || e2.name === "AbortError" ? "fallback request timed out" : e2.message;
     engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery on ${fallback.name} also failed: ${detail2} (2 requests spent on provider failure — provider-recovery requeue rotates to the next model; bounded ladder cap ${PROVIDER_RETRY_CAP})`,
@@ -274,7 +287,10 @@ function blockModelError(engine, mission, e, what, { now = Date.now, random = Ma
 function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, key, mock }) {
   if (!mock && evidence.modelId) recordProviderOutcome(engine.store, evidence.modelId, true);
   engine.spendQuota(mission);
-  const v = validateEvidence(evidence, pack.skills);
+  // Real body first: salvage complete HTML emitted outside content, then
+  // the build gate refuses done-with-summary-only (blocked + repair).
+  salvageArtifactBodies(evidence, rawText);
+  const v = validateEvidence(evidence, pack.skills, mission);
   if (!v.ok) {
     engine.blockMission(mission.id, `evidence validation failed: ${v.errors.join("; ")}${rawText !== null ? ` — raw reply start: ${rawReplySnippet(rawText, key)}` : ""}`);
     // Bounded autonomous Team Bus (hardening 2): this ONE explicit
@@ -399,7 +415,10 @@ export async function runNext(engine, opts = {}) {
     if (!existing) { const e = new Error("mission not found"); e.statusCode = 404; throw e; }
     if (opts.factory && existing.factory !== opts.factory) { const e = new Error(`mission belongs to ${existing.factory}, not ${opts.factory}`); e.statusCode = 409; throw e; }
     if (opts.projectId && existing.projectId !== opts.projectId) { const e = new Error("mission belongs to another project"); e.statusCode = 409; throw e; }
-    if (existing.status !== "queued") { const e = new Error(`mission is ${existing.status}, not queued — run-by-mission only claims queued missions`); e.statusCode = 409; e.code = "mission_not_queued"; throw e; }
+    if (isPlanningMission(existing)) { const e = new Error("mission is still being planned — plan/replan first, never run unplanned"); e.statusCode = 409; e.code = "planning_incomplete"; throw e; }
+    // Lease-expired running mission is reclaimable (killed runner): claim
+    // fences the old attempt; Antigravity resume polls, no new request.
+    if (existing.status !== "queued" && !isLeaseExpired(existing)) { const e = new Error(`mission is ${existing.status}, not queued — run-by-mission only claims queued or lease-expired running missions`); e.statusCode = 409; e.code = existing.status === "running" ? "already_running" : "mission_not_queued"; throw e; }
     const claimed = engine.claimMission(opts.missionId, opts.workerId || uniqueWorkerId());
     if (!claimed) { const e = new Error("mission could not be claimed (lease held, already running, or code sole-writer rule)"); e.statusCode = 409; e.code = "claim_conflict"; throw e; }
     return runMission(engine, claimed, opts);

@@ -282,7 +282,7 @@ test("hardening2-8: healthz stays minimal liveness (open app, no metrics leak)",
   const app = await serve({ BEAST_MOCK: "1" }, store);
   try {
     const pub = await (await fetch(app.base + "/healthz")).json();
-    assert.deepEqual(pub, { ok: true, service: "beast-factory" }, "no metrics/config leak on healthz");
+    assert.deepEqual(pub, { ok: true, service: "beast-factory", skillRegistryLoaded: 25 }, "no metrics/config leak on healthz");
   } finally { app.close(); }
 });
 

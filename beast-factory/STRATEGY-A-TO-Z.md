@@ -791,3 +791,74 @@ script <2min, case study, architecture; screenshots not faked).
 Acceptance: test artifact GTA 6 landing HTML renders at /preview
 (not summary), download byte-identical. Local only — push needs
 Awais permission.
+
+## Core-flow fix: silent failure + artifact stub (2026-12-28, Noor Coffee test)
+Root causes: (1) POST /api/missions planned (up to 55s) BEFORE creating
+the mission, so a client timeout/killed function left no card at all;
+client errors were a 6s toast only. (2) Evidence validation allowed
+status done with name/summary-only artifacts, so a claimed 26,775-byte
+page could land in verify as an 896-byte prose stub; legacy stubs had
+prose in content with summaryOnly unset, so preview rendered prose.
+Fix: mission is created + flushed BEFORE planning (submission.state
+planning -> planned, lead factory updated while queued, planner crash
+-> deterministic plan, run during planning = visible 409, unlocks at
+90s). Client: optimistic pending card instantly, persistent error card
+(reason + Retry + Dismiss, localStorage) on any failure, same
+idempotency key on retry (timeout-after-save finds the same mission,
+blocked missions requeue), board filter cleared on submit, error toast
+12s. Artifact: build gate in validateEvidence (done build needs a real
+artifact body, else blocked with exact repair reason), complete HTML
+salvaged from summary/evidence/raw reply into content, prose-as-html
+never stored as body, legacy stub classifier (isSummaryStub) makes
+preview/download/deploy refuse old stubs, summary-only rows get
+Regenerate (POST /api/artifacts/:id/regenerate -> code mission).
+Tests 296/296 (6 new core-flow regressions). Local only; push needs
+Awais permission.
+
+## Audit P0/P1 fix round (2026-12-28, local only, NO push)
+Auth NOT re-added (owner decision) — risk stands: open app, anyone with
+the link can spend quota/push/deploy within rate limits + approval
+gates. Re-enable = auth gate before /api + login UI.
+P0-1 Send lock: real #sendBtn locked (old selector hit hidden voice
+confirm), submitInFlight joins double-tap to same submission/idempotency
+key. P0-2 GitHub project push: real artifact bodies (latest per name
+from done project missions) pushed as files; README/WAIS-ARTIFACTS.md
+labelled summary index; summary-only real push blocked 409
+(summary_only_artifacts), dry-run labelled SUMMARY-ONLY; gate adds spec
+approval + code done WITH real body (server pushGateMissing + UI mirror).
+P0-3 Preview deploy: repo unique per artifact id, ownership marker
+(description) checked before reuse (mismatch = refuse, nothing
+overwritten), Pages htmlUrl null = pages-pending + liveUrl null, never
+invented github.io / never "live" unconfirmed. P0-4 Resume: stale
+planning (>90s) replans on same-key retry and plan-first on Run
+(generic run too), claimNext/claimMission/runMission never run
+unplanned, lease-expired running reclaimable via Run/Reclaim button +
+pipeline reclaim (valid lease still holds). P0-5 Skill loader on
+Vercel: vercel.json includeFiles += data/skills_registry.json +
+skills/*.md; registry loaded/cached count in /api/state
+server.skillRegistry + /healthz skillRegistryLoaded.
+P1: planner POST /api/missions rate-limited (planner bucket 30/min/IP,
+env-tunable, per-instance on serverless); quota ledger row inserted
+BEFORE each planner call (dispatched) and updated after (spent+outcome)
+so killed calls keep spend; breaker records planner/fallback/worker
+fallback outcomes; planner ladder stops on 400/401/403. Settings merge
+per sub-key (agentKeys/factoryModels/factoryVoice/circuitBreakers/
+voice/whatsappAgentState, deletions honoured); deployments is a real
+collection (merge unions by id, cap 1000). WhatsApp ack-fast: json()
+no longer awaits pending work on webhook (ackFast ctx). Cost:
+estimateCostUsd non-zero planning rate (default $0.0001/1k tokens,
+WAIS_EST_COST_PER_1K_TOKENS_USD override; estimate, not billing) in
+mission+planner ledger, cap checks projected cost; maxModelCalls=6
+enforced in reserve/record/planner ladder, deadlineMs enforced in
+worker run + planner budget. UI: poll no longer freezes on composer
+focus (only defers inside re-rendered containers, with stale/waiting
+note), load sequencing (latest wins) + stale indicator, preview dead
+buttons disabled with visible reason + sticky head/Close, demo badge
+visible on mobile. Artifact oversize: HTTP 400 (no silent truncate),
+registry truncate flag/warning surfaced; ZIP bundle filename collisions
+disambiguated + latest-with-body wins. Deploy/push/regenerate UI
+idempotency keys (pending key reused, cleared on success) + server
+replay/dedupe. Partial build with zero artifacts blocked by evidence
+gate. Tests 309/309 (13 new audit regressions; healthz/push-gate/UI
+expectations updated to new honest behaviour). Local only — push needs
+Awais permission + Allow; look verdict is his phone check.

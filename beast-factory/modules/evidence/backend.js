@@ -4,12 +4,26 @@ export { UPSTREAM_DEPENDENCIES };
 import { resolveModel } from "../models/backend.js";
 import { createHash } from "node:crypto";
 import { redactSecrets } from "../security/backend.js";
+import { isSummaryStub } from "../preview-deploy/backend.js";
+import { isBuildRequest } from "../planner/backend.js";
 // BF-11 artifact registry: real versioned records (hash, parent, producer,
 // status, capped content) instead of bare strings in evidence.
 export const ARTIFACT_CONTENT_CAP = 200_000;
 export function registerArtifact(store, { name, content = "", summary = "", missionId = null, projectId = null, factory = null, producer = null, status = "verify" }) {
   const cleanName = String(name || "artifact").slice(0, 200);
-  const cleanContent = String(content ?? "").slice(0, ARTIFACT_CONTENT_CAP);
+  const rawContent = String(content ?? "");
+  // Truncation is never silent: flag + original size ride on the record and
+  // surface via publicArtifact / UI. (HTTP create rejects oversize with 400;
+  // model evidence over the cap fails validation before registering.)
+  const truncated = rawContent.length > ARTIFACT_CONTENT_CAP;
+  let cleanContent = rawContent.slice(0, ARTIFACT_CONTENT_CAP);
+  let cleanSummary = String(summary || "").slice(0, 2000);
+  // Never store prose as an .html body (legacy 896-byte stub): move it to
+  // summary, leave content empty, flag summary-only honestly.
+  if (cleanContent && isSummaryStub({ name: cleanName, content: cleanContent })) {
+    if (!cleanSummary) cleanSummary = cleanContent.slice(0, 2000);
+    cleanContent = "";
+  }
   const prior = store.all("artifacts", (a) => a.name === cleanName && (a.missionId || null) === missionId)
     .sort((a, b) => (a.version || 1) - (b.version || 1));
   const parent = prior[prior.length - 1] || null;
@@ -18,11 +32,13 @@ export function registerArtifact(store, { name, content = "", summary = "", miss
     // Sprint P1: summary is its OWN field, never the file body. A
     // summary-only artifact has empty content + summaryOnly, so preview
     // and download say so instead of serving the summary as the file.
-    summary: String(summary || "").slice(0, 2000), summaryOnly: !cleanContent,
+    summary: cleanSummary, summaryOnly: !cleanContent,
     missionId, projectId, factory, producer, status,
     version: (parent?.version || 0) + 1, parentId: parent?.id || null,
     sha256: createHash("sha256").update(cleanContent).digest("hex"),
     bytes: Buffer.byteLength(cleanContent),
+    ...(truncated ? { truncated: true, originalChars: rawContent.length,
+      truncateWarning: `artifact body truncated at ${ARTIFACT_CONTENT_CAP} characters (original ${rawContent.length}) — stored file is incomplete` } : {}),
   });
 }
 // Audit fix (2026-12-28): a full HTML/app artifact is thousands of chars —
@@ -92,10 +108,65 @@ export function registerEvidenceArtifacts(store, mission, evidence) {
   evidence.artifactRefs = refs;
   return registered;
 }
-export const publicArtifact = ({ content, ...a }) => ({ ...a,
-  hasContent: Boolean(content) && !a.summaryOnly,
-  summaryOnly: a.summaryOnly ?? !content,
-  bytes: a.bytes ?? Buffer.byteLength(content || "") });
+export const publicArtifact = ({ content, ...a }) => {
+  const stub = isSummaryStub({ ...a, content });
+  return { ...a,
+    hasContent: Boolean(content) && !stub,
+    summaryOnly: stub,
+    summary: a.summary || (stub && content ? String(content).slice(0, 2000) : a.summary || ""),
+    bytes: a.bytes ?? Buffer.byteLength(content || "") };
+};
+// Salvage a real HTML document the model emitted outside the artifact
+// content field (summary/evidence prose, raw reply around the JSON).
+// Only a complete <html>...</html> document counts — never invent a body.
+export function extractHtmlBody(text) {
+  const s = String(text || "");
+  const start = s.search(/<!doctype\s+html|<html[\s>]/i);
+  if (start < 0) return null;
+  const end = s.toLowerCase().lastIndexOf("</html>");
+  if (end <= start) return null;
+  const html = s.slice(start, end + "</html>".length).trim();
+  return html.length >= 200 ? html : null;
+}
+export function artifactHasRealBody(a) {
+  const entry = normalizeArtifactEntry(a);
+  return typeof entry.content === "string" && entry.content.trim().length > 0
+    && !isSummaryStub({ name: entry.name, content: entry.content });
+}
+export function salvageArtifactBodies(evidence, rawText = null) {
+  if (!evidence || !Array.isArray(evidence.artifacts)) return evidence;
+  if (evidence.artifacts.some(artifactHasRealBody)) return evidence;
+  const candidates = [rawText, evidence.summary, ...(evidence.evidence || []),
+    ...evidence.artifacts.map((a) => typeof a === "string" ? a : a?.content || a?.summary || "")];
+  for (const c of candidates) {
+    const html = extractHtmlBody(c);
+    if (html) {
+      evidence.artifacts = [{ name: "index.html", content: html,
+        summary: String(evidence.summary || "Built page").slice(0, 500) },
+        ...evidence.artifacts.filter((a) => normalizeArtifactEntry(a).name !== "index.html")];
+      evidence.artifactBodySalvaged = true;
+      return evidence;
+    }
+  }
+  return evidence;
+}
+// Build deliverable gate: a build mission may not claim "done" with only
+// a name/summary artifact. That is exactly how a 26,775-byte claim became
+// an 896-byte stub in verify. Blocked (repair path) instead of verify.
+export function deliverableErrors(mission, evidence) {
+  if (!mission || !evidence || !["done", "partial"].includes(evidence.status)) return [];
+  const build = isBuildRequest(mission.objective) || isBuildRequest(mission.title)
+    || (mission.factory === "code" && /\b(landing page|website|web ?app|html|page)\b/i.test(`${mission.title} ${mission.objective}`));
+  if (!build) return [];
+  const arts = Array.isArray(evidence.artifacts) ? evidence.artifacts : [];
+  // Partial build with ZERO artifacts is not a partial deliverable — it is
+  // no deliverable. Blocked (repair path), never verify.
+  if (evidence.status === "partial" && arts.length === 0)
+    return ["partial build deliverable missing: status partial but artifacts[] is empty — a build mission must return at least the real file body built so far, or status blocked naming what is missing"];
+  if (evidence.status === "partial") return [];
+  if (arts.some(artifactHasRealBody)) return [];
+  return ["build deliverable missing: status done but no artifact contains the real file body (only name/summary). Return artifacts:[{name:\"index.html\",content:\"FULL HTML\",summary:\"...\"}] — a summary claiming bytes is not the deliverable"];
+}
 import { selectSkills, skillsGuidanceBlock } from "../skills/backend.js";
 import { routeSkillsForTask, skillGuidanceBlock as routedSkillBlock } from "../skill-loader/backend.js";
 // ---- context pack + evidence contract ------------------------------------
@@ -215,7 +286,7 @@ export function buildContextPack(store, mission, env = process.env) {
     outputContract: `Reply with ONLY a JSON object: {"status":"done|partial|blocked","summary":"...","artifacts":[{"name":"index.html","content":"FULL artifact body — complete file content, never a placeholder or summary of it","summary":"one line"}],"evidence":["observable proof"],"risks":["..."],"next":"one next step or none","skills_applied":[${skills.map((x) => `{"skill":${JSON.stringify(x.name)},"how":"how this skill changed the output"}`).join(",")}] } — artifacts MUST contain the real deliverable body in content (a full HTML/app file is expected and accepted, up to 200000 characters per artifact; short name-only strings only when there is truly no body). skills_applied MUST list exactly the injected skills above, each with how it affected the result.`,
   };
 }
-export function validateEvidence(ev, expectedSkills = null) {
+export function validateEvidence(ev, expectedSkills = null, mission = null) {
   const errors = [];
   if (!ev || typeof ev !== "object") return { ok: false, errors: ["evidence is not an object"] };
   if (!["done", "partial", "blocked"].includes(ev.status)) errors.push("status must be done|partial|blocked");
@@ -278,6 +349,7 @@ export function validateEvidence(ev, expectedSkills = null) {
         errors.push(`skills_applied must match injected skills exactly (injected: ${want.join(", ")}; reported: ${got.join(", ") || "none"})`);
     }
   }
+  errors.push(...deliverableErrors(mission, ev));
   return { ok: errors.length === 0, errors };
 }
 // Repair only mechanical JSON damage a model commonly produces: trailing

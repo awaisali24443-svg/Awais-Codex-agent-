@@ -10,7 +10,13 @@ import { createHash } from "node:crypto";
 export const isHtmlName = (name) => /\.html?$/i.test(String(name || ""));
 export const looksHtml = (body) => /<!doctype html|<html[\s>]/i.test(String(body || "").slice(0, 2000));
 export const artifactKind = (a) => (isHtmlName(a?.name) || looksHtml(a?.content)) ? "html" : "text";
-export const hasBody = (a) => typeof a?.content === "string" && a.content.length > 0 && !a.summaryOnly;
+// Legacy stub (pre-sprint v7, 896 bytes): prose summary was stored AS
+// content of an .html artifact. An HTML-named artifact whose content is
+// not HTML is summary-only, whatever summaryOnly says — preview/download
+// must refuse it instead of rendering prose as the page.
+export const isSummaryStub = (a) => Boolean(a?.summaryOnly) || !String(a?.content || "").trim()
+  || (isHtmlName(a?.name) && !looksHtml(a.content) && !/<(body|main|section|div|h1)[\s>]/i.test(String(a.content || "")));
+export const hasBody = (a) => typeof a?.content === "string" && a.content.length > 0 && !isSummaryStub(a);
 export const formatBytes = (n) => {
   const b = Number(n) || 0;
   if (b < 1024) return `${b} B`;
@@ -88,15 +94,34 @@ export function buildZip(files) { // [{name, content(string|Buffer)}]
 export function exportBundle(store, { missionId = null, projectId = null } = {}) {
   const arts = store.all("artifacts", (a) =>
     (missionId && a.missionId === missionId) || (projectId && a.projectId === projectId));
-  const latest = new Map();
-  for (const a of arts) if (!latest.has(a.name) || (a.version || 1) > (latest.get(a.name).version || 1)) latest.set(a.name, a);
-  const files = [], warnings = [];
-  for (const a of latest.values()) {
-    if (hasBody(a)) files.push({ name: exportFilename(a), content: a.content, bytes: Buffer.byteLength(a.content), version: a.version });
-    else warnings.push(`${a.name} v${a.version || 1}: summary-only, no file body stored — not exported.`);
+  // Latest version WITH a body per name wins; a newer summary-only version
+  // is a warning, never a reason to export a stub or drop the real file.
+  const byName = new Map();
+  for (const a of arts) { if (!byName.has(a.name)) byName.set(a.name, []); byName.get(a.name).push(a); }
+  const files = [], warnings = [], usedNames = new Set();
+  for (const [name, versions] of byName) {
+    const sorted = [...versions].sort((x, y) => (y.version || 1) - (x.version || 1));
+    const a = sorted.find(hasBody);
+    if (!a) { warnings.push(`${name} v${sorted[0].version || 1}: summary-only, no file body stored — not exported.`); continue; }
+    if ((sorted[0].version || 1) > (a.version || 1))
+      warnings.push(`${name}: newest v${sorted[0].version} is summary-only — exported v${a.version || 1} with a real body instead.`);
+    // Filename collision after sanitizing ("a b.txt" vs "a_b.txt", or an
+    // artifact literally named README.md): disambiguate, never overwrite
+    // silently inside the ZIP.
+    let fileName = exportFilename(a);
+    if (usedNames.has(fileName.toLowerCase())) {
+      const dot = fileName.lastIndexOf(".");
+      const stem = dot > 0 ? fileName.slice(0, dot) : fileName, ext = dot > 0 ? fileName.slice(dot) : "";
+      let n = 2; while (usedNames.has(`${stem}-${n}${ext}`.toLowerCase())) n++;
+      warnings.push(`${name}: export filename ${fileName} already used in this bundle — exported as ${stem}-${n}${ext}.`);
+      fileName = `${stem}-${n}${ext}`;
+    }
+    usedNames.add(fileName.toLowerCase());
+    files.push({ name: fileName, content: a.content, bytes: Buffer.byteLength(a.content), version: a.version });
   }
-  if (!files.some((f) => f.name === "README.md"))
-    files.push({ name: "README.md", bytes: 0, version: null, content:
+  if (!usedNames.has("readme.md")) usedNames.add("readme.md");
+  else warnings.push("README.md is an artifact in this bundle — export manifest saved as WAIS-EXPORT.md.");
+  files.push({ name: files.some((f) => f.name === "README.md") ? "WAIS-EXPORT.md" : "README.md", bytes: 0, version: null, content:
       `# WAIS Studio export\n\nFiles:\n${files.map((f) => `- ${f.name} (${formatBytes(f.bytes)}, v${f.version})`).join("\n") || "- (none)"}\n` +
       (warnings.length ? `\nWarnings:\n${warnings.map((w) => `- ${w}`).join("\n")}\n` : "") });
   for (const f of files) if (!f.bytes) f.bytes = Buffer.byteLength(f.content);
@@ -109,13 +134,24 @@ export const deploymentsOf = (store, artifactId) =>
   (store.data.deployments || []).filter((d) => d.artifactId === artifactId)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
 function recordDeploy(store, rec) {
-  if (!store.data.deployments) store.data.deployments = [];
-  const full = { id: `dep-${createHash("sha256").update(JSON.stringify(rec) + Date.now()).digest("hex").slice(0, 12)}`,
-    createdAt: new Date().toISOString(), liveUrl: null, logs: [], ...rec };
+  if (!Array.isArray(store.data.deployments)) store.data.deployments = [];
+  const full = { liveUrl: null, logs: [], ...rec };
+  // deployments is a real collection now: store.insert gives id/createdAt
+  // and the Postgres merge unions records by id (previously a loose array
+  // outside COLLECTIONS was overwritten whole on cross-instance merge).
+  if (typeof store.insert === "function") return store.insert("deployments", full);
+  full.id = `dep-${createHash("sha256").update(JSON.stringify(rec) + Date.now()).digest("hex").slice(0, 12)}`;
+  full.createdAt = new Date().toISOString();
   store.data.deployments.push(full);
   if (typeof store.save === "function") store.save();
   return full;
 }
+// Unique repo per artifact id (two index.html artifacts must never share
+// wais-preview-index and overwrite each other) + ownership marker in the
+// repo description, checked before any reuse.
+export const previewRepoName = (artifact) =>
+  `wais-preview-${String(artifact.name).replace(/\.[a-z0-9]+$/i, "").replace(/[^\w-]+/g, "-").toLowerCase().slice(0, 40) || "artifact"}-${String(artifact.id).replace(/[^a-z0-9]/gi, "").toLowerCase().slice(0, 12)}`;
+export const previewRepoMarker = (artifact) => `WAIS Studio preview deploy: artifact ${artifact.id}`;
 // approval MUST be explicit (approved === true) — the UI approval step.
 // github: injected client (createRepo/getRepo/upsertFile/enablePages) or
 // null when GITHUB_TOKEN is not configured.
@@ -137,13 +173,23 @@ export async function deployArtifact(store, artifact, { approved = false, github
       bundle: { files: bundle.files, bytes: bundle.bytes, warnings: bundle.warnings },
       note: "Set GITHUB_TOKEN on the server, then Deploy again for a real live URL. No URL is claimed until Pages confirms." });
   }
-  const repoName = `wais-preview-${String(artifact.name).replace(/\.[a-z0-9]+$/i, "").replace(/[^\w-]+/g, "-").toLowerCase().slice(0, 40) || "artifact"}`;
+  const repoName = previewRepoName(artifact);
+  const marker = previewRepoMarker(artifact);
   try {
     let repo;
-    try { repo = await github.getRepo(owner, repoName); logs.push(`repo ${owner}/${repoName} exists`); }
-    catch (e) {
+    try {
+      repo = await github.getRepo(owner, repoName);
+      if (repo.description !== marker) {
+        // Existing repo is not provably this artifact's — never overwrite it.
+        logs.push(`repo ${owner}/${repoName} exists but ownership marker mismatch (description is not "${marker}") — refusing to overwrite`);
+        return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
+          status: "failed", target: "github-pages", repo: `${owner}/${repoName}`, liveUrl: null, logs,
+          error: `repo ownership check failed for ${owner}/${repoName}: existing repo was not created for this artifact — nothing was overwritten` });
+      }
+      logs.push(`repo ${owner}/${repoName} exists (ownership marker verified)`);
+    } catch (e) {
       if (e.githubStatus !== 404) throw e;
-      repo = await github.createRepo({ name: repoName, description: "WAIS Studio preview deploy", private: false, autoInit: true });
+      repo = await github.createRepo({ name: repoName, description: marker, private: false, autoInit: true });
       logs.push(`created public repo ${owner}/${repoName} (Pages needs public on free plan)`);
     }
     const path = isHtmlName(artifact.name) ? "index.html" : exportFilename(artifact);
@@ -151,8 +197,17 @@ export async function deployArtifact(store, artifact, { approved = false, github
       message: `WAIS Studio deploy ${artifact.name} v${artifact.version || 1}`, branch: repo.defaultBranch || "main" });
     logs.push(`pushed ${path} commit ${up.commitSha || "?"}`);
     const pages = await github.enablePages(owner, repoName, { branch: repo.defaultBranch || "main", path: "/" });
-    const liveUrl = pages.htmlUrl || `https://${owner}.github.io/${repoName}/`;
-    logs.push(`GitHub Pages enabled: ${liveUrl} (first build can take a minute)`);
+    const liveUrl = typeof pages?.htmlUrl === "string" && /^https:\/\//i.test(pages.htmlUrl) ? pages.htmlUrl : null;
+    if (!liveUrl) {
+      // Pages did not confirm a URL: pushed, but NOT live and no invented
+      // github.io URL is claimed.
+      logs.push("GitHub Pages enable returned no confirmed URL — site is not claimed live; check Pages settings / first build, then Deploy again");
+      return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
+        status: "pages-pending", target: "github-pages", repo: `${owner}/${repoName}`,
+        commitSha: up.commitSha || null, liveUrl: null, logs,
+        note: "Files pushed to the preview repo, but GitHub Pages has not confirmed a live URL yet. No URL is claimed until Pages confirms." });
+    }
+    logs.push(`GitHub Pages confirmed: ${liveUrl} (first build can take a minute)`);
     return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
       status: "live", target: "github-pages", repo: `${owner}/${repoName}`,
       commitSha: up.commitSha || null, liveUrl, logs });

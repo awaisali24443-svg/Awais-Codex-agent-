@@ -4,7 +4,7 @@
  "framework": null,
  "functions": {
   "api/index.js": {
-   "includeFiles": "{public/**,data/skills.json,modules/**}",
+   "includeFiles": "{public/**,data/skills.json,data/skills_registry.json,skills/*.md,modules/**}",
    "maxDuration": 60
   }
  },

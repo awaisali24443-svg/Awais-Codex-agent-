@@ -7,11 +7,11 @@ import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { redactSecrets } from "../security/backend.js";
 
-export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe", "missionEvents", "idempotencyKeys"];
+export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe", "missionEvents", "idempotencyKeys", "deployments"];
 // Growth caps (BF-14/audit): bounded collections trim oldest; missions/
 // projects/quota are never auto-deleted (data loss worse than growth).
-export const COLLECTION_CAPS = { checkpoints: 1000, artifacts: 1000, whatsappDedupe: 20000, serviceRequests: 1000, missionEvents: 5000, idempotencyKeys: 5000 };
-export const emptyState = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {}, whatsappAgentKeyHint: null, whatsappAgentKeyCipher: null, whatsappAgentState: null, circuitBreakers: {} } });
+export const COLLECTION_CAPS = { checkpoints: 1000, artifacts: 1000, whatsappDedupe: 20000, serviceRequests: 1000, missionEvents: 5000, idempotencyKeys: 5000, deployments: 1000 };
+export const emptyState = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {}, whatsappAgentKeyHint: null, whatsappAgentKeyCipher: null, whatsappAgentState: null, circuitBreakers: {}, agentKeys: {} } });
 const empty = emptyState;
 // Coerce any loaded document (JSON file or Postgres jsonb) into full shape.
 export function normalizeState(raw) {
@@ -241,8 +241,24 @@ export function mergeStates(base, local, remote) {
     const cap = COLLECTION_CAPS[coll];
     if (cap && out[coll].length > cap) out[coll] = out[coll].slice(-cap);
   }
-  for (const k of Object.keys(local.settings || {})) {
-    if (!same(local.settings[k], base.settings?.[k])) out.settings[k] = clone(local.settings[k]);
+  // Settings merge per SUB-key for object-valued settings (agentKeys,
+  // factoryModels, factoryVoice, circuitBreakers, voice, whatsappAgentState):
+  // two instances saving different agents' keys concurrently must both
+  // survive — whole-object last-writer-wins silently dropped one key.
+  // A locally deleted sub-key (agent key cleared) deletes; untouched
+  // sub-keys keep the remote value.
+  const isPlain = (v) => v && typeof v === "object" && !Array.isArray(v);
+  for (const k of new Set([...Object.keys(local.settings || {}), ...Object.keys(base.settings || {})])) {
+    const l = local.settings?.[k], b = base.settings?.[k];
+    if (same(l, b)) continue;
+    if (isPlain(l) && (isPlain(b) || b == null) && isPlain(out.settings[k])) {
+      const merged = { ...out.settings[k] };
+      for (const sub of new Set([...Object.keys(l), ...Object.keys(b || {})])) {
+        if (same(l[sub], b?.[sub])) continue; // untouched locally: remote stands
+        if (l[sub] === undefined) delete merged[sub]; else merged[sub] = clone(l[sub]);
+      }
+      out.settings[k] = merged;
+    } else out.settings[k] = clone(l);
   }
   return out;
 }

@@ -42,7 +42,7 @@ test("vercel: handler /healthz + /api/state open access in-process", async () =>
   const health = await invoke("/api/index.js?__path=/healthz", { headers: { "x-access-key": "test-access" } });
   assert.equal(health.status, 200);
   const h = JSON.parse(health.body);
-  assert.deepEqual(h, { ok: true, service: "beast-factory" }, "healthz liveness only");
+  assert.deepEqual(h, { ok: true, service: "beast-factory", skillRegistryLoaded: 25 }, "healthz liveness only");
 
   const open = await invoke("/api/index.js?__path=/api/state");
   assert.equal(open.status, 200, "open access: no key needed");

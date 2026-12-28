@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import { Store, today } from "../modules/storage/backend.js";
 import { redactSecrets, createRateLimiter } from "../modules/security/backend.js";
 import { NeonStore, redactDbError } from "../modules/storage/backend.js";
-import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP, workerRepairEligible, WORKER_REPAIR_CAP } from "../modules/missions/backend.js";
+import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP, workerRepairEligible, WORKER_REPAIR_CAP, isPlanningMission, isStalePlanning, isLeaseExpired } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice, modelById, apiModelFor } from "../modules/models/backend.js";
 import { planTask, deterministicPlan, callPlannerModel } from "../modules/planner/backend.js";
@@ -21,10 +21,11 @@ import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMissi
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover, pushProjectArtifactsToGitHub, classifyWorkerBlocker, workerRepairContext } from "../modules/pipeline/backend.js";
 import { githubConfigured, githubStatus, redactGithubError, createGitHubClient } from "../modules/github/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
-import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
+import { registerArtifact, publicArtifact, ARTIFACT_CONTENT_CAP } from "../modules/evidence/backend.js";
+import { registryStatus } from "../modules/skill-loader/backend.js";
 import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf } from "../modules/preview-deploy/backend.js";
 import { runTrace, evalChecklist, finalReportMarkdown } from "../modules/evals/backend.js";
-import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent } from "../modules/reliability/backend.js";
+import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent, recordProviderOutcome, estimateCostUsd, AUTONOMY_CAPS } from "../modules/reliability/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
 // 503, unexpected 500 (never masquerade as 400), every error a request id.
 export function httpStatusForError(e) {
@@ -112,14 +113,18 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     run: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_RUN_PER_MIN", 30) }),
     push: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_PUSH_PER_MIN", 10) }),
     waPoll: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_WA_POLL_PER_MIN", 30) }),
+    planner: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_PLANNER_PER_MIN", 30) }),
   };
   const expensiveOp = (method, path) => {
     if (method !== "POST") return null;
+    // Planner POST spends provider calls (ladder) — rate-limited like run.
+    if (path === "/api/missions") return "planner";
     if (path === "/api/run-next" || /^\/api\/projects\/[\w-]+\/run-pipeline$/.test(path)
       || /^\/api\/missions\/[\w-]+\/poll$/.test(path)
       || /^\/api\/factories\/[a-z-]+\/(run|request-service)$/.test(path)
       || path === "/api/team/requests" || /^\/api\/team\/requests\/[\w-]+\/execute$/.test(path)) return "run";
-    if (/^\/api\/projects\/[\w-]+\/github-push$/.test(path)) return "push";
+    if (/^\/api\/projects\/[\w-]+\/github-push$/.test(path)
+      || /^\/api\/artifacts\/[\w-]+\/(deploy|rollback|regenerate)$/.test(path)) return "push";
     if (path === "/api/whatsapp/agent/poll") return "waPoll";
     return null;
   };
@@ -131,6 +136,108 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     const { lease, ...rest } = m;
     return { ...rest, lease: lease ? { owner: lease.owner, fence: lease.fence, expiresAt: lease.expiresAt, heartbeatAt: lease.heartbeatAt } : null };
   };
+  // ---- Hydrogen planner (shared: new task + stale-planning replan) ----
+  // Ledger row is inserted BEFORE each provider call (status dispatched)
+  // and updated after (spent + outcome): a killed function mid-call still
+  // leaves the spend recorded — never lost, never double-counted on retry
+  // (unique key per attempt). Breaker records planner + fallback outcomes
+  // for real provider attempts only (quota-cap/no-key throws are not
+  // provider failures). 400/401/403 stop the ladder (planner module).
+  const planningInFlight = new Set();
+  async function planMission(mission, { requestedFactory = "main-office", objective, context = "" } = {}) {
+    if (planningInFlight.has(mission.id)) return { mission: store.get("missions", mission.id) || mission, plan: mission.plan || null, replanned: false, inFlight: true };
+    planningInFlight.add(mission.id);
+    try {
+      mission = store.update("missions", mission.id, { submission: { state: "planning", at: new Date().toISOString() } }) || mission;
+      try { await store.flush(); } catch {}
+      broadcast("mission", mission);
+      const planSkills = selectSkills(store, "main-office", objective);
+      const { key } = resolveApiKey(store, env);
+      const plannerAttempts = [];
+      const providerAttempts = new Set();
+      const onAttempt = (modelId, ok) => {
+        if (!providerAttempts.has(modelId)) return; // no provider call was made
+        recordProviderOutcome(store, modelId, ok);
+      };
+      let plan;
+      try {
+        if (effectiveMock()) {
+          plan = deterministicPlan({ objective, factories: FACTORIES, skills: planSkills, used: "mock", requestedFactory });
+        } else if (!key) {
+          plan = await planTask({ objective, factories: FACTORIES, skills: planSkills, requestedFactory, onAttempt,
+            maxModelCalls: AUTONOMY_CAPS.maxModelCalls,
+            callModel: async () => { throw new Error("key not configured: set GEMINI_API_KEY on the server (one global key for all factories)"); } });
+        } else {
+          const startedAt = Date.now();
+          plan = await planTask({ objective, factories: FACTORIES, skills: planSkills, requestedFactory, onAttempt,
+            maxModelCalls: AUTONOMY_CAPS.maxModelCalls,
+            callModel: async (modelId, prompt) => {
+              const entry = modelById(modelId);
+              const pf = engine.preflight(entry.lane, 1);
+              if (!pf.ok) throw new Error(pf.reason);
+              if (entry.rpd) {
+                const seen = new Set();
+                const usedToday = store.all("quotaLedger", (q) => q.day === today() && q.status !== "released"
+                    && (q.modelId === modelId || q.model === apiModelFor(entry, env)))
+                  .filter((q) => { const k = q.idempotencyKey || q.id; if (seen.has(k)) return false; seen.add(k); return true; }).length;
+                if (usedToday >= entry.rpd)
+                  throw new Error(`model quota cap: ${modelId} already used ${usedToday}/${entry.rpd} requests today`);
+              }
+              const remainingMs = AUTONOMY_CAPS.deadlineMs - (Date.now() - startedAt);
+              if (remainingMs < 3000) throw new Error("planner time budget exhausted in this request window");
+              // BEFORE the call: durable ledger row (counts toward caps).
+              const seq = store.all("quotaLedger", (q) => q.plannerMissionId === mission.id).length + 1;
+              const estTokens = Math.ceil(objective.length / 4) + 2000;
+              const row = store.insert("quotaLedger", {
+                missionId: null, plannerMissionId: mission.id, kind: "planner",
+                lane: entry.lane, modelId, model: apiModelFor(entry, env), modelRpd: entry.rpd || null,
+                units: 1, day: today(), status: "dispatched", phase: "dispatched", requestNumber: null,
+                reason: `planner: Hydrogen plan attempt ${seq} (${modelId})`,
+                idempotencyKey: `quota:planner:${mission.id}:${seq}:${modelId}`,
+                estTokens, estCostUsd: estimateCostUsd(estTokens, env),
+                dispatchedAt: new Date().toISOString(),
+              });
+              plannerAttempts.push(modelId);
+              providerAttempts.add(modelId);
+              try { await store.flush(); } catch {} // spend survives a kill mid-call
+              try {
+                const text = await callPlannerModel({ apiKey: key, modelId, prompt, fetchImpl, env,
+                  timeoutMs: Math.min(30000, remainingMs - 2000) });
+                store.update("quotaLedger", row.id, { status: "spent", phase: "confirmed", outcome: "provider_ok" });
+                return text;
+              } catch (e) {
+                store.update("quotaLedger", row.id, { status: "spent", phase: "failed", outcome: "provider_error",
+                  error: redactSecrets(e.message).slice(0, 200) });
+                throw e;
+              }
+            } });
+        }
+      } catch (e) {
+        plan = deterministicPlan({ objective, factories: FACTORIES, skills: planSkills,
+          requestedFactory, fallbacks: [{ model: "hydrogen", error: `planner crashed: ${redactSecrets(e.message).slice(0, 200)}` }] });
+      }
+      const lead = plan.steps.find((s) => s.owner !== "main-office")?.owner;
+      const leadFactory = lead && factoryBySlug(lead) ? lead : "main-office";
+      const planNote = `PLAN SUMMARY (planner: ${plan.planner.used}): ${plan.summary}`;
+      const baseContext = String(context || "").split("\n\nPLAN SUMMARY")[0].replace(/^PLAN SUMMARY.*$/s, "");
+      const nextContext = baseContext ? `${baseContext}\n\n${planNote}`.slice(0, 20000) : planNote.slice(0, 20000);
+      const freshMission = store.get("missions", mission.id);
+      mission = store.update("missions", mission.id, {
+        plan, submission: { state: "planned", at: new Date().toISOString(), plannerUsed: plan.planner.used },
+        ...(freshMission.status === "queued"
+          ? { factory: leadFactory, lane: factoryBySlug(leadFactory).lane, context: nextContext } : {}),
+      });
+      appendMissionEvent(store, mission.id, "planned", {
+        requested: plan.planner.requested, used: plan.planner.used,
+        fallbacks: plan.planner.fallbacks.map((f) => f.model),
+        leadFactory, requestedFactory, skills: plan.skills, steps: plan.steps.length,
+        plannerCalls: plannerAttempts.length });
+      store.log("mission.planned", { missionId: mission.id, used: plan.planner.used,
+        fallbacks: plan.planner.fallbacks.map((f) => f.model), leadFactory, skills: plan.skills });
+      broadcast("mission", mission);
+      return { mission, plan, plannerAttempts, replanned: true };
+    } finally { planningInFlight.delete(mission.id); }
+  }
   // Per-agent API keys (2026-12-28): ORGANIZATION-ONLY. A key can be saved
   // per factory (encrypted, hint shown) so Awais can keep his keys sorted,
   // but resolveApiKey is UNCHANGED — one global/env key runs everything,
@@ -160,7 +267,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   const reqCtx = new AsyncLocalStorage(); // declared before onTransition uses it at runtime
   const json = async (res, code, obj, extraHeaders = {}) => {
     const pending = reqCtx.getStore()?.pendingWhatsApp;
-    if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && pending?.size)
+    // Ack-fast (WhatsApp webhook): never await pending work here — that
+    // defeated the 202 ack and made Meta retry/timeout.
+    if (reqCtx.getStore() && !reqCtx.getStore().ackFast && reqCtx.getStore().method !== "GET" && pending?.size)
       await Promise.allSettled([...pending]);
     if (reqCtx.getStore() && reqCtx.getStore().method !== "GET" && code < 400) {
       try { await store.flush(); }
@@ -209,7 +318,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
         // Liveness only: no diagnostics/config/metrics leak on an open
         // app (former authed-diagnostics + key-oracle removed with auth).
-        return json(res, 200, { ok: true, service: "beast-factory" });
+        return json(res, 200, { ok: true, service: "beast-factory", skillRegistryLoaded: registryStatus().loaded });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
@@ -249,6 +358,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return res.end(challenge);
       }
       if (path === WHATSAPP_WEBHOOK_PATH && req.method === "POST") {
+        if (reqCtx.getStore()) reqCtx.getStore().ackFast = true; // json() must not await pending work
         const raw = await rawBody(req);
         // Fail closed (Helium defect): without WHATSAPP_APP_SECRET anyone
         // could spoof webhook POSTs. Explicit dev flag is the only bypass.
@@ -290,7 +400,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         inFlightByIp.set(ip, (inFlightByIp.get(ip) || 0) + 1);
         let released = false;
         const release = () => { if (!released) { released = true; const n = (inFlightByIp.get(ip) || 1) - 1; n > 0 ? inFlightByIp.set(ip, n) : inFlightByIp.delete(ip); } };
-        res.on("finish", release); res.on("close", release);
+        res.on?.("finish", release); res.on?.("close", release);
       }
       try { await store.refresh(); } // latest Postgres document, every request
       catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
@@ -359,7 +469,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return json(res, 200, {
           factories: FACTORIES, lanes: LANES, quota: engine.quotaMeters(),
           approvals: store.all("approvals"),
-          server: { serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral() },
+          server: { serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), skillRegistry: registryStatus() },
           models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
           effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])),
           // Latest 200 missions only (board shows newest 20/column anyway);
@@ -402,6 +512,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const b = await body(req);
         if (typeof b.name !== "string" || !b.name.trim()) return json(res, 400, { error: "artifact name is required" });
         if (b.content != null && typeof b.content !== "string") return json(res, 400, { error: "artifact content must be text" });
+        if (typeof b.content === "string" && b.content.length > ARTIFACT_CONTENT_CAP)
+          return json(res, 400, { error: `artifact content too long (max ${ARTIFACT_CONTENT_CAP} characters) — refusing to silently truncate the file` });
+        if (b.name.trim().length > 200) return json(res, 400, { error: "artifact name too long (max 200 characters)" });
         if (b.projectId != null && (typeof b.projectId !== "string" || !store.get("projects", b.projectId)))
           return json(res, 400, { error: "projectId not found" });
         if (b.missionId != null && (typeof b.missionId !== "string" || !store.get("missions", b.missionId)))
@@ -412,18 +525,45 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           factory: typeof b.factory === "string" ? b.factory : null, producer: "manual", status: "verify" });
         return json(res, 201, { artifact: publicArtifact(a) });
       }
-      const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/(download|versions|bundle|deploy|rollback|deployments))?$/);
+      const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/(download|versions|bundle|deploy|rollback|deployments|regenerate))?$/);
       if (artMatch && (req.method === "GET" || req.method === "POST")) {
         const a = store.get("artifacts", artMatch[1]);
         if (!a) return json(res, 404, { error: "artifact not found" });
         const sub = artMatch[3] || null;
+        if (sub === "regenerate" && req.method === "POST") {
+          const b = await body(req);
+          if (hasBody(a)) return json(res, 409, { error: "artifact already has a real file body — nothing to regenerate" });
+          // Idempotent regenerate: same UI key replays; even without a key,
+          // an already-active regen mission for this artifact is returned
+          // instead of creating a duplicate build.
+          const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey, scope: `regenerate:${a.id}`, payload: {} });
+          if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
+          const activeRegen = store.all("missions", (m) => String(m.idempotencyKey || "").startsWith(`regen:${a.id}:`)
+            && ["queued", "running", "verify"].includes(m.status))[0];
+          if (activeRegen) {
+            const out = { mission: publicMission(activeRegen), artifact: publicArtifact(a), deduplicated: true };
+            completeIdempotency(store, idem.record, out);
+            return json(res, 200, out);
+          }
+          const src = a.missionId ? store.get("missions", a.missionId) : null;
+          const objective = src?.objective || `Rebuild ${a.name} as a complete working file`;
+          const r = engine.createMission({ factory: "code",
+            title: `Regenerate ${a.name}: ${objective}`.slice(0, 200),
+            objective: `Build the complete working artifact again: ${objective}`,
+            context: `Previous artifact ${a.name} v${a.version || 1} is summary-only (no file body stored; summary: ${(a.summary || a.content || "").slice(0, 1000)}). Deliver artifacts:[{name:${JSON.stringify(a.name)},content:"FULL file body",summary:"one line"}]. A summary claiming bytes is a failure.`,
+            idempotencyKey: `regen:${a.id}:${String(b.idempotencyKey || req.headers["idempotency-key"] || Date.now()).slice(0, 80)}` });
+          store.log("artifact.regenerate", { artifactId: a.id, missionId: r.mission.id });
+          const out = { mission: publicMission(r.mission), artifact: publicArtifact(a), deduplicated: r.deduplicated };
+          completeIdempotency(store, idem.record, out);
+          return json(res, r.deduplicated ? 200 : 201, out);
+        }
         if (sub === "versions" && req.method === "GET")
           return json(res, 200, { versions: artifactVersions(store, a) });
         if (sub === "deployments" && req.method === "GET")
           return json(res, 200, { deployments: deploymentsOf(store, a.id) });
         if (sub === "bundle" && req.method === "GET") {
           const bundle = exportBundle(store, { missionId: a.missionId, projectId: a.projectId });
-          if (!bundle.files.some((f) => f.name !== "README.md"))
+          if (!bundle.files.some((f) => !["README.md", "WAIS-EXPORT.md"].includes(f.name)))
             return json(res, 409, { error: "nothing to export: every artifact here is summary-only (no file body).", warnings: bundle.warnings });
           res.writeHead(200, { "content-type": "application/zip",
             "content-disposition": `attachment; filename="wais-export-${a.id.slice(0, 8)}.zip"`,
@@ -432,6 +572,11 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         }
         if ((sub === "deploy" || sub === "rollback") && req.method === "POST") {
           const b = await body(req);
+          // Idempotent deploy: double-tap / retry with the same UI key
+          // replays the recorded deployment, never deploys twice.
+          const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey,
+            scope: `${sub}:${a.id}`, payload: { approved: b.approved === true } });
+          if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
           let github = null, owner = null;
           if (githubConfigured(env)) {
             github = createGitHubClient({ env, fetchImpl });
@@ -443,8 +588,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
               ? await deployArtifact(store, a, { approved: b.approved === true, github, owner })
               : await rollbackDeploy(store, a, { approved: b.approved === true, github, owner });
             broadcast("deploy", { artifactId: a.id, status: rec.status, liveUrl: rec.liveUrl });
-            return json(res, 200, { deployment: rec });
-          } catch (e) { return json(res, httpStatusForError(e), { error: redactGithubError(e, env), ...(e.code ? { code: e.code } : {}) }); }
+            const out = { deployment: rec };
+            completeIdempotency(store, idem.record, out);
+            return json(res, 200, out);
+          } catch (e) { failIdempotency(store, idem.record, e); return json(res, httpStatusForError(e), { error: redactGithubError(e, env), ...(e.code ? { code: e.code } : {}) }); }
         }
         if (req.method !== "GET") return json(res, 404, { error: "not found" });
         if (sub === "download") {
@@ -456,7 +603,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             "cache-control": "no-store", "x-artifact-sha256": a.sha256, ...secHeaders(req) });
           return res.end(a.content);
         }
-        return json(res, 200, { artifact: { ...publicArtifact(a), content: a.content,
+        return json(res, 200, { artifact: { ...publicArtifact(a), content: hasBody(a) ? a.content : "",
           size: formatBytes(a.bytes ?? Buffer.byteLength(a.content || "")),
           previewPath: hasBody(a) ? `/preview/${a.id}` : null,
           versions: artifactVersions(store, a), deployments: deploymentsOf(store, a.id) } });
@@ -507,84 +654,41 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const dedupeKey = b.idempotencyKey ||
           `${requestedFactory}:${b.title.trim().toLowerCase()}:${b.objective.trim().toLowerCase()}:${b.clientId || "personal"}`;
         const dup = store.all("missions", (m) => m.idempotencyKey === dedupeKey)[0];
-        if (dup && (b.idempotencyKey || ["queued", "running", "verify"].includes(dup.status)))
+        if (dup && (b.idempotencyKey || ["queued", "running", "verify"].includes(dup.status))) {
+          // Killed planning resume (P0-4): same-key retry of a STALE
+          // planning mission replans it instead of returning the dead
+          // planning card forever. Fresh planning returns as-is (the
+          // planner is still working in another request).
+          if (dup.status === "queued" && isStalePlanning(dup) && !planningInFlight.has(dup.id)) {
+            const r = await planMission(dup, { requestedFactory, objective: dup.objective, context: dup.context || "" });
+            return json(res, 200, { mission: publicMission(r.mission), deduplicated: true, replanned: true, plan: r.plan });
+          }
           return json(res, 200, { mission: publicMission(dup), deduplicated: true, plan: dup.plan || null });
-        const planSkills = selectSkills(store, "main-office", b.objective); // top 3, relevance-ranked
-        const { key } = resolveApiKey(store, env); // ONE global key, as always
-        const plannerAttempts = []; // real provider calls made, for the ledger
-        let plan;
-        if (effectiveMock()) {
-          plan = deterministicPlan({ objective: b.objective, factories: FACTORIES, skills: planSkills, used: "mock", requestedFactory });
-        } else if (!key) {
-          // No key: ladder records each model as unavailable, deterministic
-          // plan is used and labelled. No provider call is made.
-          plan = await planTask({ objective: b.objective, factories: FACTORIES, skills: planSkills, requestedFactory,
-            callModel: async () => { throw new Error("key not configured: set GEMINI_API_KEY on the server (one global key for all factories)"); } });
-        } else {
-          const startedAt = Date.now();
-          plan = await planTask({ objective: b.objective, factories: FACTORIES, skills: planSkills, requestedFactory,
-            callModel: async (modelId, prompt) => {
-              // Quota honesty: planner calls obey the same lane + per-model
-              // caps as mission calls, checked BEFORE the call. A capped
-              // model is a recorded fallback, never a silent overspend.
-              const entry = modelById(modelId);
-              // Attempts earlier in this ladder are not in the ledger yet
-              // (rows land after mission creation) — count them here so
-              // the ladder can never overshoot a cap it preflighted.
-              const laneAttempts = plannerAttempts.filter((m) => modelById(m)?.lane === entry.lane).length;
-              const pf = engine.preflight(entry.lane, 1 + laneAttempts);
-              if (!pf.ok) throw new Error(pf.reason);
-              if (entry.rpd) {
-                const seen = new Set();
-                const usedToday = store.all("quotaLedger", (q) => q.day === today() && q.status !== "released"
-                    && (q.modelId === modelId || q.model === apiModelFor(entry, env)))
-                  .filter((q) => { const k = q.idempotencyKey || q.id; if (seen.has(k)) return false; seen.add(k); return true; }).length
-                  + plannerAttempts.filter((m) => m === modelId || apiModelFor(modelById(m), env) === apiModelFor(entry, env)).length;
-                if (usedToday >= entry.rpd)
-                  throw new Error(`model quota cap: ${modelId} already used ${usedToday}/${entry.rpd} requests today`);
-              }
-              const remainingMs = 55000 - (Date.now() - startedAt);
-              if (remainingMs < 3000) throw new Error("planner time budget exhausted in this request window");
-              plannerAttempts.push(modelId); // counted even if the call fails
-              return callPlannerModel({ apiKey: key, modelId, prompt, fetchImpl, env,
-                timeoutMs: Math.min(30000, remainingMs - 2000) });
-            } });
         }
-        const lead = plan.steps.find((s) => s.owner !== "main-office")?.owner;
-        const leadFactory = lead && factoryBySlug(lead) ? lead : "main-office";
-        const planNote = `PLAN SUMMARY (planner: ${plan.planner.used}): ${plan.summary}`;
-        const baseContext = b.context || "";
-        const context = baseContext
-          ? `${baseContext}\n\n${planNote}`.slice(0, 20000) : planNote.slice(0, 20000);
-        const r = engine.createMission({ ...b, factory: leadFactory, context, idempotencyKey: dedupeKey });
-        if (r.deduplicated) // lost a race: existing mission + its plan win
-          return json(res, 200, { mission: publicMission(r.mission), deduplicated: true, plan: r.mission.plan || null });
-        const mission = store.update("missions", r.mission.id, { plan });
-        // One quota-ledger row per REAL planner call (failed attempts
-        // included), in the same ledger/caps as mission calls. missionId
-        // is null + plannerMissionId links it, so it counts toward lane
-        // and per-model caps WITHOUT eating the mission's 1-request +
-        // 1-repair allowance (reserveQuota counts rows by missionId).
-        plannerAttempts.forEach((modelId, i) => {
-          const entry = modelById(modelId);
-          store.insert("quotaLedger", {
-            missionId: null, plannerMissionId: mission.id, kind: "planner",
-            lane: entry.lane, modelId, model: apiModelFor(entry, env), modelRpd: entry.rpd || null,
-            units: 1, day: today(), status: "spent", phase: "confirmed", requestNumber: null,
-            reason: `planner: Hydrogen plan for user task (attempt ${i + 1}, used: ${plan.planner.used})`,
-            idempotencyKey: `quota:planner:${mission.id}:${i}:${modelId}`,
-            estTokens: Math.ceil(b.objective.length / 4), estCostUsd: 0,
-          });
-        });
-        appendMissionEvent(store, mission.id, "planned", {
-          requested: plan.planner.requested, used: plan.planner.used,
-          fallbacks: plan.planner.fallbacks.map((f) => f.model),
-          leadFactory, requestedFactory, skills: plan.skills, steps: plan.steps.length,
-          plannerCalls: plannerAttempts.length });
-        store.log("mission.planned", { missionId: mission.id, used: plan.planner.used,
-          fallbacks: plan.planner.fallbacks.map((f) => f.model), leadFactory, skills: plan.skills });
-        broadcast("mission", mission);
-        return json(res, 201, { mission: publicMission(mission), deduplicated: false, plan });
+        // CORE-FLOW FIX (2026-12-28 Noor Coffee silent fail): create +
+        // persist the mission BEFORE the planner call. Previously the
+        // card existed only after up to 55s of planning, so a client
+        // timeout / killed function left NO card, NO error, nothing.
+        // Now the queued card is durable first; planning updates it.
+        const created = engine.createMission({ ...b, factory: requestedFactory,
+          context: b.context || "", idempotencyKey: dedupeKey });
+        if (created.deduplicated) {
+          const existing = created.mission;
+          if (existing.status === "queued" && isStalePlanning(existing) && !planningInFlight.has(existing.id)) {
+            const r = await planMission(existing, { requestedFactory, objective: existing.objective, context: existing.context || "" });
+            return json(res, 200, { mission: publicMission(r.mission), deduplicated: true, replanned: true, plan: r.plan });
+          }
+          return json(res, 200, { mission: publicMission(existing), deduplicated: true, plan: existing.plan || null });
+        }
+        let mission = store.update("missions", created.mission.id,
+          { submission: { state: "planning", at: new Date().toISOString() } });
+        try { await store.flush(); }
+        catch (e) {
+          return json(res, 503, { error: `task saved locally but storage write failed: ${redactDbError(e, env.DATABASE_URL)} — retry with the same submission; it will find this task instead of duplicating`,
+            code: "storage_write_failed", mission: publicMission(mission) });
+        }
+        const planned = await planMission(mission, { requestedFactory, objective: b.objective, context: b.context || "" });
+        return json(res, 201, { mission: publicMission(planned.mission), deduplicated: false, plan: planned.plan });
       }
       if (path === "/api/run-next" && req.method === "POST") {
         const b = await body(req);
@@ -592,17 +696,34 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         // no quota spent. Checked before idempotency so a refused run
         // never leaves a pending idempotency record behind.
         if (typeof b.missionId === "string" && b.missionId) {
-          const existing = store.get("missions", b.missionId);
-          if (existing && existing.status !== "queued"
+          let existing = store.get("missions", b.missionId);
+          if (existing && isPlanningMission(existing) && !isStalePlanning(existing)) {
+            const detail = "Task is still being planned by Hydrogen — the card is saved. Wait for planning to finish, then it runs; if planning died, Run replans it first after 90 seconds (never runs unplanned).";
+            return json(res, 409, { ok: false, reason: "planning_in_progress", code: "planning_in_progress", error: detail, detail, mission: publicMission(existing) });
+          }
+          if (existing && existing.status === "queued" && isStalePlanning(existing) && !planningInFlight.has(existing.id)) {
+            // Plan-first: replan the killed planning, then run below.
+            const planned = await planMission(existing, { requestedFactory: existing.factory, objective: existing.objective, context: existing.context || "" });
+            existing = planned.mission;
+          }
+          if (existing && existing.status !== "queued" && !isLeaseExpired(existing)
             && (!b.factory || existing.factory === b.factory)
             && (typeof b.projectId !== "string" || existing.projectId === b.projectId)) {
             const running = existing.status === "running";
             const reason = running ? "already_running" : "mission_not_queued";
             const detail = running
-              ? "Mission is already running — a second run was not started and no quota was spent. Wait for it to finish, or poll the sandbox if it is an Antigravity build."
-              : `Mission is ${existing.status}, not queued — run only starts queued missions. No run was started and no quota was spent.`;
+              ? "Mission is already running (lease still valid) — a second run was not started and no quota was spent. Wait for it to finish, or poll the sandbox if it is an Antigravity build. If the runner died, Run becomes Reclaim once the lease expires."
+              : `Mission is ${existing.status}, not queued — run only starts queued (or lease-expired running) missions. No run was started and no quota was spent.`;
             return json(res, 409, { ok: false, reason, code: reason, error: detail, detail, mission: publicMission(existing) });
           }
+        } else {
+          // Generic run: a stale-planning queued mission at the head is
+          // replanned first instead of being skipped/run unplanned forever.
+          const stale = store.all("missions", (m) => m.status === "queued" && isStalePlanning(m)
+            && (!b.factory || m.factory === b.factory)
+            && (typeof b.projectId !== "string" || m.projectId === b.projectId)
+            && !planningInFlight.has(m.id))[0];
+          if (stale) await planMission(stale, { requestedFactory: stale.factory, objective: stale.objective, context: stale.context || "" });
         }
         const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey, scope: "run-next", payload: b });
         if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });

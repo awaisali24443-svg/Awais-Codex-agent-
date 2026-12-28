@@ -250,7 +250,9 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 @media(max-width:480px){
   .brand strong{font-size:14px}h1{font-size:21px}.simple-hero h1{font-size:26px}
   .card{padding:14px}.topbar{padding:6px 10px;gap:6px}
-  #keyBadge{display:none}
+  /* Demo/Ready badge stays visible on mobile (was display:none — demo
+     mode was invisible exactly where Awais checks). Shrink, never hide. */
+  #keyBadge{display:inline-flex;max-width:30vw;font-size:11px;padding:3px 7px;white-space:nowrap}
 }
 
 /* ---- 3D design layer (2026-12-27, local) ----
@@ -361,8 +363,13 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 .artifact-row button{flex:0 1 auto;min-height:44px;padding:9px 14px}
 .preview-modal{position:fixed;inset:0;z-index:80;display:grid;place-items:center;padding:14px;background:rgba(0,0,0,.5)}
 .preview-box{background:var(--surface);border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow-float);
-  width:min(860px,100%);max-height:92dvh;display:flex;flex-direction:column;padding:14px;overflow:hidden}
-.preview-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+  width:min(860px,100%);max-height:92dvh;display:flex;flex-direction:column;padding:14px;overflow:auto}
+.preview-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;
+  position:sticky;top:-14px;z-index:2;background:var(--surface);padding:8px 0}
+/* Close always reachable: sticky head + Close pinned in the action row */
+#previewClose{position:sticky;right:0;flex:0 0 auto;min-height:44px;font-weight:700}
+.preview-actions button:disabled,.preview-actions select:disabled{opacity:.45;cursor:not-allowed}
+#staleNote{color:var(--warning);font-weight:600}
 .preview-head strong{overflow-wrap:anywhere;min-width:0}
 .preview-actions{display:flex;gap:8px;flex-wrap:wrap}
 .preview-note{margin:6px 0 10px}
@@ -374,3 +381,6 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 .preview-frame.mobile{width:390px;max-width:100%;margin:0 auto;display:block}
 .preview-deploy{font-size:.9em;word-break:break-all}
 .artifact-row .warn{color:#b45309}
+.submission-card{border-left-color:var(--warning)}
+.submission-card[data-status="failed"]{border-left-color:var(--danger)}
+.submission-card .err{color:var(--danger);font-weight:600;overflow-wrap:anywhere}

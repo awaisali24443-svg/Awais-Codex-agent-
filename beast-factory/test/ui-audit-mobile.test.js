@@ -76,6 +76,6 @@ test("ui-audit: boot smoke — HTML markers served, open access", async () => {
     assert.ok((await cssRes.text()).includes("safe-area-inset-bottom"));
     assert.equal((await fetch(base + "/api/state")).status, 200, "open access, no key");
     const health = await (await fetch(base + "/healthz", { headers: { "x-access-key": "k" } })).json();
-    assert.deepEqual(health, { ok: true, service: "beast-factory" });
+    assert.deepEqual(health, { ok: true, service: "beast-factory", skillRegistryLoaded: 25 });
   } finally { server.close(); }
 });

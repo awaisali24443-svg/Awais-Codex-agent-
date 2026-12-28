@@ -55,13 +55,14 @@
         <p id="voiceState" class="muted" role="status"></p>
         <div class="voice-row" id="voiceConfirmRow" hidden><button type="button" id="voiceConfirmBtn" class="primary small">Confirm voice command</button><button type="button" id="voiceCancelBtn">Cancel</button></div>
         <p class="muted" id="voiceUrduWarn"></p>
-        <button class="primary">Send</button>
+        <button class="primary" id="sendBtn" type="submit">Send</button>
       </form>
       <details class="advanced"><summary>Search past tasks</summary><div class="filter-bar"><label class="sr-only" for="boardFilter">Search tasks</label>
       <input id="boardFilter" type="search" placeholder="Search…">
       <button type="button" id="boardFilterClear" class="small-btn">Clear</button></div></details>
       <div id="board" class="board"></div>
       <p class="muted hidden" id="missionsNote"></p>
+      <p class="muted hidden" id="staleNote" role="status"></p>
     </section>
     </div>
     <div data-panel="projects" class="hidden">
@@ -121,6 +122,7 @@
       <button type="button" id="previewDeploy" class="small-btn">Deploy</button>
       <button type="button" id="previewDownload" class="small-btn">Download</button>
       <button type="button" id="previewClose" class="small-btn">✕ Close</button></span></div>
+    <p class="muted preview-note" id="previewReason" role="status"></p>
     <p class="muted preview-note" id="previewNote">Rendered preview of the stored file. Shareable link opens the same page.</p>
     <p class="preview-deploy hidden" id="previewDeployBox"></p>
     <iframe id="previewFrame" class="preview-frame" sandbox="" title="Artifact preview"></iframe>

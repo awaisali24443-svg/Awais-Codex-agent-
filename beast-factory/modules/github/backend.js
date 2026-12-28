@@ -291,7 +291,7 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
 // route can bypass the gate by calling the module directly.
 export async function pushProjectToGitHub(store, projectId, {
   env = process.env, fetchImpl, owner, repo, branch, files, hasDeployApproval, dryRun = false,
-  missingMissions = [],
+  missingMissions = [], summaryOnly = false, artifactWarnings = [],
 } = {}) {
   const project = store.get("projects", projectId);
   if (!project) { const e = new Error("project not found"); e.statusCode = 404; throw e; }
@@ -322,11 +322,11 @@ export async function pushProjectToGitHub(store, projectId, {
 
   if (dryRun || !githubConfigured(env)) {
     // Honest preview: names exactly what WOULD happen; pushes nothing.
-    const partial = missing.length > 0 || !approved;
+    const partial = missing.length > 0 || !approved || summaryOnly;
     return { dryRun: true, configured: githubConfigured(env), projectId,
-      repo: repoName, branch: branchName, files: paths, partial, missing,
+      repo: repoName, branch: branchName, files: paths, partial, missing, summaryOnly, artifactWarnings,
       ...(!approved ? { deployApprovalMissing: true } : {}),
-      note: (partial ? `partial preview — missing: ${[...(!approved ? ["deploy approval"] : []), ...missing].join("; ")}. ` : "")
+      note: (summaryOnly ? "SUMMARY-ONLY preview - no real artifact file bodies; README/WAIS-ARTIFACTS.md are summaries, not the product. A real push is blocked until real files exist. " : "") + (partial && !summaryOnly ? `partial preview — missing: ${[...(!approved ? ["deploy approval"] : []), ...missing].join("; ")}. ` : "")
         + (githubConfigured(env)
           ? "dry-run preview — nothing pushed"
           : "GITHUB_TOKEN not set on the server — preview only, nothing pushed. Add the PAT to Vercel env GITHUB_TOKEN and redeploy.") };
@@ -370,7 +370,7 @@ export async function pushProjectToGitHub(store, projectId, {
   let pushed, commitSha, atomic = true;
   try {
     const r = await gh.commitFiles(login, repoName, { branch: branchName, files: list,
-      message: `WAIS Studio: ${project.name} — verified artifacts` });
+      message: `WAIS Studio: ${project.name} - ${summaryOnly ? "summary index (no artifact bodies)" : "verified artifact files"}` });
     commitSha = r.commitSha;
     pushed = r.files.map((path) => ({ path, commitSha, atomic: true }));
   } catch (e) {
@@ -387,11 +387,11 @@ export async function pushProjectToGitHub(store, projectId, {
   try {
     pr = await gh.ensurePullRequest(login, repoName, {
       title: `WAIS Studio: ${project.name}`, head: branchName, base: repoInfo.defaultBranch,
-      body: `Verified WAIS Studio artifacts for ${project.name}. QA/security/video/deploy missions verified; deploy approval recorded. Secrets live in server env only.`,
+      body: summaryOnly ? `SUMMARY-ONLY bundle for ${project.name}: no real artifact file bodies included - summaries only, do not merge as a deliverable.` : `Verified WAIS Studio artifact files for ${project.name} (real bodies, latest per name; WAIS-ARTIFACTS.md is the summary index). Spec + deploy approvals recorded; code/QA/security/video/deploy verified. Secrets live in server env only.${artifactWarnings.length ? ` Summary-only, not pushed as files: ${artifactWarnings.join("; ")}` : ""}`,
     });
   } catch (e) { prError = redactGithubError(e, env); }
   const record = { owner: login, repo: repoName, branch: branchName,
-    url: repoInfo.htmlUrl, commitSha, files: paths, atomic, at: new Date().toISOString(),
+    url: repoInfo.htmlUrl, commitSha, files: paths, atomic, summaryOnly, artifactWarnings, at: new Date().toISOString(),
     ...(pr ? { pr } : {}), ...(prError ? { prError } : {}) };
   store.update("projects", projectId, { github: record });
   store.log("github.pushed", { projectId, repo: `${login}/${repoName}`, branch: branchName, commitSha, files: paths.length,
