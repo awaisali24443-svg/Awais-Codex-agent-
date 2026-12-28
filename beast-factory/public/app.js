@@ -327,9 +327,11 @@ function isHtmlArtifact(name, body) {
 function missionArtifacts(m) {
   const registry = (state?.artifacts || []).filter((a) => a.missionId === m.id);
   const names = new Set(registry.map((a) => a.name));
-  const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""}</span>
-    ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><button type="button" data-art-download="${esc(a.id)}">Download</button>`
-      : `<span class="btn-reason">No stored file body for this artifact — preview/download unavailable.</span>`}</div>`);
+  const fmtB = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
+  const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small></span>
+    ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><button type="button" data-art-download="${esc(a.id)}">Download</button><button type="button" data-art-bundle="${esc(a.id)}">ZIP bundle</button><button type="button" data-art-deploy="${esc(a.id)}">Deploy</button>`
+      : `<span class="btn-reason warn">⚠ Summary-only — no file body stored. Preview/download would be a stub; re-run the build.</span>`}</div>`);
+  if (registry.length) rows.push(`<div class="artifact-row"><button type="button" data-mission-report="${esc(m.id)}">Run report (trace + cost + eval)</button></div>`);
   for (const raw of m.evidence?.artifacts || []) {
     const text = String(raw);
     if (names.has(text)) continue;
@@ -358,11 +360,25 @@ function downloadArtifact(name, body) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   toast(`Downloaded ${fileName}.`);
 }
-let previewArtifact = null; // {name, body} currently in the modal
-function openPreview(name, body) {
-  previewArtifact = { name, body };
+let previewArtifact = null; // {id, name, body, versions} currently in the modal
+async function openPreview(name, body, id = null) {
+  previewArtifact = { id, name, body, versions: [] };
   const modal = $("#previewModal"); if (!modal) return;
   $("#previewTitle").textContent = name;
+  const sel = $("#previewVersion"), note = $("#previewNote"), dep = $("#previewDeployBox");
+  if (dep) { dep.classList.add("hidden"); dep.innerHTML = ""; }
+  if (sel) sel.innerHTML = "";
+  if (id) {
+    try {
+      const r = await api(`/api/artifacts/${encodeURIComponent(id)}`);
+      previewArtifact.versions = r.artifact.versions || [];
+      if (sel) sel.innerHTML = previewArtifact.versions.map((v) =>
+        `<option value="${esc(v.id)}" ${v.id === id ? "selected" : ""}>v${esc(v.version)} · ${esc(v.size)} · ${esc(v.diff)}</option>`).join("");
+      if (note) note.textContent = `Rendered preview · ${r.artifact.size} · shareable link: ${location.origin}${r.artifact.previewPath || ""}`;
+      const live = (r.artifact.deployments || []).find((d) => d.liveUrl);
+      if (live && dep) { dep.classList.remove("hidden"); dep.innerHTML = `Live: <a href="${esc(live.liveUrl)}" target="_blank" rel="noopener">${esc(live.liveUrl)}</a>`; }
+    } catch { /* preview still renders from body */ }
+  } else if (note) note.textContent = "Rendered preview of the stored file.";
   const frame = $("#previewFrame"), pre = $("#previewText");
   if (isHtmlArtifact(name, body)) {
     pre.classList.add("hidden"); frame.classList.remove("hidden");
@@ -457,12 +473,27 @@ function render() {
   }));
   document.querySelectorAll("[data-art-preview]").forEach((b) => b.onclick = () => act(async () => {
     const a = (state.artifacts || []).find((x) => x.id === b.dataset.artPreview);
-    openPreview(a?.name || "Artifact", await fetchArtifactBody(b.dataset.artPreview));
+    openPreview(a?.name || "Artifact", await fetchArtifactBody(b.dataset.artPreview), b.dataset.artPreview);
   }, null, b));
   document.querySelectorAll("[data-art-download]").forEach((b) => b.onclick = () => act(async () => {
     const a = (state.artifacts || []).find((x) => x.id === b.dataset.artDownload);
     downloadArtifact(a?.name || "artifact", await fetchArtifactBody(b.dataset.artDownload));
   }, null, b));
+  document.querySelectorAll("[data-art-bundle]").forEach((b) => b.onclick = () => act(async () => {
+    const r = await fetch(`/api/artifacts/${encodeURIComponent(b.dataset.artBundle)}/bundle`);
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `bundle failed (${r.status})`); }
+    const blob = await r.blob(); const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = "wais-export.zip"; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast("ZIP bundle downloaded.");
+  }, null, b));
+  document.querySelectorAll("[data-art-deploy]").forEach((b) => b.onclick = () => act(async () => {
+    const a = (state.artifacts || []).find((x) => x.id === b.dataset.artDeploy);
+    await openPreview(a?.name || "Artifact", await fetchArtifactBody(b.dataset.artDeploy), b.dataset.artDeploy);
+    deployWithApproval(b.dataset.artDeploy);
+  }, null, b));
+  document.querySelectorAll("[data-mission-report]").forEach((b) => b.onclick = () => {
+    window.open(`/api/missions/${encodeURIComponent(b.dataset.missionReport)}/report?format=md`, "_blank", "noopener");
+  });
   document.querySelectorAll("[data-art-preview-inline]").forEach((b) => b.onclick = () => {
     const a = inlineArtifacts.get(b.dataset.artPreviewInline); if (a) openPreview(a.name, a.body);
   });
@@ -480,10 +511,34 @@ function render() {
   renderVoiceSettings();
   updateStatusLine();
 }
+async function deployWithApproval(id) {
+  const box = $("#previewDeployBox");
+  if (box) { box.classList.remove("hidden");
+    box.innerHTML = `Deploy this artifact to a public GitHub Pages site? <button type="button" id="deployApprove" class="small-btn primary">Approve & deploy</button> <button type="button" id="deployCancel" class="small-btn">Cancel</button>`;
+    $("#deployCancel").onclick = () => box.classList.add("hidden");
+    $("#deployApprove").onclick = () => act(async () => {
+      const r = await api(`/api/artifacts/${encodeURIComponent(id)}/deploy`, { method: "POST", body: JSON.stringify({ approved: true }) });
+      const d = r.deployment;
+      box.innerHTML = d.liveUrl ? `Live: <a href="${esc(d.liveUrl)}" target="_blank" rel="noopener">${esc(d.liveUrl)}</a>`
+        : `${esc(d.status)} — ${esc(d.note || (d.logs || []).join(" · "))}`;
+      toast(d.liveUrl ? "Deployed — live URL ready." : `Deploy: ${d.status}`);
+    });
+  }
+}
 const previewModalEl = $("#previewModal");
 if (previewModalEl) {
   $("#previewClose").onclick = closePreview;
   $("#previewDownload").onclick = () => { if (previewArtifact) downloadArtifact(previewArtifact.name, previewArtifact.body); };
+  $("#previewDesktop").onclick = () => $("#previewFrame").classList.remove("mobile");
+  $("#previewMobile").onclick = () => $("#previewFrame").classList.add("mobile");
+  $("#previewRefresh").onclick = () => { if (previewArtifact) openPreview(previewArtifact.name, previewArtifact.body, previewArtifact.id); };
+  $("#previewOpenFull").onclick = () => { if (previewArtifact?.id) window.open(`/preview/${previewArtifact.id}`, "_blank", "noopener"); };
+  $("#previewDeploy").onclick = () => { if (previewArtifact?.id) deployWithApproval(previewArtifact.id); };
+  $("#previewVersion").onchange = (e) => act(async () => {
+    const v = previewArtifact?.versions.find((x) => x.id === e.target.value);
+    openPreview(previewArtifact.name, await fetchArtifactBody(e.target.value), e.target.value);
+    if (v) toast(`Version v${v.version} · ${v.size} · ${v.diff}`);
+  });
   previewModalEl.addEventListener("click", (e) => { if (e.target === previewModalEl) closePreview(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !previewModalEl.classList.contains("hidden")) closePreview(); });
 }

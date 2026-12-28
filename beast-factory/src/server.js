@@ -22,6 +22,8 @@ import { createClientProject, runProjectPipeline, approveGate, createChangeReque
 import { githubConfigured, githubStatus, redactGithubError, createGitHubClient } from "../modules/github/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact } from "../modules/evidence/backend.js";
+import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf } from "../modules/preview-deploy/backend.js";
+import { runTrace, evalChecklist, finalReportMarkdown } from "../modules/evals/backend.js";
 import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent } from "../modules/reliability/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
 // 503, unexpected 500 (never masquerade as 400), every error a request id.
@@ -218,6 +220,22 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
       if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...secHeaders(req) }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "WAIS Studio", short_name: "WAIS Studio", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
+      // Shareable preview (P3): /preview/:artifactId renders the stored
+      // HTML body (never the summary). CSP sandbox: scripts run isolated,
+      // no same-origin access to WAIS Studio.
+      const previewMatch = path.match(/^\/preview\/([\w-]+)$/);
+      if (previewMatch && req.method === "GET") {
+        try { await store.refresh(); } catch {}
+        const a = store.get("artifacts", previewMatch[1]);
+        if (!a) return json(res, 404, { error: "artifact not found" });
+        if (!hasBody(a)) return json(res, 409, { error: "summary-only artifact: no file body to preview. Re-run the build.", summary: a.summary || "" });
+        const isHtml = /\.html?$/i.test(a.name) || /<html[\s>]/i.test(a.content.slice(0, 2000));
+        res.writeHead(200, { "content-type": isHtml ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
+          "cache-control": "no-store",
+          "content-security-policy": "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data: https:",
+          "x-content-type-options": "nosniff" });
+        return res.end(a.content);
+      }
       if (!path.startsWith("/api/")) return json(res, 404, { error: "not found" });
       // WhatsApp webhook: GET = hub challenge against
       // WHATSAPP_VERIFY_TOKEN; POST = HMAC signature (when
@@ -394,20 +412,68 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           factory: typeof b.factory === "string" ? b.factory : null, producer: "manual", status: "verify" });
         return json(res, 201, { artifact: publicArtifact(a) });
       }
-      const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/download)?$/);
-      if (artMatch && req.method === "GET") {
+      const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/(download|versions|bundle|deploy|rollback|deployments))?$/);
+      if (artMatch && (req.method === "GET" || req.method === "POST")) {
         const a = store.get("artifacts", artMatch[1]);
         if (!a) return json(res, 404, { error: "artifact not found" });
-        if (artMatch[2]) {
-          const safeName = a.name.replace(/[^\w.-]+/g, "_").slice(0, 80);
-          const dot = safeName.lastIndexOf(".");
-          const filename = dot > 0 ? `${safeName.slice(0, dot)}-v${a.version}${safeName.slice(dot)}` : `${safeName}-v${a.version}.txt`;
-          res.writeHead(200, { "content-type": "text/plain; charset=utf-8",
-            "content-disposition": `attachment; filename="${filename}"`,
-            "cache-control": "no-store", "x-artifact-sha256": a.sha256, ...secHeaders(req) });
-          return res.end(a.content || "");
+        const sub = artMatch[3] || null;
+        if (sub === "versions" && req.method === "GET")
+          return json(res, 200, { versions: artifactVersions(store, a) });
+        if (sub === "deployments" && req.method === "GET")
+          return json(res, 200, { deployments: deploymentsOf(store, a.id) });
+        if (sub === "bundle" && req.method === "GET") {
+          const bundle = exportBundle(store, { missionId: a.missionId, projectId: a.projectId });
+          if (!bundle.files.some((f) => f.name !== "README.md"))
+            return json(res, 409, { error: "nothing to export: every artifact here is summary-only (no file body).", warnings: bundle.warnings });
+          res.writeHead(200, { "content-type": "application/zip",
+            "content-disposition": `attachment; filename="wais-export-${a.id.slice(0, 8)}.zip"`,
+            "content-length": bundle.bytes, "cache-control": "no-store", ...secHeaders(req) });
+          return res.end(bundle.zip);
         }
-        return json(res, 200, { artifact: a });
+        if ((sub === "deploy" || sub === "rollback") && req.method === "POST") {
+          const b = await body(req);
+          let github = null, owner = null;
+          if (githubConfigured(env)) {
+            github = createGitHubClient({ env, fetchImpl });
+            try { owner = (await github.getAuthenticatedUser()).login; }
+            catch (e) { return json(res, 502, { error: redactGithubError(e, env) }); }
+          }
+          try {
+            const rec = sub === "deploy"
+              ? await deployArtifact(store, a, { approved: b.approved === true, github, owner })
+              : await rollbackDeploy(store, a, { approved: b.approved === true, github, owner });
+            broadcast("deploy", { artifactId: a.id, status: rec.status, liveUrl: rec.liveUrl });
+            return json(res, 200, { deployment: rec });
+          } catch (e) { return json(res, httpStatusForError(e), { error: redactGithubError(e, env), ...(e.code ? { code: e.code } : {}) }); }
+        }
+        if (req.method !== "GET") return json(res, 404, { error: "not found" });
+        if (sub === "download") {
+          if (!hasBody(a)) return json(res, 409, { error: "summary-only artifact: no file body stored, download would be a stub. Re-run the build.", summary: a.summary || "" });
+          const filename = exportFilename(a); // exact name, e.g. index.html
+          res.writeHead(200, { "content-type": /\.html?$/i.test(filename) ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
+            "content-disposition": `attachment; filename="${filename}"`,
+            "content-length": Buffer.byteLength(a.content),
+            "cache-control": "no-store", "x-artifact-sha256": a.sha256, ...secHeaders(req) });
+          return res.end(a.content);
+        }
+        return json(res, 200, { artifact: { ...publicArtifact(a), content: a.content,
+          size: formatBytes(a.bytes ?? Buffer.byteLength(a.content || "")),
+          previewPath: hasBody(a) ? `/preview/${a.id}` : null,
+          versions: artifactVersions(store, a), deployments: deploymentsOf(store, a.id) } });
+      }
+      const missionReportMatch = path.match(/^\/api\/missions\/([\w-]+)\/(report|trace)$/);
+      if (missionReportMatch && req.method === "GET") {
+        const m = store.get("missions", missionReportMatch[1]);
+        if (!m) return json(res, 404, { error: "mission not found" });
+        if (missionReportMatch[2] === "trace")
+          return json(res, 200, { trace: runTrace(store, m), evals: evalChecklist(store, m) });
+        if (url.searchParams.get("format") === "md") {
+          res.writeHead(200, { "content-type": "text/markdown; charset=utf-8",
+            "content-disposition": `attachment; filename="wais-report-${m.id.slice(0, 8)}.md"`,
+            "cache-control": "no-store", ...secHeaders(req) });
+          return res.end(finalReportMarkdown(store, m));
+        }
+        return json(res, 200, { report: finalReportMarkdown(store, m), trace: runTrace(store, m), evals: evalChecklist(store, m) });
       }
       if (path === "/api/missions" && req.method === "POST") {
         const b = await body(req);

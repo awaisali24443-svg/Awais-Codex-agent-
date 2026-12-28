@@ -7,14 +7,19 @@ import { redactSecrets } from "../security/backend.js";
 // BF-11 artifact registry: real versioned records (hash, parent, producer,
 // status, capped content) instead of bare strings in evidence.
 export const ARTIFACT_CONTENT_CAP = 200_000;
-export function registerArtifact(store, { name, content = "", missionId = null, projectId = null, factory = null, producer = null, status = "verify" }) {
+export function registerArtifact(store, { name, content = "", summary = "", missionId = null, projectId = null, factory = null, producer = null, status = "verify" }) {
   const cleanName = String(name || "artifact").slice(0, 200);
   const cleanContent = String(content ?? "").slice(0, ARTIFACT_CONTENT_CAP);
   const prior = store.all("artifacts", (a) => a.name === cleanName && (a.missionId || null) === missionId)
     .sort((a, b) => (a.version || 1) - (b.version || 1));
   const parent = prior[prior.length - 1] || null;
   return store.insert("artifacts", {
-    name: cleanName, content: cleanContent, missionId, projectId, factory, producer, status,
+    name: cleanName, content: cleanContent,
+    // Sprint P1: summary is its OWN field, never the file body. A
+    // summary-only artifact has empty content + summaryOnly, so preview
+    // and download say so instead of serving the summary as the file.
+    summary: String(summary || "").slice(0, 2000), summaryOnly: !cleanContent,
+    missionId, projectId, factory, producer, status,
     version: (parent?.version || 0) + 1, parentId: parent?.id || null,
     sha256: createHash("sha256").update(cleanContent).digest("hex"),
     bytes: Buffer.byteLength(cleanContent),
@@ -65,10 +70,11 @@ export function registerEvidenceArtifacts(store, mission, evidence) {
     const rec = registerArtifact(store, {
       name: entry.name, missionId: mission.id, projectId: mission.projectId || null,
       factory: mission.factory, producer: evidence.modelId || evidence.model || mission.factory,
-      // Body artifacts store the EXACT body (download = the real file);
-      // legacy name-only artifacts keep the summary wrapper.
-      content: hasBody ? entry.content
-        : `${entry.legacy ?? entry.name}\n\nSummary: ${evidence.summary || ""}\nEvidence: ${(evidence.evidence || []).join("; ")}`,
+      // Body artifacts store the EXACT body (download = the real file).
+      // Name-only artifacts store NO body (summary separate) — the old
+      // summary-wrapper body was the preview/download stub bug.
+      content: hasBody ? entry.content : "",
+      summary: entry.summary || evidence.summary || "",
     });
     registered.push(rec);
     const summary = entry.summary || String(evidence.summary || "").slice(0, 300);
@@ -86,7 +92,10 @@ export function registerEvidenceArtifacts(store, mission, evidence) {
   evidence.artifactRefs = refs;
   return registered;
 }
-export const publicArtifact = ({ content, ...a }) => ({ ...a, hasContent: Boolean(content) });
+export const publicArtifact = ({ content, ...a }) => ({ ...a,
+  hasContent: Boolean(content) && !a.summaryOnly,
+  summaryOnly: a.summaryOnly ?? !content,
+  bytes: a.bytes ?? Buffer.byteLength(content || "") });
 import { selectSkills, skillsGuidanceBlock } from "../skills/backend.js";
 import { routeSkillsForTask, skillGuidanceBlock as routedSkillBlock } from "../skill-loader/backend.js";
 // ---- context pack + evidence contract ------------------------------------

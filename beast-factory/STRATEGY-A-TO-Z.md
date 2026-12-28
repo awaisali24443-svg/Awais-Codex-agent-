@@ -758,3 +758,36 @@ sandbox-disabled reasons in plain text. Auth stays removed (owner
 decision, link private) — audit login demand not re-added.
 Tests 282/282. Local only; push needs Awais permission, look
 verdict is his phone check.
+
+## Sprint: Preview / Export / Deploy / Reliability (2026-12-28)
+Owner decision: security/login Awais handles later; access key NOT
+re-added. P1 real preview: artifact content and summary are separate
+fields; summary-only artifacts have empty content + summaryOnly flag
+and preview/download refuse with a clear reason instead of serving
+the summary stub (896-byte bug root cause). Preview modal: sandboxed
+iframe srcDoc, Desktop/Mobile sizes, version selector with diff
+summary (+lines/-lines/bytes), Refresh, Open full. Shareable preview
+route GET /preview/:artifactId (CSP sandbox) renders the stored body.
+P2 export: download = full body, exact filename (index.html), size
+shown on artifact rows, summary-only warning; ZIP bundle
+(GET /api/artifacts/:id/bundle) = latest body artifacts + README
+manifest, summary-only listed as warnings, never stub files.
+P3 deploy: Deploy button -> approval step -> GitHub Pages via
+existing GitHub module (public preview repo, upsert index.html,
+Pages API enable); live URL only after Pages confirms, status/logs/
+rollback (previous version redeploy) recorded in deployments.
+Without GITHUB_TOKEN: honest deploy-ready bundle + note, NO fake URL.
+P4 reliability: classifyIntent (build->Code, research->Research,
+planning->PRD/architect), clarifyBrief max 3 questions then stated
+assumptions (proceeds, never blocks), intent+clarify on every plan,
+5 STANDARD_BRIEFS tested end-to-end at plan level; retry/repair caps
+unchanged (provider ladder + worker repair, clear reasons).
+P5 evals: modules/evals — run timeline (missionEvents), cost per
+run/agent (quota ledger estimate), eval checklist (instruction,
+completeness, visual, code validity, safety) with score, final
+report MD export (GET /api/missions/:id/report?format=md, trace at
+/trace). P6 portfolio drafts in docs/portfolio/ (landing, demo
+script <2min, case study, architecture; screenshots not faked).
+Acceptance: test artifact GTA 6 landing HTML renders at /preview
+(not summary), download byte-identical. Local only — push needs
+Awais permission.

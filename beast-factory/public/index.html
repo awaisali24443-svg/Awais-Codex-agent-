@@ -112,9 +112,17 @@
 <div id="previewModal" class="preview-modal hidden" role="dialog" aria-modal="true" aria-label="Artifact preview">
   <div class="preview-box">
     <div class="preview-head"><strong id="previewTitle">Preview</strong>
-      <span class="preview-actions"><button type="button" id="previewDownload" class="small-btn">Download</button>
+      <span class="preview-actions">
+      <select id="previewVersion" aria-label="Artifact version"></select>
+      <button type="button" id="previewDesktop" class="small-btn">Desktop</button>
+      <button type="button" id="previewMobile" class="small-btn">Mobile</button>
+      <button type="button" id="previewRefresh" class="small-btn">Refresh</button>
+      <button type="button" id="previewOpenFull" class="small-btn">Open full</button>
+      <button type="button" id="previewDeploy" class="small-btn">Deploy</button>
+      <button type="button" id="previewDownload" class="small-btn">Download</button>
       <button type="button" id="previewClose" class="small-btn">✕ Close</button></span></div>
-    <p class="muted preview-note">In-app preview only — there is no public preview link. Scripts are disabled in the preview.</p>
+    <p class="muted preview-note" id="previewNote">Rendered preview of the stored file. Shareable link opens the same page.</p>
+    <p class="preview-deploy hidden" id="previewDeployBox"></p>
     <iframe id="previewFrame" class="preview-frame" sandbox="" title="Artifact preview"></iframe>
     <pre id="previewText" class="preview-text hidden"></pre>
   </div>

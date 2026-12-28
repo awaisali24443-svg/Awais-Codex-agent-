@@ -370,3 +370,7 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 .preview-text{flex:1;min-height:40dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
   border:1px solid var(--line-soft);border-radius:12px;padding:12px;font:13px/1.6 var(--font-mono)}
 @media(max-width:560px){.preview-modal{padding:8px}.preview-frame{min-height:62dvh}.artifact-row button{flex:1 1 120px}}
+
+.preview-frame.mobile{width:390px;max-width:100%;margin:0 auto;display:block}
+.preview-deploy{font-size:.9em;word-break:break-all}
+.artifact-row .warn{color:#b45309}

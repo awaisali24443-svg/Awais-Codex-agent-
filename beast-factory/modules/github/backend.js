@@ -196,6 +196,20 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
       });
       return { path: p, created: !sha, commitSha: r.commit?.sha || null, htmlUrl: r.content?.html_url || null };
     },
+    // GitHub Pages (sprint P3 deploy target). POST creates, PUT updates;
+    // 409 = already enabled. Returns the Pages html_url GitHub confirms.
+    async enablePages(owner, repo, { branch = "main", path = "/" } = {}) {
+      const body = { source: { branch: cleanBranch(branch), path } };
+      try {
+        const r = await request("POST", `${repoPath(owner, repo)}/pages`, body);
+        return { htmlUrl: r.html_url || null, status: r.status || "built" };
+      } catch (e) {
+        if (e.githubStatus !== 409) throw e;
+        await request("PUT", `${repoPath(owner, repo)}/pages`, body);
+        const r = await request("GET", `${repoPath(owner, repo)}/pages`);
+        return { htmlUrl: r.html_url || null, status: r.status || "built" };
+      }
+    },
     async createPullRequest(owner, repo, { title, head, base, body = "" } = {}) {
       const t = String(title || "").trim().slice(0, 200);
       if (!t) { const e = new Error("PR title required"); e.statusCode = 400; throw e; }

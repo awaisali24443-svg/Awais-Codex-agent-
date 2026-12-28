@@ -323,7 +323,7 @@ test("clean-front artifacts: >500-char HTML validates, stored separately, downlo
     assert.equal(dl.status, 200);
     assert.equal(await dl.text(), body, "download = exact artifact body");
     assert.equal(dl.headers.get("x-artifact-sha256"), registered[0].sha256);
-    assert.match(dl.headers.get("content-disposition"), /attachment; filename="index-v1\.html"/);
+    assert.match(dl.headers.get("content-disposition"), /attachment; filename="index\.html"/); // sprint P2: exact filename
     const stateText = await (await fetch(app.base + "/api/state")).text();
     assert.ok(!stateText.includes("UNIQUE-ARTIFACT-BODY-MARKER"), "body not in state payload");
     const state = JSON.parse(stateText);
@@ -403,13 +403,13 @@ test("clean-front skill-loader hook: loadedSkills in evidence pack, max 2, guida
 });
 
 // ---- preview modal -------------------------------------------------------------
-test("clean-front preview: sandboxed iframe (no scripts/same-origin), download, no public preview link", () => {
+test("clean-front preview: sandboxed iframe (no scripts/same-origin), download, shareable preview link", () => {
   assert.ok(html.includes('id="previewModal"') && html.includes('id="previewFrame"'));
   assert.match(html, /<iframe id="previewFrame"[^>]*sandbox=""/,
     "iframe sandbox is empty: no allow-scripts, no allow-same-origin");
   assert.ok(!/sandbox="[^"]*allow-/.test(html), "no sandbox allowances anywhere");
   for (const m of ['id="previewTitle"', 'id="previewDownload"', 'id="previewClose"',
-    "no public preview link", "Scripts are disabled in the preview"])
+    "Shareable link", 'id="previewVersion"', 'id="previewMobile"', 'id="previewDeploy"'])
     assert.ok(html.includes(m), `preview: ${m}`);
   for (const m of ["openPreview", "closePreview", "frame.srcdoc = body",
     'frame.removeAttribute("src")', 'removeAttribute("srcdoc")',
@@ -417,7 +417,7 @@ test("clean-front preview: sandboxed iframe (no scripts/same-origin), download, 
     "data-art-preview-inline", "/download", "isHtmlArtifact", "evidence-line",
     "missionEvidenceLine", "Skills used:"])
     assert.ok(js.includes(m), `preview/evidence js: ${m}`);
-  assert.ok(!js.includes("/preview"), "no public preview route/link");
+  assert.ok(js.includes("/preview/"), "shareable preview route wired (sprint P3)");
   assert.ok(css.includes(".preview-modal") && css.includes(".preview-frame"));
 });
 
