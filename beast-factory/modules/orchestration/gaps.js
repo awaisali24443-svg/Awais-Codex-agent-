@@ -158,6 +158,8 @@ export function budgetCheck(orch, { nowMs = Date.now } = {}) {
     return { ok: false, reason: "model_call_cap", detail: `model-call budget ${orch.modelCalls}/${b.maxModelCalls} reached — Run again to extend the budget and continue` };
   if (b.maxWallMs && orchElapsedMs(orch, nowMs) > b.maxWallMs)
     return { ok: false, reason: "wall_budget", detail: "active-time budget exceeded — Run again to extend the budget and continue from the same step" };
+  if (b.maxCostUsd && (orch.costUsd || 0) >= b.maxCostUsd)
+    return { ok: false, reason: "task_cost_cap", detail: `task cost cap $${orch.costUsd}/$${b.maxCostUsd} (planning estimate) reached — stopped before spending more` };
   if (b.maxRepairs !== undefined && (orch.repairs || 0) > b.maxRepairs)
     return { ok: false, reason: "repair_cap", detail: "repair budget exceeded — Run again to extend the budget and continue" };
   return { ok: true, elapsedMs: orchElapsedMs(orch, nowMs) };

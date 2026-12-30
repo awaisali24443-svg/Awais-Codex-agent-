@@ -17,7 +17,7 @@
 // (independent steps in one wave), handoff (evidence context pack),
 // circuit breaker / caps (reliability module: maxParallel, repair cap,
 // quota ledger per child mission — one global key, one ledger).
-import { appendMissionEvent, AUTONOMY_CAPS } from "../reliability/backend.js";
+import { appendMissionEvent, AUTONOMY_CAPS, taskCostCapUsd, costLedgerForTask } from "../reliability/backend.js";
 import { routeSkillsForTask, skillGuidanceBlock } from "../skill-loader/backend.js";
 import { redactSecrets } from "../security/backend.js";
 import { registerEvidenceArtifacts } from "../evidence/backend.js";
@@ -27,7 +27,9 @@ import { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   rollbackToCheckpoint, recordSpan, traceSummary, memoryTiers,
   adversarialVerifierBrief, scoreGolden, selectWaveSingleWriter, acquireLease, releaseLeases, loopDetector, contextWSCI, mastLabel, routeStep } from "./gaps.js";
 import { fullQaGate, previewPerRun, scoreGoldenV2, approvalView } from "./better.js";
+import { playwrightGate } from "./browser-gate.js";
 export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, executionGate, GOLDEN_EVALS_V2 } from "./better.js";
+export { playwrightGate, BROWSER_VIEWPORTS } from "./browser-gate.js";
 export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   preStepHook, requiresApproval, selectWave, executableChecks, budgetCheck, extendBudgetOnResume, orchElapsedMs,
   rollbackToCheckpoint, traceSummary, memoryTiers, scoreGolden } from "./gaps.js";
@@ -198,7 +200,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     const effort = classifyEffort(root.objective, root.plan);
     orch = { state: "running", startedAt: root.orchestration?.startedAt || now(), startedAtMs: root.orchestration?.startedAtMs || nowMs(), steps: buildDag(root.plan, root.objective),
       modelCalls: 0, repairs: 0, skillsLoaded: [], history: [], effort,
-      budget: { maxModelCalls: Math.min(ORCH_CAPS.maxModelCalls, effort.maxModelCalls), maxWallMs: 30*60*1000, maxRepairs: 12 },
+      budget: { maxModelCalls: Math.min(ORCH_CAPS.maxModelCalls, effort.maxModelCalls), maxWallMs: 30*60*1000, maxRepairs: 12, maxCostUsd: taskCostCapUsd(env) },
       spans: [], checkpoints: [], progressLog: [], integrationOwner: null };
     orch.integrationOwner = integrationOwner(orch.steps);
     if (root.orchestration?.state === "blocked") { // keep done steps on retry
@@ -296,6 +298,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
         detail: `Paused at the time budget with ${steps.filter((s) => s.status === "done").length}/${steps.length} steps done — Run again to continue from here.`,
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
     }
+    orch.costUsd = costLedgerForTask(store, root).estCostUsd;
     const budget = budgetCheck(orch, { nowMs });
     if (!budget.ok) {
       // Budget exhausted is a visible block, not an endless "running"
@@ -342,6 +345,21 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     return { ok: false, state: "blocked", reason: "executable_qa", detail,
       done: orch.steps.length, total: orch.steps.length, mission: store.get("missions", rootId) };
   }
+  // Step 3: real Chromium gate where available (CI/local/sandbox). On
+  // Vercel it reports available:false and is recorded as NOT run — the
+  // deterministic gates above still apply, no browser pass is claimed.
+  const browserQa = await playwrightGate(orch.steps.flatMap((s) => s.artifactBodies || []));
+  orch.browserQa = { ...browserQa, screenshots: (browserQa.screenshots || []).map(({ dataUrl, ...r }) => ({ ...r, hasScreenshot: Boolean(dataUrl) })) };
+  orch.browserScreenshots = browserQa.screenshots || [];
+  if (browserQa.available && browserQa.browserRun && !browserQa.ok) {
+    orch.state = "blocked"; save();
+    const detail = `Real browser (Playwright) gate blocked: ${browserQa.findings.filter(f=>f.severity==="blocker").map(f=>f.detail).join("; ")}`;
+    if (root.status === "running") { try { engine.blockMission(rootId, detail); } catch {} }
+    else if (root.status === "queued") { try { engine.transition(store.get("missions", rootId), "blocked", { blockedReason: detail, lease: null }); } catch {} }
+    event("orchestration_browser_qa_blocked", { error: cap(detail, 300) });
+    return { ok: false, state: "blocked", reason: "browser_qa", detail,
+      done: orch.steps.length, total: orch.steps.length, mission: store.get("missions", rootId) };
+  }
   // All steps done: aggregate evidence onto the root, root -> verify.
   orch.state = "done"; orch.finishedAt = now(); save();
   // Primary deliverable first; NEVER latest-name-wins. A later report
@@ -368,7 +386,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     primaryArtifact: primary ? { name: primary.name, bytes: Buffer.byteLength(primary.content || ""), owner: primary.owner || null, step: primary.step || null } : null,
     orchestration: { steps: orch.steps.length, modelCalls: orch.modelCalls, repairs: orch.repairs,
       effort: orch.effort, trace: traceSummary(orch), executableQa: orch.executableQa,
-      golden: scoreGoldenV2(orch, { artifacts }), previewPerRun: previewPerRun(orch), memory: memoryTiers(root, orch.steps) },
+      golden: scoreGoldenV2(orch, { artifacts }), browserQa: orch.browserQa, costUsd: orch.costUsd ?? costLedgerForTask(store, root).estCostUsd, maxCostUsd: orch.budget?.maxCostUsd ?? taskCostCapUsd(env), previewPerRun: previewPerRun(orch), memory: memoryTiers(root, orch.steps) },
   };
   root = store.get("missions", rootId);
   // Register aggregate bodies under the ROOT mission + normalize
