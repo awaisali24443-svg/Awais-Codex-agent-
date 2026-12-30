@@ -1155,3 +1155,20 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
   with no-Resume count-reset rule + phone-click check; Cloudflare Pages
   client delivery prep (Git integration chosen, Direct Upload cannot
   switch later; account + client consent are Awais decisions).
+
+## Browser-gate workflow npm ci fix (2026-12-30, 443 tests)
+- Root cause: workflow had NO install step before npm test (fresh CI
+  checkout, no node_modules, suite statically imports pg), and npm ci
+  would have refused anyway: playwright devDependency in package.json
+  was missing from package-lock.json (EUSAGE, reproduced locally).
+- Fix: lockfile regenerated (playwright 1.66.1 + playwright-core added,
+  pg entries untouched); workflow now setup-node cache (dependency path
+  beast-factory/package-lock.json) -> npm ci -> npm test gate off ->
+  playwright install chromium. Unpinned npm install --no-save removed;
+  playwright comes from lockfile. Verified clean-copy npm ci dry-run
+  sync OK and real npm ci --omit=dev installs pg only (Vercel safe).
+- Regression: test/browser-gate-workflow.test.js (lock sync + workflow
+  order/no --no-save). Suite 443/443 gate-off (one earlier run 442/443,
+  rerun clean). Workflow file must be pushed to REPO ROOT
+  .github/workflows/browser-gate.yml; package-lock.json + test go under
+  beast-factory/. CI green run is the proof, not claimed yet.
