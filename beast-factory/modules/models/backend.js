@@ -178,3 +178,24 @@ export function resolveModel(store, { factory, mission = null } = {}, env = proc
 export function catalogueForClient(env = process.env) {
   return MODELS.map((m) => ({ ...m, apiModel: apiModelFor(m, env), laneLabel: LANES[m.lane].label, laneBudget: LANES[m.lane].budgetPerDay }));
 }
+
+// Quota/timeout rotation chain (Phase0: Helium 20/20 exhausted, Design
+// stuck instead of rotating). Ordered strong->cheap, all callable,
+// excluding the selected model; caller checks ledger quota per candidate
+// and picks the first with room. Same global key/ledger/caps — rotating
+// MODELS inside one account, never multiplying quota across keys.
+export function rotationCandidates(selected, env = process.env) {
+  if (!selected) return [];
+  const order = ["helium", "hydrogen", "flash-3-8", "flash-3-5", "flash-lite-3-5",
+    "flash-lite-3-1", "gemma-4-31b", "gemma-4-26b"];
+  const out = [], seen = new Set([selected.modelId]);
+  const fb = autoRecoveryFallback(selected, env);
+  const ids = (["brain","builder"].includes(selected.lane) ? order : [fb?.modelId, ...order]).filter(Boolean);
+  for (const id of ids) {
+    if (seen.has(id)) continue; seen.add(id);
+    const e = modelById(id);
+    if (!e || !e.callable || e.engine === "antigravity") continue;
+    out.push(describe(e, "quota-rotation", env));
+  }
+  return out;
+}
