@@ -1,5 +1,5 @@
 {
- "description": "Beast Factory — 10 factories, one Main Office. Deterministic pipeline, probabilistic workers, one request = one mission.",
+ "description": "Beast Factory \u2014 10 factories, one Main Office. Deterministic pipeline, probabilistic workers, one request = one mission.",
  "engines": {
   "node": ">=20"
  },
@@ -8,11 +8,15 @@
  "scripts": {
   "demo": "BEAST_MOCK=1 node scripts/demo.mjs",
   "start": "node src/server.js",
-  "test": "node --test test/*.test.js modules/factories/*/test.js modules/team-bus/test.js modules/planner/test.js modules/skill-loader/test.js modules/orchestration/test.js"
+  "test": "node --test test/*.test.js modules/factories/*/test.js modules/team-bus/test.js modules/planner/test.js modules/skill-loader/test.js modules/orchestration/test.js",
+  "test:browser": "node scripts/browser-gate.mjs"
  },
  "type": "module",
  "version": "1.0.0",
  "dependencies": {
   "pg": "^8.23.1"
+ },
+ "devDependencies": {
+  "playwright": "^1.49.0"
  }
 }

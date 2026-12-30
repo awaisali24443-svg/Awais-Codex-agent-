@@ -1135,3 +1135,8 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
 - Root supervisor lease 10 min + heartbeat; QA-gate block transitions queued root to blocked (no stuck QUEUED); all-done blocked team auto-resumes to rerun gate.
 - Planner wording: fallback plan labelled deterministic fallback, never Hydrogen.
 - Deploy rollback test updated for .nojekyll. Suite 435/435.
+
+## Step 3 + cost cap (2026-12-30, plan order)
+- Playwright real browser gate: modules/orchestration/browser-gate.js — Chromium mobile 390 + desktop 1280, console/page/network errors, h-overflow, tap targets, blank, CTA click, screenshot evidence. Wired in orchestration after deterministic QA: available+blocker = mission blocked; unavailable (Vercel, no Chromium) recorded available:false, NO browser pass claimed. CLI scripts/browser-gate.mjs (exit 0/1/2), playwright devDependency only (Vercel --omit=dev), CI workflow .github/workflows/browser-gate.yml (must be pushed to REPO ROOT .github/workflows/ to run; app is in beast-factory/ subdir).
+- Cost cap check: daily cap existed only if WAIS_DAILY_COST_CAP_USD set. Now per-task hard cap always on: default $0.05 planning estimate root+children, WAIS_TASK_COST_CAP_USD override, typo/zero cannot disable; enforced in reserveQuota before model call + budgetCheck task_cost_cap. Estimate card UI still later (client step).
+- Tests 440/440 local. Real Chromium run NOT done in this VM (download timed out); CI/local first run is the proof, dialog page included in workflow.
