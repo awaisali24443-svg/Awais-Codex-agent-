@@ -32,10 +32,10 @@ export function liveThinkingWriter(engine, missionId, model) {
   let last = 0;
   return (thought) => {
     const now = Date.now();
-    if (now - last < 1500) return;
+    if (now - last < 400) return; // near-token live
     last = now;
     try {
-      const lt = { model, text: String(thought).slice(-4000), at: new Date().toISOString(), live: true };
+      const lt = { model, text: String(thought).slice(-4000), at: new Date().toISOString(), live: true, seq: (globalThis.__thinkSeq=(globalThis.__thinkSeq||0)+1) };
       engine.store.update("missions", missionId, { liveThinking: lt });
       const m = engine.store.get("missions", missionId);
       if (m?.rootMissionId && m.rootMissionId !== missionId)
