@@ -1012,6 +1012,7 @@ function pollTick() {
     window.__agPolling = true;
     (async () => { for (const m of agRunning) { try { await api(`/api/missions/${m.id}/poll`, { method: "POST", body: "{}" }); } catch {} } })()
       .finally(() => { window.__agPolling = false; load().catch(() => {}); });
+    load().catch(() => {}); // board must not freeze while sandbox poll runs
     return;
   }
   load().catch(() => {});
