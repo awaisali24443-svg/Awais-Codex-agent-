@@ -143,15 +143,50 @@ export function executableChecks(artifacts = []) {
 }
 
 // ---- P0 budgets / termination / no-progress ---------------------------------
+// Wall budget measures ACTIVE supervisor time, not calendar time since
+// the first window. Live bug (2026-12-30): startedAtMs was preserved on
+// resume while maxWallMs stayed 30min from the ORIGINAL start, so a team
+// blocked at 2/5 re-blocked instantly on every Run/auto-resume forever.
+export function orchElapsedMs(orch, nowMs = Date.now) {
+  if (orch.activeMs !== undefined || orch.windowStartedAtMs)
+    return (orch.activeMs || 0) + (orch.windowStartedAtMs ? Math.max(0, nowMs() - orch.windowStartedAtMs) : 0);
+  return orch.startedAtMs ? Math.max(0, nowMs() - orch.startedAtMs) : 0; // legacy
+}
 export function budgetCheck(orch, { nowMs = Date.now } = {}) {
   const b = orch.budget || {};
   if (b.maxModelCalls && orch.modelCalls >= b.maxModelCalls)
-    return { ok: false, reason: "model_call_cap", detail: `model-call budget ${orch.modelCalls}/${b.maxModelCalls} reached` };
-  if (b.maxWallMs && orch.startedAtMs && nowMs() - orch.startedAtMs > b.maxWallMs)
-    return { ok: false, reason: "wall_budget", detail: "wall-time budget exceeded — paused, resumable" };
+    return { ok: false, reason: "model_call_cap", detail: `model-call budget ${orch.modelCalls}/${b.maxModelCalls} reached — Run again to extend the budget and continue` };
+  if (b.maxWallMs && orchElapsedMs(orch, nowMs) > b.maxWallMs)
+    return { ok: false, reason: "wall_budget", detail: "active-time budget exceeded — Run again to extend the budget and continue from the same step" };
   if (b.maxRepairs !== undefined && (orch.repairs || 0) > b.maxRepairs)
-    return { ok: false, reason: "repair_cap", detail: "repair budget exceeded" };
-  return { ok: true };
+    return { ok: false, reason: "repair_cap", detail: "repair budget exceeded — Run again to extend the budget and continue" };
+  return { ok: true, elapsedMs: orchElapsedMs(orch, nowMs) };
+}
+// Explicit resume (Run / auto-resume after a block) EXTENDS the budget
+// instead of re-checking the exhausted one: +30min active time, model
+// calls topped up past current spend, repairs topped up. Progress guard:
+// extensions with zero step progress are capped, so a truly stuck team
+// still blocks visibly instead of burning quota forever.
+export function extendBudgetOnResume(orch, { nowMs = Date.now, reason = "resume" } = {}) {
+  orch.budget = orch.budget || {};
+  const done = (orch.steps || []).filter((s) => s.status === "done").length;
+  const prev = orch.budgetExt || { count: 0, lastDone: -1, noProgress: 0 };
+  const progressed = done > prev.lastDone;
+  const noProgress = progressed ? 0 : prev.noProgress + 1;
+  if (noProgress > 3)
+    return { ok: false, reason: "no_progress_budget",
+      detail: `Budget extended ${prev.count} time(s) with no step progress (${done}/${(orch.steps || []).length} done) — stopped instead of looping. Fix the cause, then Run again.` };
+  // Migrate legacy calendar elapsed into activeMs (capped at old budget)
+  // so idle hours between windows never count against the team.
+  if (orch.activeMs === undefined)
+    orch.activeMs = Math.min(orchElapsedMs(orch, nowMs), orch.budget.maxWallMs || 30 * 60 * 1000);
+  orch.budget.maxWallMs = (orch.budget.maxWallMs || 30 * 60 * 1000) + 30 * 60 * 1000;
+  orch.budget.maxModelCalls = Math.min(60, Math.max(orch.budget.maxModelCalls || 25, (orch.modelCalls || 0) + 10));
+  orch.budget.maxRepairs = Math.max(orch.budget.maxRepairs || 12, (orch.repairs || 0) + 6);
+  orch.resumeCount = (orch.resumeCount || 0) + 1;
+  orch.lastResumeAt = new Date(nowMs()).toISOString();
+  orch.budgetExt = { count: prev.count + 1, lastDone: done, noProgress, reason, at: orch.lastResumeAt };
+  return { ok: true, extended: true, resumeCount: orch.resumeCount, budget: orch.budget };
 }
 export function recordProgress(orch, step, error) {
   orch.progressLog = orch.progressLog || [];

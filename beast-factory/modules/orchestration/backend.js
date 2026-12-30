@@ -23,13 +23,13 @@ import { redactSecrets } from "../security/backend.js";
 import { registerEvidenceArtifacts } from "../evidence/backend.js";
 import { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   preStepHook, requiresApproval, fileGlobsFor, selectWave, integrationOwner,
-  executableChecks, budgetCheck, recordProgress, makeCheckpoint,
+  executableChecks, budgetCheck, extendBudgetOnResume, orchElapsedMs, recordProgress, makeCheckpoint,
   rollbackToCheckpoint, recordSpan, traceSummary, memoryTiers,
   adversarialVerifierBrief, scoreGolden, selectWaveSingleWriter, acquireLease, releaseLeases, loopDetector, contextWSCI, mastLabel, routeStep } from "./gaps.js";
 import { fullQaGate, previewPerRun, scoreGoldenV2, approvalView } from "./better.js";
 export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, GOLDEN_EVALS_V2 } from "./better.js";
 export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
-  preStepHook, requiresApproval, selectWave, executableChecks, budgetCheck,
+  preStepHook, requiresApproval, selectWave, executableChecks, budgetCheck, extendBudgetOnResume, orchElapsedMs,
   rollbackToCheckpoint, traceSummary, memoryTiers, scoreGolden } from "./gaps.js";
 
 export const ORCH_CAPS = Object.freeze({
@@ -158,8 +158,19 @@ export async function runOrchestration(engine, rootId, opts = {}) {
     } catch {}
   }, 20000);
   beat.unref?.();
+  const windowStart = Date.now();
   try { return await runOrchestrationInner(engine, rootId, opts); }
-  finally { clearInterval(beat); orchInFlight.delete(rootId); }
+  finally {
+    clearInterval(beat); orchInFlight.delete(rootId);
+    try { // accumulate ACTIVE time only; idle gaps between windows free
+      const m = engine.store.get("missions", rootId);
+      if (m?.orchestration) {
+        m.orchestration.activeMs = (m.orchestration.activeMs || 0) + Math.min(Date.now() - windowStart, 120000);
+        m.orchestration.windowStartedAtMs = null;
+        engine.store.update("missions", rootId, { orchestration: m.orchestration });
+      }
+    } catch {}
+  }
 }
 async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 45000, nowMs = Date.now } = {}) {
   const store = engine.store;
@@ -179,7 +190,18 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     if (root.orchestration?.state === "blocked") { // keep done steps on retry
       for (const old of root.orchestration.steps || [])
         if (old.status === "done" && orch.steps[old.n - 1]) Object.assign(orch.steps[old.n - 1], old);
+      // Resume EXTENDS the exhausted budget (was: startedAtMs preserved,
+      // 30min wall from original start -> instant re-block loop at 2/5).
       orch.modelCalls = root.orchestration.modelCalls || 0;
+      orch.repairs = root.orchestration.repairs || 0;
+      orch.budget = { ...(root.orchestration.budget || orch.budget) };
+      orch.activeMs = root.orchestration.activeMs;
+      orch.budgetExt = root.orchestration.budgetExt;
+      orch.resumeCount = root.orchestration.resumeCount || 0;
+      orch.startedAtMs = root.orchestration.startedAtMs || orch.startedAtMs;
+      const ext = extendBudgetOnResume(orch, { nowMs, reason: "blocked_resume" });
+      orch.budgetExtension = ext.ok ? ext : null;
+      if (!ext.ok) orch.noProgressBlock = ext.detail;
     }
     root = store.update("missions", rootId, { orchestration: orch });
     appendMissionEvent(store, rootId, "orchestration_started", { steps: orch.steps.length,
@@ -199,7 +221,23 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     }
     try { await store.flush?.(); } catch {}
   }
+  orch.windowStartedAtMs = nowMs();
+  if (orch.activeMs === undefined && orch.state === "running")
+    orch.activeMs = Math.min(orchElapsedMs(orch, nowMs), orch.budget?.maxWallMs || 30 * 60 * 1000);
   const save = () => { root = store.update("missions", rootId, { orchestration: orch }); };
+  if (orch.noProgressBlock) {
+    orch.state = "blocked"; save();
+    return { ok: false, state: "blocked", reason: "no_progress_budget", detail: orch.noProgressBlock,
+      done: orch.steps.filter((s) => s.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };
+  }
+  // Running team resumed in a new window with budget already spent
+  // (long Code sandbox / idle gap): extend once, recorded, never loop.
+  if (orch.state === "running" && !budgetCheck(orch, { nowMs }).ok) {
+    const ext = extendBudgetOnResume(orch, { nowMs, reason: "window_resume" });
+    if (ext.ok) { orch.budgetExtension = ext; save();
+      appendMissionEvent(store, rootId, "orchestration_budget_extended",
+        { resumeCount: ext.resumeCount, maxWallMs: orch.budget.maxWallMs, maxModelCalls: orch.budget.maxModelCalls }); }
+  }
   const event = (type, detail) => { orch.history.push({ at: now(), type, ...detail }); appendMissionEvent(store, rootId, type, detail); save(); };
 
   while (true) {
@@ -262,9 +300,9 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
         detail: `Step ${needApproval.n} (${needApproval.owner}) "${needApproval.title}" needs owner approval before it runs — approve it, then Run again. Nothing was executed.`,
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
     }
-    if (orch.modelCalls >= ORCH_CAPS.maxModelCalls) {
+    if (orch.modelCalls >= (orch.budget?.maxModelCalls || ORCH_CAPS.maxModelCalls)) {
       orch.state = "blocked"; save();
-      const reason = `Orchestration model-call cap reached (${orch.modelCalls}/${ORCH_CAPS.maxModelCalls}) — stopped before spending more quota. Completed steps are kept.`;
+      const reason = `Orchestration model-call cap reached (${orch.modelCalls}/${orch.budget?.maxModelCalls || ORCH_CAPS.maxModelCalls}) — stopped before spending more quota. Completed steps are kept; Run again extends the budget.`;
       if (root.status === "running") { try { engine.blockMission(rootId, reason); } catch {} }
       event("orchestration_blocked", { error: reason });
       return { ok: false, state: "blocked", reason: "model_call_cap", detail: reason,
@@ -380,7 +418,10 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
         save(); return;
       }
       const callsBefore = claimed.requestCount || 0;
-      orch.modelCalls++; save();
+      // Sandbox poll-resume spends NO model call — counting it burned
+      // the budget during a long Code step and blocked the team.
+      if (!claimed.antigravity?.interactionId) orch.modelCalls++;
+      save();
       let r;
       // Cap the sandbox poll window to this supervisor window: a 40s poll
       // inside a 45s deadline (plus create/flush) overran the 60s function
@@ -393,6 +434,10 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       if (actualCalls > 1) { orch.modelCalls += actualCalls - 1; save(); }
       if (after.status === "running") { // sandbox still working: resume later
         step.status = "running"; step.error = null;
+        step.progress = { polls: after.antigravity?.polls || 0,
+          sandboxStatus: after.antigravity?.status || "running",
+          lastPolledAt: after.antigravity?.lastPolledAt || now(),
+          note: "Code sandbox still building — polling resumes automatically, no extra model call" };
         event("orchestration_step_in_flight", { step: step.n, owner: step.owner });
         save(); return;
       }
@@ -479,7 +524,7 @@ export function orchestrationView(root) {
   const o = root?.orchestration;
   if (!o) return null;
   return { state: o.state, modelCalls: o.modelCalls, repairs: o.repairs, effort: o.effort || null,
-    budget: o.budget || null, trace: traceSummary(o), checkpoints: o.checkpoints || [],
+    budget: o.budget || null, resumeCount: o.resumeCount || 0, activeMs: o.activeMs || 0, budgetExt: o.budgetExt || null, trace: traceSummary(o), checkpoints: o.checkpoints || [],
     executableQa: o.executableQa || null, integrationOwner: o.integrationOwner || null,
     skillsLoaded: o.skillsLoaded || [], approvalsNeeded: approvalView(o), previewPerRun: previewPerRun(o),
     steps: (o.steps || []).map(({ artifactBodies, ...s }) => s),
