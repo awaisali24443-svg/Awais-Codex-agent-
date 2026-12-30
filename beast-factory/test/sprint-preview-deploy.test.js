@@ -70,9 +70,16 @@ test("P3: deploy via GitHub Pages + rollback to previous version", async () => {
   };
   const rec = await deployArtifact(store, v2, { approved: true, github, owner: "awais" });
   assert.equal(rec.status, "live"); assert.match(rec.liveUrl, /github\.io/);
-  assert.equal(pushed[0].path, "index.html"); assert.ok(pushed[0].content.includes("GTA 6"));
+  const paths = pushed.map((f) => f.path);
+  assert.ok(paths.includes(".nojekyll"), "Pages .nojekyll pushed");
+  assert.ok(paths.includes("v/2/index.html") && paths.includes("index.html"));
+  assert.ok(pushed.find((f) => f.path === "v/2/index.html").content.includes("GTA 6"));
+  assert.match(rec.liveUrl, /\/v\/2\/$/); assert.ok(rec.stableUrl);
+  const before = pushed.length;
   const rb = await rollbackDeploy(store, v2, { approved: true, github, owner: "awais" });
-  assert.equal(rb.version, 1); assert.ok(!pushed[1].content.includes("<!--2-->"));
+  assert.equal(rb.version, 1);
+  assert.ok(!pushed.slice(before).find((f) => f.path === "index.html").content.includes("<!--2-->"));
+  assert.match(rb.liveUrl, /\/v\/1\/$/);
 });
 
 test("P4: intent router + fuzzy max 3 questions + 5 standard briefs", () => {
