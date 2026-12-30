@@ -18,7 +18,7 @@ test("UI pins refs, auto-runs queued, elapsed persists, download toast", () => {
   const app=fs.readFileSync(new URL("../public/app.js",import.meta.url),"utf8");
   assert.match(app,/refIds\.has\(x\.id\)/); assert.match(app,/m\.status === "queued" && m\.plan/);
   assert.match(app,/o\.finishedAt/); assert.match(app,/Downloaded \$\{fileName\} \(\$\{body\.length\} bytes\)/);
-  assert.match(app,/liveThinking\?\.live\) \? 1000/);
+  assert.match(app,/liveThinking\?\.live\) \? 2000/);
   const orch=fs.readFileSync(new URL("../modules/orchestration/backend.js",import.meta.url),"utf8");
   assert.match(orch,/qa.*-report\.html|report\.html/); assert.match(orch,/gateFailed/);
   assert.match(orch,/root\.orchestration\?\.startedAt/);
