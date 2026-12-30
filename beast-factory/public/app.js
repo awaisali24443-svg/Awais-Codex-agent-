@@ -645,7 +645,10 @@ function render() {
   const kb = $("#keyBadge");
   kb.textContent = state.settings.mock ? "Demo mode" : state.settings.keyConfigured ? "Ready" : "Setup needed";
   kb.className = "badge " + (state.settings.keyConfigured || state.settings.mock ? "ok" : "warn");
-  $("#ephemeralBanner").classList.toggle("hidden", !state.server?.storeEphemeral);
+  const banner = $("#ephemeralBanner");
+  banner.classList.toggle("hidden", !state.server?.storeEphemeral);
+  if (state.server?.storageDegraded) banner.textContent = "⚠ Database quota exceeded — WAIS Studio is running on fallback storage. Work continues and merges back when the database returns, but a server restart before then can lose recent changes.";
+  else if (state.server?.storeEphemeral) banner.textContent = "⚠ Ephemeral storage: chats, settings and usage on this deployment reset when the server cold-starts. Set DATABASE_URL (Postgres) in server env to make data persistent. The API key in server env survives.";
   const cols = [["running", "Working"], ["verify", "Verify"], ["queued", "Queued"], ["done", "Done"]];
   const boardOpen = captureOpen($("#board"));
   const bfActive = Boolean(($("#boardFilter")?.value || "").trim());
