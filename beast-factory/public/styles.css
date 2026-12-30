@@ -412,3 +412,5 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 /* ux-audit 2026-12-30: preview version select must not force a full row */
 .preview-actions select{width:auto;max-width:100%;flex:0 1 auto}
 #whatsappState{overflow-wrap:anywhere}
+
+.thinking{margin-top:10px;border:1px dashed var(--line-soft);border-radius:12px;padding:8px 12px}.thinking summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:650;font-size:14px}.thinking-text{white-space:pre-wrap;font-size:13px;line-height:1.55;opacity:.85;max-height:220px;overflow:auto}
