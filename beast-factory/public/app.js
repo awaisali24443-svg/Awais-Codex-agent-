@@ -78,8 +78,10 @@ function retryWaitMs(nextRetryAt, now = Date.now()) {
 }
 // State polling cadence: fast only while something is running/verify.
 function pollDelayMs(st) {
-  return st?.missions?.some((m) => m.liveThinking?.live || m.submission?.state === "planning") ? 3000
-    : st?.missions?.some((m) => ["running", "verify"].includes(m.status)) ? 8000 : 60000;
+  const ms = st?.missions || [];
+  return ms.some((m) => m.liveThinking?.live || m.submission?.state === "planning") ? 3000
+    : ms.some((m) => m.status === "running") ? 4000
+    : ms.some((m) => m.status === "verify") ? 15000 : 60000;
 }
 function showNetError(msg) {
   $("#skeleton")?.classList.add("hidden");
@@ -417,16 +419,28 @@ function missionEvidenceLine(m) {
 }
 
 function liveThinkingHtml(m) {
-  const t = m.liveThinking; if (!t?.text) return "";
+  // Child step thinking mirrors to root server-side; also aggregate here
+  // for older cards so thinking is visible on the card user watches.
+  let t = m.liveThinking;
+  if (!t?.text) {
+    const kids = (state?.missions || []).filter((x) => (x.rootMissionId === m.id || x.parentMissionId === m.id) && x.liveThinking?.text)
+      .sort((a, b) => Date.parse(b.liveThinking.at || 0) - Date.parse(a.liveThinking.at || 0));
+    if (kids.length) t = { ...kids[0].liveThinking, fromFactory: kids[0].factory };
+  }
+  if (!t?.text) return "";
   const fresh = Date.now() - Date.parse(t.at || 0) < 120000;
-  return `<details class="thinking" data-details-key="${esc(m.id)}:thinking" ${fresh ? "open" : ""}><summary>💭 ${fresh ? "Thinking live" : "Thinking"} · ${esc(t.model || "")} <small>(thought summary)</small></summary><div class="thinking-text">${esc(t.text)}</div></details>`;
+  return `<details class="thinking" data-details-key="${esc(m.id)}:thinking" ${fresh ? "open" : ""}><summary>${fresh ? '<span class="think-dot" aria-hidden="true"></span>' : "💭"} ${fresh ? "Thinking live" : "Thinking"}${t.fromFactory ? " · " + esc(agentName(t.fromFactory)) : ""} · ${esc(t.model || "")} <small>(thought summary)</small></summary><div class="thinking-text">${esc(t.text)}</div></details>`;
 }
 function missionTimeline(m) {
   const o = m.orchestration; if (!o?.steps?.length) return liveThinkingHtml(m);
   const icon = { done: "✓", running: "◐", pending: "○", failed: "✗", blocked: "⏸" };
   const rows = o.steps.map((st) => `<li class="tl-step tl-${esc(st.status)}"><span class="tl-dot" aria-hidden="true">${icon[st.status] || "○"}</span><span class="tl-main"><strong>${esc(agentName(st.owner))}</strong> · ${esc(st.title)} <small>${esc(st.status)}${st.attempts ? ` · attempt ${st.attempts}` : ""}${st.requiresApproval && !st.approved ? " · approval needed" : ""}</small>${st.summary ? `<span class="tl-summary">${esc(String(st.summary).slice(0, 180))}${String(st.summary).length > 180 ? "…" : ""}</span>` : ""}${st.error ? `<span class="tl-error">${esc(String(st.error).slice(0, 180))}${String(st.error).length > 180 ? "…" : ""}</span>` : ""}</span></li>`).join("");
   const stateLabel = { awaiting_approval: "⏸ Waiting for your approval", running: "◐ Team working", done: "✓ Team done", blocked: "✗ Blocked — reason on card" }[o.state] || o.state;
-  return liveThinkingHtml(m) + `<details class="timeline" data-details-key="${esc(m.id)}:timeline" ${o.state === "awaiting_approval" ? "open" : ""}><summary>${esc(stateLabel)} · ${o.steps.filter((x) => x.status === "done").length}/${o.steps.length} steps</summary><ol class="tl-list">${rows}</ol></details>`;
+  const doneN = o.steps.filter((x) => x.status === "done").length;
+  const started = o.startedAt ? Date.parse(o.startedAt) : null;
+  const elapsed = started && o.state === "running" ? ` · ${Math.max(0, Math.round((Date.now() - started) / 1000))}s elapsed` : "";
+  const bar = `<div class="tl-bar" role="progressbar" aria-valuenow="${doneN}" aria-valuemax="${o.steps.length}" aria-label="Team progress ${doneN} of ${o.steps.length} steps"><span style="transform:scaleX(${o.steps.length ? (doneN / o.steps.length).toFixed(3) : 0})"></span></div>`;
+  return liveThinkingHtml(m) + bar + `<details class="timeline" data-details-key="${esc(m.id)}:timeline" ${o.state === "awaiting_approval" ? "open" : ""}><summary>${esc(stateLabel)} · ${doneN}/${o.steps.length} steps${esc(elapsed)}</summary><ol class="tl-list">${rows}</ol></details>`;
 }
 // Per-agent API keys (Settings): organization only, one quota ledger.
 const AGENTS = Object.entries(AGENT_NAMES).map(([slug, name]) => ({ slug, name }));
@@ -449,7 +463,7 @@ function missionArtifacts(m) {
   const names = new Set(registry.map((a) => a.name));
   const fmtB = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
   const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small>${a.truncated ? ` <span class="btn-reason warn">⚠ Truncated — stored file is incomplete (${esc(a.originalChars || "?")} chars originally).</span>` : ""}</span>
-    ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><button type="button" data-art-download="${esc(a.id)}">Download</button><button type="button" data-art-bundle="${esc(a.id)}">ZIP bundle</button><button type="button" data-art-deploy="${esc(a.id)}">Deploy</button>`
+    ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><a class="btn-link" href="/preview/${esc(a.id)}" target="_blank" rel="noopener">Open ↗</a><button type="button" data-art-download="${esc(a.id)}">Download</button><button type="button" data-art-bundle="${esc(a.id)}">ZIP bundle</button><button type="button" data-art-deploy="${esc(a.id)}">Deploy</button>`
       : `<span class="btn-reason warn">⚠ Summary-only — no file body stored. Preview/download would be a stub.</span><button type="button" data-art-regen="${esc(a.id)}">↻ Regenerate real file</button>`}</div>`);
   if (registry.length) rows.push(`<div class="artifact-row"><button type="button" data-mission-report="${esc(m.id)}">Run report (trace + cost + eval)</button></div>`);
   for (const raw of m.evidence?.artifacts || []) {
