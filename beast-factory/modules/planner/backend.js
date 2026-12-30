@@ -321,14 +321,14 @@ export const isTransientPlannerError = (e) => {
     || /high demand|\bUNAVAILABLE\b|overloaded|planner timeout|timed out/i.test(msg);
 };
 const plannerSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-export async function planTask({ objective, context = "", factories = [], skills = [], callModel, requestedFactory = null, onAttempt = null, maxModelCalls = 6, sleepImpl = plannerSleep, random = Math.random } = {}) {
+export async function planTask({ objective, context = "", factories = [], skills = [], callModel, requestedFactory = null, onAttempt = null, maxModelCalls = 6, sleepImpl = plannerSleep, random = Math.random, ladder: ladderOverride = null } = {}) {
   const fallbacks = [];
   if (typeof callModel !== "function") {
     return deterministicPlan({ objective, factories, skills, requestedFactory,
       fallbacks: [{ model: PLANNER_MODEL, error: "no model caller configured" }] });
   }
   const prompt = buildPlannerPrompt({ objective, context, factories, skills, requestedFactory });
-  const ladder = PLANNER_LADDER.slice(0, Math.max(1, maxModelCalls));
+  const ladder = (Array.isArray(ladderOverride) && ladderOverride.length ? ladderOverride : PLANNER_LADDER).slice(0, Math.max(1, maxModelCalls));
   let attempts = 0;
   const attempt = async (modelId) => {
     attempts++;
