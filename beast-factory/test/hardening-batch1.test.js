@@ -346,9 +346,9 @@ test("hardening7: verify-reject notes containing 503 never grant recovery", asyn
   assert.equal(recoveryEligible(store.get("missions", mission.id)), false);
 });
 
-test("hardening7/8: 429-short delayed fallback; PerDay never retries; classify", async () => {
+test("hardening7/8: 429-short delayed fallback; PerDay rotates model, never same-model retry; classify", async () => {
   assert.equal(classifyProviderError(Object.assign(new Error("Gemini API 429: x"), { status: 429, retryDelaySec: 2 })).kind, "429-short");
-  assert.equal(classifyProviderError(Object.assign(new Error("Gemini API 429: PerDay"), { status: 429, perDayQuota: true })), null);
+  assert.equal(classifyProviderError(Object.assign(new Error("Gemini API 429: PerDay"), { status: 429, perDayQuota: true })).kind, "429-perday");
   assert.equal(isAutoRecoverableError(Object.assign(new Error("Gemini API 429: x"), { status: 429, retryDelaySec: 2 })), "429-short");
   const env = { GEMINI_API_KEY: "fake" };
   { // 429-short -> delayed fallback completes, ledger exactly 2
@@ -364,20 +364,20 @@ test("hardening7/8: 429-short delayed fallback; PerDay never retries; classify",
     assert.equal(store.get("missions", mission.id).requestCount, 2);
     assert.equal(engine.quotaEntriesFor(mission.id).length, 2);
   }
-  { // PerDay 429 -> no fallback, no structured flag, not eligible at cap
+  { // PerDay 429 -> different fallback model once, within caps
     const store = new Store(null); const engine = new Engine(store);
     const { mission } = engine.createMission({ factory: "architect", title: "S", objective: "x", modelId: "helium" });
     store.update("missions", mission.id, { requestCount: 1, requests: [{ n: 1, modelId: "helium" }] });
     store.insert("quotaLedger", { missionId: mission.id, lane: "brain", units: 1, day: "2026-12-27",
       status: "spent", requestNumber: 1, idempotencyKey: `quota:${mission.id}:req1` });
     const { fetchImpl, calls } = scriptedGemini([
-      { status: 429, body: { error: { message: "quota", details: [{ quotaId: "GenerateRequestsPerDayPerProject", retryDelay: "30s" }] } } }]);
+      { status: 429, body: { error: { message: "quota", details: [{ quotaId: "GenerateRequestsPerDayPerProject", retryDelay: "30s" }] } } }, "ok"]);
     const r = await runNext(engine, { factory: "architect", env, fetchImpl, sleepImpl: noSleep });
-    assert.equal(r.ok, false); assert.equal(calls.length, 1, "PerDay never auto-retries");
+    assert.equal(r.ok, true); assert.equal(calls.length, 2, "PerDay rotates to fallback, never retries same model");
     const m = store.get("missions", mission.id);
-    assert.equal(m.providerFailure, null);
-    assert.match(m.blockedReason, /PerDay/);
-    assert.equal(recoveryEligible(m), false);
+    assert.equal(m.status, "verify");
+    assert.equal(m.autoRecovery.cause, "429-perday");
+    assert.notEqual(m.autoRecovery.toModelId, "helium");
   }
   { // 503 delayed fallback sleeps 2-5s (injected, recorded)
     const store = new Store(null); const engine = new Engine(store);

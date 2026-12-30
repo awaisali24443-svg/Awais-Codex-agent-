@@ -51,7 +51,7 @@ test("auto-recovery: fallback mapping per lane/engine", () => {
   assert.equal(autoRecoveryFallback({ modelId: "flash-lite-3-1", lane: "bulk" }).modelId, "flash-lite-3-5");
   assert.equal(isAutoRecoverableError(new Error("Gemini API 503: high demand")), "503");
   assert.equal(isAutoRecoverableError(new Error("Gemini API 400: invalid")), null);
-  assert.equal(isAutoRecoverableError(new Error("Gemini API 429: quota")), null);
+  assert.equal(isAutoRecoverableError(new Error("Gemini API 429: quota")), "429");
   assert.equal(isAutoRecoverableError(new Error("Gemini API 403: permission")), null);
 });
 

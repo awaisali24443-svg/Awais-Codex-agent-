@@ -84,14 +84,14 @@ test("UI: stale planning auto-replans, fresh priority, no manual Replan, gate to
   assert.match(app, /auto-replan starting automatically/);
   assert.match(app, /Auto-replanning…/);
   assert.match(app, /submission\?\.state === "planning"[\s\S]{0,200}return 0/);
-  assert.match(app, /a\.p <= 1 \? String\(b\.m\.createdAt/);
+  assert.match(app, /fresh task first at every priority/);
   assert.match(app, /recoveryEligible[\s\S]{0,160}return 2/);
   assert.match(app, /Browser test unavailable on this server/);
   assert.doesNotMatch(app, /Auto-resume failed[^\n]*playwright/i);
 });
 
 test("server: bounded planning attempts, deterministic after cap, provider auto-recovery", async () => {
-  assert.match(serverSrc, /MAX_PLANNING_ATTEMPTS = 3/);
+  assert.match(serverSrc, /MAX_PLANNING_ATTEMPTS = 2/);
   assert.match(serverSrc, /planning died \$\{MAX_PLANNING_ATTEMPTS\} times/);
   assert.match(serverSrc, /recoveryEligible\(existing\)[\s\S]{0,120}requeueMission/);
   // Integration: stale planning at attempt cap replans deterministically
@@ -106,7 +106,7 @@ test("server: bounded planning attempts, deterministic after cap, provider auto-
     const { mission } = engine.createMission({ factory: "main-office", title: "Subah Ki Chai",
       objective: "Build a one-page website for a chai dhaba in Shabqadar with menu prices" });
     store.update("missions", mission.id, { submission: { state: "planning",
-      at: new Date(Date.now() - 120000).toISOString(), attempt: 3, maxAttempts: 3 } });
+      at: new Date(Date.now() - 120000).toISOString(), attempt: 2, maxAttempts: 2 } });
     const res = await fetch(base + "/api/run-next", { method: "POST", headers: H,
       body: JSON.stringify({ missionId: mission.id }) });
     const body = await res.json();
@@ -114,7 +114,7 @@ test("server: bounded planning attempts, deterministic after cap, provider auto-
     const after = store.get("missions", mission.id);
     assert.ok(after.plan?.steps?.length >= 3, "plan exists after auto-replan");
     assert.equal(after.submission.state, "planned");
-    assert.equal(after.submission.attempt, 4);
+    assert.equal(after.submission.attempt, 3);
     assert.match(after.plan.planner.fallbacks[0].error, /deterministic fallback after bounded auto-replan/);
   } finally { server.close(); }
 });
