@@ -319,6 +319,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // Mutating responses wait for the Postgres write to land — success means
   // persisted. A failed flush is an honest 500, never a fake success.
   const reqCtx = new AsyncLocalStorage(); // declared before onTransition uses it at runtime
+  const jsonGzCache = new Map(); // etag -> gzipped JSON body (bounded in json())
   const json = async (res, code, obj, extraHeaders = {}) => {
     const pending = reqCtx.getStore()?.pendingWhatsApp;
     // Ack-fast (WhatsApp webhook): never await pending work here — that
@@ -342,7 +343,16 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     }
     const gz = payload.length > 4096 && /\bgzip\b/.test(req0?.headers?.["accept-encoding"] || "");
     res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...secHeaders(req0), ...(etag ? { etag } : {}), ...(gz ? { "content-encoding": "gzip", vary: "accept-encoding" } : {}), ...extraHeaders });
-    res.end(gz ? gzipSync(payload) : payload);
+    if (!gz) return res.end(payload);
+    // Gzip cache keyed by content ETag: identical poll payloads (the
+    // common case between changes) skip re-compressing ~100KB+ on
+    // serverless CPU every few seconds. Bounded, oldest evicted.
+    let gzBuf = etag ? jsonGzCache.get(etag) : null;
+    if (!gzBuf) {
+      gzBuf = gzipSync(payload);
+      if (etag) { jsonGzCache.set(etag, gzBuf); if (jsonGzCache.size > 8) jsonGzCache.delete(jsonGzCache.keys().next().value); }
+    }
+    res.end(gzBuf);
   };
   const body = (req) => new Promise((resolve, reject) => {
     // Collect Buffers and decode ONCE: string-concatenating chunks corrupts
@@ -539,7 +549,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const light = url.searchParams.get("light") === "1"; // poll payload: no skills/mines (UI merges /api/catalogue)
         const retried = await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []); // BF-18: state poll also drives due retries
         if (retried.length) await store.flush().catch(() => {}); // persist send status or next poll re-sends
-        const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
+        // Light poll (UI every 2-60s): only fields the clean front reads
+        // (missions/artifacts/projects/clients/approvals/settings/whatsapp/
+        // server/factories). Quota/models/lanes/runLog/team-bus/skillStates
+        // were rebuilt + shipped every poll and never read — mobile data
+        // and server CPU waste. Full /api/state keeps everything (compat).
+        const skillStates = light ? undefined : Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...publicMission(m), voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
           recoveryEligible: recoveryEligible(m),
           workerRepairEligible: workerRepairEligible(m), workerRepairCount: m.workerRepairCount || 0, workerRepairCap: WORKER_REPAIR_CAP,
@@ -548,15 +563,15 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           providerRetryCap: PROVIDER_RETRY_CAP,
           effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) });
         const modelUse = {};
-        for (const q of store.all("quotaLedger", (x) => x.day === today() && x.status !== "released" && x.modelId)) modelUse[q.modelId] = (modelUse[q.modelId] || 0) + 1;
+        if (!light) for (const q of store.all("quotaLedger", (x) => x.day === today() && x.status !== "released" && x.modelId)) modelUse[q.modelId] = (modelUse[q.modelId] || 0) + 1;
         return json(res, 200, {
-          factories: FACTORIES, lanes: LANES, quota: engine.quotaMeters(),
+          factories: FACTORIES, ...(light ? {} : { lanes: LANES, quota: engine.quotaMeters() }),
           approvals: store.all("approvals"),
           server: { serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(),
             ...(store.degraded ? { storageDegraded: true, storageDegradedReason: store.degradedReason } : {}),
             skillRegistry: registryStatus() },
-          models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
-          effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])),
+          ...(light ? {} : { models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
+            effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])) }),
           // Latest 200 missions only (board shows newest 20/column anyway);
           // missionsTotal lets the UI say so honestly.
           // Newest 200 PLUS every active mission, however old: an active
@@ -567,9 +582,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             return all.filter((m) => keep.has(m.id) || ["queued", "running", "blocked", "verify"].includes(m.status)).map(stripNotes); })(),
           missionsTotal: store.all("missions").length,
           clients: store.all("clients"), projects: store.all("projects"),
-          changeRequests: store.all("changeRequests"),
-          ...(light ? {} : { skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })), mines: skillsData.mines }),
-          skillStates,
+          ...(light ? {} : { changeRequests: store.all("changeRequests"),
+            skills: skillsData.skills.map((s) => ({ ...s, starter: isStarter(s) })), mines: skillsData.mines, skillStates }),
           settings: { globalModelId: store.data.settings.globalModelId || null, factoryModels: store.data.settings.factoryModels || {},
             voice: resolveVoiceSettings(store, null),
             factoryVoice: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveVoiceSettings(store, f.slug)])),
@@ -577,10 +591,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             agentKeys: maskedAgentKeys(), agentKeysNote: AGENT_KEYS_NOTE,
             mock: effectiveMock(), githubConfigured: githubConfigured(env) },
           whatsapp: whatsappPanelState(store, env),
-          teamStatus: teamBus.teamStatus(store), teamServices: teamBus.teamServices(),
-          serviceRequests: teamBus.listServiceRequests(store).slice(-100),
+          ...(light ? {} : { teamStatus: teamBus.teamStatus(store), teamServices: teamBus.teamServices(),
+            serviceRequests: teamBus.listServiceRequests(store).slice(-100), runLog: store.all("runLog").slice(-100) }),
           artifacts: store.all("artifacts").slice(-100).map(publicArtifact),
-          runLog: store.all("runLog").slice(-100),
         });
       }
       if (path === "/api/events") { // SSE live log, replay from run_log offset
