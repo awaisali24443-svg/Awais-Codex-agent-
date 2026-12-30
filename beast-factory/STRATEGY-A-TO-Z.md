@@ -1255,3 +1255,18 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
 - Speed: long-lived (Railway) orchestration window 240s (serverless 52s),
   mission deadline 150s / model timeout up to 120s off-serverless;
   HIGH thinking unchanged, idle-timeout still cuts silent calls.
+
+## Phase0 claim/sandbox stale fix (2026-12-31)
+- Live: fresh chai stuck 2/5, step-3 child "could not be claimed yet
+  (parallel cap or lease held)", sandbox checked 45x, old runs running.
+- Root causes: `nextResumeAt` (future wait) counted as activity so
+  lease-dead old roots never archived; supervisor class-first ordering
+  let old stale-sandbox roots starve the fresh root every tick; sandbox
+  poll leases counted as model work toward the parallel cap; a sandbox
+  interaction with no step progress polled forever with no timeout.
+- Fixes: activity ignores future stamps; lease-dead roots archive after
+  90s idle once a newer root exists (live child lease still protects);
+  supervisor selects newest due root first; sandbox polls excluded from
+  `runningWorkCount`; sandbox no-progress 8m / max-age 20m abandons the
+  interaction as provider timeout so the bounded ladder rotates to a
+  text fallback automatically. No manual Resume/Reclaim.
