@@ -1125,3 +1125,6 @@ Tests 357/357.
 - PR review deterministic: PR files/patch par secret/workflow/.env blocker, eval/exec blocker, XSS/TLS/large/no-test warnings, inline line comments; blocker ho to REQUEST_CHANGES, warna APPROVE. Preview pehle, post sirf approved.
 - UI: project card "Repo & PR review" button + static modal (poll re-render typed edit nahi urata).
 - Baqi sach: model-driven semantic review/refactor planning aur asal repo clone/test-run abhi nahi; ye deterministic edit+review layer hai.
+
+## 2026-12-30 live 500 fix (login push)
+Root cause: login push shipped src/server.js importing modules/repo-edit/backend.js (never pushed, absent in repo) and stablePath/versionPath/resolveLineage from modules/preview-deploy/backend.js (live copy stale, exports missing). Vercel crashed on import: FUNCTION_INVOCATION_FAILED on every route incl /healthz. Fix push must include modules/repo-edit/backend.js, modules/preview-deploy/backend.js, modules/github/backend.js, modules/orchestration/better.js + test/live-import-graph.test.js. Rule: any push touching server.js stages every changed file in its import graph.
