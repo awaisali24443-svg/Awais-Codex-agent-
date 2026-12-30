@@ -1,7 +1,7 @@
 // Server-side supervisor selection/archive policy (Railway long-lived process).
 // Pure policy only: server.js owns execution. This keeps an open browser tab
 // out of the critical path without deleting any mission/evidence data.
-import { isLeaseLive, isPlanningMission, isStalePlanning, recoveryEligible } from "../missions/backend.js";
+import { isLeaseLive, isLeaseExpired, isPlanningMission, isStalePlanning, recoveryEligible } from "../missions/backend.js";
 
 export const STALE_ROOT_ARCHIVE_MS = 25 * 60 * 1000;
 export const STALE_SANDBOX_MS = 90 * 1000;
@@ -25,21 +25,30 @@ const activeRoot = (m) => !m.parentMissionId && ["queued", "running", "blocked"]
 // Archive (supersede, never delete) roots with no activity for 25m. The
 // newest active root is always kept: it may be the fresh Phase-0 task.
 // Approval waits and future provider backoff are real waits, not stale work.
-export function archiveStaleRoots(store, { now = Date.now(), inFlight = new Set(), staleMs = STALE_ROOT_ARCHIVE_MS } = {}) {
+export function archiveStaleRoots(store, { now = Date.now(), inFlight = new Set(), staleMs = STALE_ROOT_ARCHIVE_MS, beforeSubmit = false } = {}) {
   const missions = store.all("missions");
   const roots = missions.filter(activeRoot)
     .sort((a, b) => ts(b.createdAt) - ts(a.createdAt));
   const keepId = roots[0]?.id;
   const archived = [];
-  for (const root of roots.slice(1)) {
-    if (root.id === keepId || inFlight.has(root.id)) continue;
+  for (const root of (beforeSubmit ? roots : roots.slice(1))) {
+    if ((!beforeSubmit && root.id === keepId) || inFlight.has(root.id)) continue;
+    // A fresh submit is about to become the newest root, so the old
+    // newest root loses its keep protection when it is lease-expired or
+    // stale. A genuinely fresh planning root is never archived here.
+    if (beforeSubmit && root.id === keepId && isPlanningMission(root) && !isStalePlanning(root, now)) continue;
     if (root.orchestration?.state === "awaiting_approval") continue;
     if (root.nextRetryAt && ts(root.nextRetryAt) > now) continue;
     const children = missions.filter((m) => m.rootMissionId === root.id || m.parentMissionId === root.id);
     if (children.some((c) => inFlight.has(c.id) || isLeaseLive(c, now))) continue;
-    if (now - missionActivityAt(root, children) < staleMs) continue;
+    const idleMs = now - missionActivityAt(root, children);
+    const leaseDead = isLeaseExpired(root, now)
+      || (children.length > 0 && children.every((c) => !["queued", "running", "blocked"].includes(c.status) || isLeaseExpired(c, now) || isStaleSandbox(c, now)));
+    // Before a fresh submit, lease-expired old work only needs a short
+    // grace period before archiving; otherwise it fills every slot.
+    if (idleMs < staleMs && !(beforeSubmit && leaseDead && idleMs >= STALE_SANDBOX_MS)) continue;
     const at = new Date(now).toISOString();
-    const reason = "archived by server supervisor: no activity for 25 minutes; data and evidence preserved, fresh work takes priority";
+    const reason = beforeSubmit && idleMs < staleMs ? "archived by server supervisor before fresh submit: lease expired and no live worker; data and evidence preserved, fresh work takes priority" : "archived by server supervisor: no activity for 25 minutes; data and evidence preserved, fresh work takes priority";
     for (const child of children.filter((c) => ["queued", "running", "blocked", "failed"].includes(c.status))) {
       store.update("missions", child.id, { status: "superseded", statusAt: at, lease: null,
         archivedAt: at, archiveReason: reason, supersededAt: at, supersededReason: reason });
