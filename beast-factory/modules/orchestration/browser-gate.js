@@ -33,7 +33,11 @@ export async function playwrightGate(artifacts = [], { loadDriver = loadPlaywrig
   const findings = [], screenshots = [];
   let browser;
   try {
-    browser = await lib.chromium.launch({ args: ["--no-sandbox"] });
+    try { browser = await lib.chromium.launch({ args: ["--no-sandbox"] }); }
+    catch (e) { // package present, executable missing (Vercel): unavailable, never a throw/toast
+      return { available: false, browserRun: false, ok: null, findings: [], screenshots: [],
+        note: `playwright Chromium executable unavailable here (${cap(e?.message || e, 180)}) — real browser test NOT run, no pass claimed; run scripts/browser-gate.mjs in CI/local` };
+    }
     for (const a of html) {
       const body = String(a.content || "");
       for (const vp of BROWSER_VIEWPORTS) {

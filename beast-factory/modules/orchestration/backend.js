@@ -408,7 +408,9 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   // Step 3: real Chromium gate where available (CI/local/sandbox). On
   // Vercel it reports available:false and is recorded as NOT run — the
   // deterministic gates above still apply, no browser pass is claimed.
-  const browserQa = await playwrightGate(orch.steps.flatMap((s) => s.artifactBodies || []));
+  const browserQa = await playwrightGate(orch.steps.flatMap((s) => s.artifactBodies || []))
+    .catch((e) => ({ available: false, browserRun: false, ok: null, findings: [], screenshots: [],
+      note: `browser gate unavailable (${cap(e?.message || e, 180)}) — real browser test NOT run, no pass claimed` }));
   orch.browserQa = { ...browserQa, screenshots: (browserQa.screenshots || []).map(({ dataUrl, ...r }) => ({ ...r, hasScreenshot: Boolean(dataUrl) })) };
   orch.browserScreenshots = browserQa.screenshots || [];
   if (browserQa.available && browserQa.browserRun && !browserQa.ok) {
