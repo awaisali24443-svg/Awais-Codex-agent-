@@ -1,0 +1,30 @@
+# WAIS Studio Step 3: real Chromium gate in CI (never in a Vercel function).
+# NOTE: GitHub only runs workflows from the REPO ROOT .github/workflows/.
+# This repo keeps the app in beast-factory/, so push this file to
+# .github/workflows/browser-gate.yml at repo root; paths below assume that.
+name: WAIS Browser Gate
+on: [push, pull_request]
+jobs:
+  browser-gate:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: beast-factory } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: npm install --no-save playwright@^1.49.0
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
+      - name: Browser-test a known-good page (dialog included)
+        run: |
+          cat > /tmp/good.html <<'HTML'
+          <!doctype html><html lang="en"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>Good</title><meta name="description" content="known good browser gate page">
+          <style>button{min-height:48px}img{max-width:100%}</style></head>
+          <body><h1>Good page</h1><p>Real browser gate proof page with enough visible text.</p>
+          <dialog id="d"><p>Hi</p></dialog>
+          <button onclick="document.getElementById('d').showModal()">Open</button>
+          </body></html>
+          HTML
+          node scripts/browser-gate.mjs /tmp/good.html
