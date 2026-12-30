@@ -70,7 +70,15 @@ export function selectSupervisorCandidate(missions, { now = Date.now(), inFlight
     // previously bypassed nextResumeAt and re-entered every 5s tick,
     // multiplying whole-document writes during a storage outage.
     if (m.orchestration?.nextResumeAt && ts(m.orchestration.nextResumeAt) > now
-        && !(m.status === "queued" && isStalePlanning(m, now))) continue;
+        && !(m.status === "queued" && isStalePlanning(m, now))) {
+      // A backoff stamped far in the future must not stall a root whose
+      // child is lease-expired/provider-blocked (Phase0 Design 60m):
+      // cap the effective wait at 3 minutes, then auto-recover.
+      const kids = missions.filter((c) => c.rootMissionId === m.id || c.parentMissionId === m.id);
+      const stuckChild = kids.some((c) => ["blocked", "failed"].includes(c.status)
+        || (c.status === "running" && !isLeaseLive(c, now)));
+      if (!(stuckChild && ts(m.orchestration.nextResumeAt) - now > 180000)) continue;
+    }
     if (m.nextRetryAt && ts(m.nextRetryAt) > now && ["blocked", "failed"].includes(m.status)) continue;
     let priority = null, reason = null;
     const children = missions.filter((c) => c.rootMissionId === m.id || c.parentMissionId === m.id);
@@ -81,7 +89,8 @@ export function selectSupervisorCandidate(missions, { now = Date.now(), inFlight
     else if (m.status === "queued" && m.plan?.steps?.length) { priority = 2; reason = "queued_planned"; }
     else if (["running", "blocked"].includes(m.status) && m.orchestration?.steps?.length
       && m.orchestration.state === "running") {
-      const due = !m.orchestration.nextResumeAt || ts(m.orchestration.nextResumeAt) <= now;
+      const due = !m.orchestration.nextResumeAt || ts(m.orchestration.nextResumeAt) <= now
+        || ts(m.orchestration.nextResumeAt) - now > 180000; // far-future stamp capped (see above)
       const childDue = children.some((c) => ["queued", "blocked", "failed"].includes(c.status)
         || (c.status === "running" && !isLeaseLive(c, now)));
       if (due && (!isLeaseLive(m, now) || childDue)) { priority = 3; reason = "orchestration_resume"; }
