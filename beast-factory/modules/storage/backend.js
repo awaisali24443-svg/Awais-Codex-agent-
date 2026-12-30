@@ -267,20 +267,83 @@ export function mergeStates(base, local, remote) {
   return out;
 }
 
+// Neon quota exhaustion (HTTP 402 "exceeded the quota", live 2026-12-30)
+// must not take the whole app down with 503 on every request. Degraded
+// fallback: serve the in-memory cache (or the /tmp JSON snapshot on a
+// cold instance), keep accepting writes into cache + fallback file, stop
+// hammering Neon (probe with backoff 60s -> 10m cap), and when quota
+// returns MERGE fallback edits onto the remote document — never clobber
+// it with the fallback state. Honest limit: fallback data lives on one
+// serverless instance; a cold start during the outage starts from the
+// snapshot if /tmp survived, else empty, and other instances do not see
+// fallback writes until recovery merge. UI/health disclose degraded.
+export const isQuotaDbError = (e) =>
+  e?.status === 402 || /Postgres error 402|exceeded the quota|quota.*exceeded/i.test(String(e?.message || e || ""));
+
 export class NeonStore extends Store {
   // per-table shadow (strangler): see per-table.js, flag BEAST_PER_TABLE=shadow
-  constructor(databaseUrl, { fetchImpl = fetch } = {}) {
+  constructor(databaseUrl, { fetchImpl = fetch, fallbackPath = null, now = () => Date.now(),
+    probeMs = 60000, refreshTtlMs = 1500, coalesceMs = 300 } = {}) {
     super(null);
     this.kind = "postgres";
     this.databaseUrl = databaseUrl;
     this.endpoint = neonEndpoint(databaseUrl);
     this.fetchImpl = fetchImpl;
+    this.path = fallbackPath; // JSON fallback/snapshot file (Store.save)
+    this.now = now;
+    this.probeMs = probeMs; this.refreshTtlMs = refreshTtlMs; this.coalesceMs = coalesceMs;
     this.version = null;      // row version our cache is based on
     this.base = emptyState(); // state as loaded/last persisted (merge base)
-    this.dirty = false;
+    this.dirty = false;       // local edits not yet landed in Postgres
     this.chain = Promise.resolve();
     this.lastError = null;
     this.initPromise = null;
+    this.loaded = false;      // remote document loaded at least once
+    this.degraded = false;    // quota fallback active
+    this.degradedReason = null;
+    this.nextProbeAt = 0;
+    this.probeBackoffMs = probeMs;
+    this.lastRefreshAt = 0;
+    this.wroteSinceRefresh = false;
+    this.saveTimer = null;
+    this.lastFallbackWriteAt = 0;
+    this.fallbackLoaded = false;
+  }
+
+  status() {
+    return { kind: this.kind, degraded: this.degraded,
+      reason: this.degraded ? this.degradedReason : null,
+      nextProbeAt: this.degraded ? new Date(this.nextProbeAt).toISOString() : null };
+  }
+
+  enterDegraded(err) {
+    if (!this.degraded) { this.probeBackoffMs = this.probeMs; }
+    this.degraded = true;
+    this.degradedReason = redactDbError(err, this.databaseUrl);
+    this.nextProbeAt = this.now() + this.probeBackoffMs;
+    this.probeBackoffMs = Math.min(this.probeBackoffMs * 2, 600000);
+    this.loadFallback();
+    this.writeFallback(true); // preserve cache to disk before instance dies
+  }
+  loadFallback() {
+    if (this.loaded || this.fallbackLoaded) return;
+    this.fallbackLoaded = true;
+    if (!this.path || !existsSync(this.path)) return;
+    try {
+      const raw = JSON.parse(readFileSync(this.path, "utf8"));
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
+      this.data = normalizeState(raw);
+      // Snapshot is the merge base: only edits made AFTER it may win over
+      // remote on recovery; untouched snapshot records take remote.
+      this.base = clone(this.data);
+    } catch {} // corrupt snapshot: start empty, never crash the fallback
+  }
+  writeFallback(force = false) {
+    if (!this.path) return;
+    const t = this.now();
+    if (!force && t - this.lastFallbackWriteAt < 1000) return; // thinking saves are frequent
+    this.lastFallbackWriteAt = t;
+    try { super.save(); } catch (e) { this.lastError = e; }
   }
 
   async query(sql, params = []) {
@@ -298,60 +361,123 @@ export class NeonStore extends Store {
     const text = await res.text();
     let data = null;
     try { data = JSON.parse(text); } catch {}
-    if (!res.ok) throw new Error(`Postgres error ${res.status}: ${redactDbError(data?.message || text, this.databaseUrl)}`);
+    if (!res.ok) {
+      const err = new Error(`Postgres error ${res.status}: ${redactDbError(data?.message || text, this.databaseUrl)}`);
+      err.status = res.status;
+      if (isQuotaDbError(err)) this.enterDegraded(err);
+      throw err;
+    }
     return data?.rows || [];
   }
 
-  // Load-on-boot: create table if needed, seed empty state, load document.
+  // Load remote document, merging any local/fallback edits onto it.
+  // One SELECT on the happy path (was CREATE+INSERT+SELECT every cold
+  // start — quota burn); create/seed only when the row/table is absent.
+  async loadFromDb() {
+    let rows;
+    try {
+      rows = await this.query(`SELECT value, version FROM beast_store WHERE key = $1`, [STATE_KEY]);
+    } catch (e) {
+      if (!/does not exist|relation/i.test(e.message)) throw e;
+      rows = [];
+    }
+    if (!rows.length) {
+      await this.query(`CREATE TABLE IF NOT EXISTS beast_store (
+        key text PRIMARY KEY, value jsonb NOT NULL,
+        version bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now())`);
+      await this.query(
+        `INSERT INTO beast_store (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING`,
+        [STATE_KEY, JSON.stringify(emptyState())]);
+      rows = await this.query(`SELECT value, version FROM beast_store WHERE key = $1`, [STATE_KEY]);
+      if (!rows.length) throw new Error("Postgres state row missing after seed");
+    }
+    const remote = normalizeState(rows[0].value);
+    const hasLocalEdits = this.dirty || !same(this.data, this.base);
+    this.data = hasLocalEdits ? mergeStates(this.base, this.data, remote) : remote;
+    this.version = Number(rows[0].version);
+    this.base = clone(remote);
+    this.dirty = !same(this.data, remote);
+    this.loaded = true;
+    this.degraded = false; this.degradedReason = null;
+    this.probeBackoffMs = this.probeMs;
+    this.lastRefreshAt = this.now(); this.wroteSinceRefresh = false;
+    this.writeFallback(true); // snapshot for a later quota cold start
+  }
+
   ready() {
+    if (this.loaded && !this.degraded) return Promise.resolve();
+    if (this.degraded && this.now() < this.nextProbeAt) { this.loadFallback(); return Promise.resolve(); }
     if (!this.initPromise) {
       this.initPromise = (async () => {
-        await this.query(`CREATE TABLE IF NOT EXISTS beast_store (
-          key text PRIMARY KEY, value jsonb NOT NULL,
-          version bigint NOT NULL DEFAULT 1, updated_at timestamptz NOT NULL DEFAULT now())`);
-        await this.query(
-          `INSERT INTO beast_store (key, value) VALUES ($1, $2::jsonb) ON CONFLICT (key) DO NOTHING`,
-          [STATE_KEY, JSON.stringify(emptyState())]);
-        const rows = await this.query(`SELECT value, version FROM beast_store WHERE key = $1`, [STATE_KEY]);
-        if (!rows.length) throw new Error("Postgres state row missing after seed");
-        this.data = normalizeState(rows[0].value);
-        this.version = Number(rows[0].version);
-        this.base = clone(this.data);
-      })().catch((e) => { this.initPromise = null; throw e; }); // retry next request
+        try { await this.loadFromDb(); }
+        catch (e) {
+          if (isQuotaDbError(e)) { this.loadFallback(); return; } // serve degraded, not 503
+          throw e;
+        }
+      })().catch((e) => { this.initPromise = null; throw e; })
+        .finally(() => { if (this.loaded || this.degraded) this.initPromise = null; });
     }
     return this.initPromise;
   }
 
-  // Pull the latest document before handling a request so a warm instance
-  // never serves (or builds on) stale state from before a cold-start peer.
-  async refresh() {
-    await this.ready();
-    await this.flush();
-    const rows = await this.query(`SELECT value, version FROM beast_store WHERE key = $1`, [STATE_KEY]);
-    if (rows.length && Number(rows[0].version) !== this.version) {
-      // Lost-write guard: unflushed local edits merge onto remote, never
-      // silently overwritten by a refresh racing a mutation.
-      this.data = this.dirty ? mergeStates(this.base, this.data, rows[0].value) : normalizeState(rows[0].value);
-      this.dirty = this.dirty && !same(this.data, rows[0].value);
-      this.version = Number(rows[0].version);
-      this.base = clone(this.data);
+  // Pull latest before a request, but cheaply: version-only check (was a
+  // whole-document SELECT on EVERY request incl. 1s UI polls — main
+  // quota/egress burn), throttled, and never flushing coalesced writes
+  // just to poll. A write since last refresh (claim/quota arbitration
+  // flushes first) always forces a real check.
+  async refresh(force = false) {
+    if (this.degraded) {
+      if (this.now() < this.nextProbeAt) return;
+      try { await this.loadFromDb(); if (this.dirty) await this.persist(); }
+      catch (e) { if (!isQuotaDbError(e)) { this.lastError = e; this.enterDegraded(e); } }
+      return;
     }
+    await this.ready();
+    if (this.degraded) return;
+    const t = this.now();
+    if (!force && !this.wroteSinceRefresh && t - this.lastRefreshAt < this.refreshTtlMs) return;
+    let rows;
+    try { rows = await this.query(`SELECT version FROM beast_store WHERE key = $1`, [STATE_KEY]); }
+    catch (e) { if (isQuotaDbError(e)) return; throw e; } // degraded: serve cache
+    this.lastRefreshAt = t; this.wroteSinceRefresh = false;
+    if (!rows.length || Number(rows[0].version) === this.version) return;
+    try { await this.loadFromDb(); }
+    catch (e) { if (!isQuotaDbError(e)) throw e; }
   }
 
-  save() { // sync API: mark dirty, persist async in order
+  save() { // sync API: mark dirty, coalesce burst into one UPDATE
     this.dirty = true;
-    this.chain = this.chain.then(() => this.persist()).catch((e) => { this.lastError = e; });
+    this.wroteSinceRefresh = true;
+    if (this.degraded) { this.writeFallback(); return; }
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      this.chain = this.chain.then(() => this.persist()).catch((e) => { this.lastError = e; });
+    }, this.coalesceMs);
+    this.saveTimer.unref?.();
   }
 
   async persist() {
     if (!this.dirty) return;
-    await this.ready();
+    if (this.degraded) {
+      if (this.now() < this.nextProbeAt) { this.writeFallback(true); return; }
+      try { await this.loadFromDb(); } catch (e) { if (isQuotaDbError(e)) { this.writeFallback(true); return; } throw e; }
+      if (!this.dirty) return;
+    }
+    if (this.version === null) await this.ready();
+    if (this.degraded) { this.writeFallback(true); return; }
     for (let attempt = 0; ; attempt++) {
       const snapshot = clone(this.data);
-      const rows = await this.query(
-        `UPDATE beast_store SET value = $1::jsonb, version = version + 1, updated_at = now()
-         WHERE key = $2 AND version = $3 RETURNING version`,
-        [JSON.stringify(snapshot), STATE_KEY, this.version]);
+      let rows;
+      try {
+        rows = await this.query(
+          `UPDATE beast_store SET value = $1::jsonb, version = version + 1, updated_at = now()
+           WHERE key = $2 AND version = $3 RETURNING version`,
+          [JSON.stringify(snapshot), STATE_KEY, this.version]);
+      } catch (e) {
+        if (isQuotaDbError(e)) { this.writeFallback(true); return; } // degraded, edits kept
+        throw e;
+      }
       if (rows.length) {
         if (process.env.BEAST_PER_TABLE === "shadow") {
           try { const { shadowSync } = await import("./per-table.js");
@@ -376,14 +502,17 @@ export class NeonStore extends Store {
     }
   }
 
-  // Awaited by the HTTP layer before answering mutations.
+  // Awaited by the HTTP layer before answering mutations. In degraded
+  // mode success = cache + fallback file (disclosed), not a 503.
   async flush() {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     await this.chain;
+    if (this.degraded && this.now() < this.nextProbeAt) { this.writeFallback(true); return; }
     if (this.dirty || this.lastError) {
-      // One more attempt through the chain so a transient error can heal.
       this.chain = this.chain.then(() => this.persist());
       await this.chain.catch((e) => { this.lastError = e; });
     }
+    if (this.degraded) { this.writeFallback(true); return; }
     if (this.dirty) throw this.lastError || new Error("Postgres write did not land");
     this.lastError = null;
   }
