@@ -78,7 +78,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // Step 1 login (2026-12-30, Awais order): BEAST_ACCESS_KEY gate on the
   // SERVER for every data request — state/projects read, artifact
   // download/bundle, preview/app pages, settings, push, agent poll.
-  // Only the static shell (login screen), /healthz liveness, the auth
+  // Only the static shell (login screen), /healthz liveness, /readyz readiness, the auth
   // endpoints and the WhatsApp webhook (own HMAC signature + sender
   // allowlist, fail-closed) are reachable without a session. Production
   // with no key set fails CLOSED (503), never silently open.
@@ -95,6 +95,90 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     ? (store.degraded ? "postgres-degraded-fallback" : "postgres")
     : (isServerless(env) && !env.BEAST_DATA ? "json-ephemeral" : "json-file");
   const storeEphemeral = () => storageKind() !== "postgres" && storageKind() !== "json-file";
+  // Liveness vs readiness (Railway deploy fix, 2026-12-31): a cold
+  // process whose Postgres is unreachable and which has no verified
+  // fallback snapshot must still pass the platform healthcheck, or the
+  // new deploy is never promoted and the fix can never go live.
+  // /healthz is therefore liveness ONLY: always 200, never waits on
+  // Postgres beyond a short grace period, and discloses degraded /
+  // not-ready storage in the body. /readyz is the honest readiness
+  // gate: 200 only when state can actually be served (loaded, or
+  // degraded fallback), 503 while cold-unreachable. Startup never
+  // blocks on storage: the first probe runs in the background with
+  // single-flight + backoff so healthchecks cannot hammer the DB.
+  const storageProbe = { inFlight: null, lastError: null, lastErrorAt: 0, failures: 0, nextProbeAt: 0 };
+  const noteStorageError = (e) => {
+    if (store.kind !== "postgres" || store.degraded) return;
+    storageProbe.lastError = redactDbError(e, env.DATABASE_URL); storageProbe.lastErrorAt = Date.now();
+    storageProbe.failures++;
+    storageProbe.nextProbeAt = Date.now() + Math.min(60000, 15000 * (2 ** Math.min(storageProbe.failures - 1, 2)));
+  };
+  const noteStorageOk = () => { storageProbe.lastError = null; storageProbe.lastErrorAt = 0; storageProbe.failures = 0; storageProbe.nextProbeAt = 0; };
+  function storageStatus() {
+    if (store.kind !== "postgres")
+      return { ready: true, degraded: false, storage: storageKind(), error: null, nextProbeAt: null };
+    if (store.degraded)
+      return { ready: true, degraded: true, storage: storageKind(), degradedKind: store.degradedKind || null,
+        error: store.degradedReason || null,
+        nextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null };
+    if (store.loaded && !storageProbe.lastError)
+      return { ready: true, degraded: false, storage: "postgres", error: null, nextProbeAt: null };
+    // A load/refresh that landed AFTER the recorded probe failure is
+    // recovery proof (e.g. supervisor/state refresh beat the probe).
+    if (store.loaded && (store.lastRefreshAt || 0) >= storageProbe.lastErrorAt && storageProbe.lastError) {
+      noteStorageOk();
+      return { ready: true, degraded: false, storage: "postgres", error: null, nextProbeAt: null };
+    }
+    return { ready: false, degraded: true,
+      storage: storageProbe.lastError ? "postgres-unavailable" : "postgres-starting",
+      degradedKind: storageProbe.lastError ? "unavailable" : "starting",
+      error: storageProbe.lastError,
+      nextProbeAt: storageProbe.nextProbeAt ? new Date(storageProbe.nextProbeAt).toISOString() : null };
+  }
+  function kickStorageProbe() {
+    if (store.kind !== "postgres" || storageProbe.inFlight) return storageProbe.inFlight;
+    if (store.loaded && !store.degraded && !storageProbe.lastError) return null;
+    if (store.degraded && Date.now() < (store.nextProbeAt || 0)) return null;
+    if (!store.degraded && Date.now() < storageProbe.nextProbeAt) return null;
+    storageProbe.inFlight = Promise.resolve()
+      .then(() => store.ready())
+      .then(() => { if (!store.degraded) noteStorageOk(); })
+      .catch((e) => noteStorageError(e))
+      .finally(() => { storageProbe.inFlight = null; });
+    return storageProbe.inFlight;
+  }
+  async function waitForStorageProbe(ms) {
+    const p = kickStorageProbe();
+    if (!p || !(ms > 0)) return;
+    await Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
+  }
+  const probeWaitMs = (name, dflt, max) => {
+    const n = Number(env[name]);
+    return Number.isFinite(n) && n >= 0 ? Math.min(max, Math.floor(n)) : dflt;
+  };
+  kickStorageProbe(); // background only; listen/health never block on DB
+  // Honest data-plane failure: state/API stay 503 (never fake empty
+  // state) while cold-unreachable, with ready/degraded/next-probe so
+  // the UI and operator can tell "alive but not ready" from "down".
+  const storageUnavailableBody = (e, { record = true } = {}) => {
+    if (record && !e?.storageBackoff) noteStorageError(e);
+    const st = storageStatus();
+    return { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}`,
+      code: "storage_unavailable", ready: st.ready, degraded: true, storage: st.storage,
+      ...(st.nextProbeAt ? { nextProbeAt: st.nextProbeAt } : {}) };
+  };
+  // Data-plane refresh with cold-outage circuit breaker: while the
+  // background probe is in backoff, state polls answer honest 503
+  // immediately instead of each opening a fresh Postgres connect.
+  async function refreshStore() {
+    if (store.kind === "postgres" && !storageStatus().ready
+      && !storageProbe.inFlight && Date.now() < storageProbe.nextProbeAt) {
+      const e = new Error(storageProbe.lastError || "Postgres unreachable");
+      e.storageBackoff = true; throw e;
+    }
+    await store.refresh();
+    if (store.kind === "postgres" && !store.degraded) noteStorageOk();
+  }
   const engine = new Engine(store);
   // WhatsApp mission notifications: queued synchronously in the outbox by
   // notifyMissionEvent, sent async; json() awaits these before answering a
@@ -364,16 +448,26 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   async function supervisorTick({ now = Date.now() } = {}) {
     if (supervisorTickInFlight) return supervisorTickInFlight;
     supervisorTickInFlight = (async () => {
+      // Cold-unreachable with no snapshot: respect probe backoff instead
+      // of letting every tick hammer Postgres. No archive/claim/spend
+      // on state we have not loaded.
+      const st0 = storageStatus();
+      if (!st0.ready && !storageProbe.inFlight && Date.now() < storageProbe.nextProbeAt)
+        return { ok: true, archived: [], candidate: null, reason: "storage_wait",
+          degraded: true, ready: false, nextProbeAt: st0.nextProbeAt, error: st0.error };
       let refreshError = null;
-      await store.refresh?.().catch((e) => { refreshError = e; });
+      await store.refresh?.().catch((e) => { refreshError = e; noteStorageError(e); });
+      if (!refreshError && store.kind === "postgres" && !store.degraded) noteStorageOk();
       if (store.degraded || refreshError) {
         // Circuit open: probe only. Do not archive, claim children, plan,
         // or spend quota on non-durable state; leases stay resumable and
         // the next tick after recovery continues automatically.
         await store.flush?.().catch(() => {});
+        const st = storageStatus();
         return { ok: true, archived: [], candidate: null, reason: "storage_wait",
-          degraded: Boolean(store.degraded), nextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null,
-          error: refreshError ? redactDbError(refreshError, env.DATABASE_URL) : (store.degradedReason || null) };
+          degraded: true, ready: st.ready,
+          nextProbeAt: st.nextProbeAt,
+          error: refreshError ? redactDbError(refreshError, env.DATABASE_URL) : (store.degradedReason || st.error) };
       }
       const archived = archiveStaleRoots(store, { now, inFlight: engine.inFlight });
       const candidate = selectSupervisorCandidate(store.all("missions"), { now, inFlight: engine.inFlight });
@@ -397,7 +491,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           const r = await supervisorTick();
           if (r?.reason === "storage_wait") {
             supervisorFailures++;
-            const probeDelay = store.nextProbeAt ? store.nextProbeAt - Date.now() : 0;
+            const probeAt = Math.max(store.nextProbeAt || 0, storageProbe.nextProbeAt || 0);
+            const probeDelay = probeAt ? probeAt - Date.now() : 0;
             delay = Math.max(everyMs, Math.min(60000, probeDelay || Math.min(60000, everyMs * (2 ** Math.min(supervisorFailures, 4)))));
           } else supervisorFailures = 0;
         } catch (e) {
@@ -524,17 +619,33 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
     try {
-      if (path === "/healthz") {
-        try { await store.ready(); }
-        catch (e) {
-          if (!store.degraded) return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` });
-        }
-        // Liveness only: no diagnostics/config/metrics leak on an open
-        // app (former authed-diagnostics + key-oracle removed with auth).
-        return json(res, 200, { ok: true, service: "beast-factory", skillRegistryLoaded: registryStatus().loaded,
-          ...(store.degraded ? { storage: storageKind(), degraded: true, degradedKind: store.degradedKind || null,
-            nextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null,
-            error: `Postgres temporarily unavailable — serving fallback cache; work pauses before quota spend and merges back when Postgres returns: ${store.degradedReason || ""}` } : {}) });
+      if (path === "/healthz" || path === "/readyz") {
+        // Liveness (/healthz): ALWAYS 200 once the process can answer.
+        // Railway/Render healthchecks gate deploy promotion on this;
+        // returning 503 for a cold unreachable Postgres (no snapshot)
+        // deadlocked deploys — the fix could never replace the broken
+        // build. Short grace wait only, so a healthy/fast DB still
+        // reports clean minimal health and a quota-degraded DB still
+        // reports fallback, without blocking on connect timeouts.
+        // Readiness (/readyz): honest gate, 503 until state can be
+        // served (loaded or degraded fallback), longer bounded wait.
+        const isReady = path === "/readyz";
+        await waitForStorageProbe(isReady
+          ? probeWaitMs("BEAST_READINESS_PROBE_WAIT_MS", 2500, 10000)
+          : probeWaitMs("BEAST_HEALTH_PROBE_WAIT_MS", 250, 1000));
+        const st = storageStatus();
+        if (st.ready && !st.degraded && !isReady)
+          // Minimal healthy liveness: no diagnostics/config leak.
+          return json(res, 200, { ok: true, service: "beast-factory", skillRegistryLoaded: registryStatus().loaded });
+        const bodyOut = { ok: isReady ? st.ready : true, service: "beast-factory",
+          skillRegistryLoaded: registryStatus().loaded,
+          ready: st.ready, degraded: st.degraded, storage: st.storage,
+          ...(st.degradedKind ? { degradedKind: st.degradedKind } : {}),
+          ...(st.nextProbeAt ? { nextProbeAt: st.nextProbeAt } : {}),
+          ...(st.degraded ? { error: st.ready
+            ? `Postgres temporarily unavailable — serving fallback cache; work pauses before quota spend and merges back when Postgres returns: ${st.error || ""}`
+            : `storage unavailable: Postgres unreachable and no verified fallback snapshot on this instance; process is alive, state is not ready, probing with backoff: ${st.error || "starting"}` } : {}) };
+        return json(res, isReady && !st.ready ? 503 : 200, bodyOut);
       }
       if (path === "/" || path === "/index.html") return serveStatic(req, res, join(root, "public/index.html"), "text/html; charset=utf-8");
       if (path === "/styles.css") return serveStatic(req, res, join(root, "public/styles.css"), "text/css");
@@ -572,7 +683,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           { "set-cookie": clearCookieHeader({ secure: secureCookie }) });
       }
       // Gate: everything data-bearing needs login. Exempt: static shell
-      // above, /healthz, auth endpoints, WhatsApp webhook (HMAC +
+      // above, /healthz + /readyz, auth endpoints, WhatsApp webhook (HMAC +
       // allowlist below). Preview/app pages are data — gated too, so a
       // leaked preview link alone shows nothing.
       if (authRequired(env, isProd) && path !== WHATSAPP_WEBHOOK_PATH
@@ -589,7 +700,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       const previewMatch = path.match(/^\/preview\/([\w-]+)$/);
       const appMatch = path.match(/^\/app\/([a-f0-9]{16})(?:\/v\/(\d+))?\/?$/);
       if ((previewMatch || appMatch) && req.method === "GET") {
-        try { await store.refresh(); } catch {}
+        try { await refreshStore(); } catch (e) { return json(res, 503, storageUnavailableBody(e)); }
         const a = previewMatch ? store.get("artifacts", previewMatch[1])
           : resolveLineage(store, appMatch[1], appMatch[2] ? Number(appMatch[2]) : null);
         if (!a) return json(res, 404, { error: "artifact not found" });
@@ -626,8 +737,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const sig = verifySignature(raw, req.headers["x-hub-signature-256"], env.WHATSAPP_APP_SECRET);
         if (sig === false) return json(res, 401, { error: "invalid webhook signature" });
         let payload; try { payload = JSON.parse(raw.toString("utf8") || "{}"); } catch { return json(res, 400, { error: "webhook body must be JSON" }); }
-        try { await store.refresh(); }
-        catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+        try { await refreshStore(); }
+        catch (e) { return json(res, 503, storageUnavailableBody(e)); }
         await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []);
         // Ack-fast (research P0-5): signature verified + wamid dedupe
         // claim happens at process start; if a command (run) takes >3s,
@@ -654,8 +765,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         // only genuinely live work. Old lease-expired auto-resume HTTP
         // windows filled max-4 and rejected fresh tasks on Railway.
         if (isSubmit || path === "/api/run-next") {
-          try { await store.refresh(); }
-          catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+          try { await refreshStore(); }
+          catch (e) { return json(res, 503, storageUnavailableBody(e)); }
           if (isSubmit) {
             const archived = archiveStaleRoots(store, { inFlight: engine.inFlight, beforeSubmit: true });
             if (archived.length) await store.flush?.().catch(() => {});
@@ -692,8 +803,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const release = () => { if (!released) { released = true; const set = inFlightByIp.get(ip); set?.delete(entry); if (set && !set.size) inFlightByIp.delete(ip); } };
         res.on?.("finish", release); res.on?.("close", release);
       }
-      try { await store.refresh(); } // latest Postgres document, every request
-      catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+      try { await refreshStore(); } // latest Postgres document, every request
+      catch (e) { return json(res, 503, storageUnavailableBody(e)); }
 
       if (path.startsWith("/api/factories/")) {
         const b = req.method === "POST" ? await body(req) : {};
@@ -768,8 +879,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return json(res, 200, {
           factories: FACTORIES, ...(light ? {} : { lanes: LANES, quota: engine.quotaMeters() }),
           approvals: store.all("approvals"),
-          server: { serverless: isServerless(env), storage: storageKind(), storageDriver: store.driver || null, storeEphemeral: storeEphemeral(),
-            ...(store.degraded ? { storageDegraded: true, storageDegradedReason: store.degradedReason, storageDegradedKind: store.degradedKind || null, storageNextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null } : {}),
+          server: { serverless: isServerless(env), storage: storageStatus().storage, storageDriver: store.driver || null, storeEphemeral: storeEphemeral(),
+            storageReady: storageStatus().ready, storageDegraded: storageStatus().degraded,
+            ...(storageStatus().degraded ? { storageDegradedReason: storageStatus().error, storageDegradedKind: storageStatus().degradedKind || null, storageNextProbeAt: storageStatus().nextProbeAt } : {}),
             skillRegistry: registryStatus() },
           ...(light ? {} : { models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
             effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])) }),
@@ -1413,7 +1525,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     }
   });
   const server = createServer(handler);
-  return { server, handler, store, engine, supervisorTick, startSupervisor, stopSupervisor };
+  return { server, handler, store, engine, supervisorTick, startSupervisor, stopSupervisor, storageStatus, kickStorageProbe };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
