@@ -2,7 +2,8 @@
 // Env: PORT, GEMINI_API_KEY
 // (ONE global key), BEAST_VAULT_SECRET (encrypts key set via settings),
 // BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path),
-// DATABASE_URL (Postgres via Neon HTTP; persistent — preferred on Vercel).
+// DATABASE_URL (Postgres: Neon HTTP for *.neon.tech, pg driver for
+// Supabase/other hosts; persistent — preferred on Vercel).
 import { createServer } from "node:http";
 import { randomUUID, createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
@@ -61,7 +62,7 @@ import { isFactoryUiSlug } from "../modules/factories/_ui.js";
 import { collectReports } from "../modules/factories/main-office/backend.js";
 import * as teamBus from "../modules/team-bus/backend.js";
 const skillsData = SKILLS_DATA;
-// Storage: DATABASE_URL set -> Postgres via Neon HTTP (persistent across
+// Storage: DATABASE_URL set -> Postgres (Neon HTTP / Supabase pg; persistent across
 // Vercel cold starts). Unset -> JSON file: /tmp on serverless (EPHEMERAL,
 // resets on cold start), data/store.json locally. BEAST_DATA overrides path.
 export const isServerless = (env = process.env) => env.VERCEL === "1" || env.BEAST_SERVERLESS === "1";
@@ -570,7 +571,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return json(res, 200, {
           factories: FACTORIES, ...(light ? {} : { lanes: LANES, quota: engine.quotaMeters() }),
           approvals: store.all("approvals"),
-          server: { serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(),
+          server: { serverless: isServerless(env), storage: storageKind(), storageDriver: store.driver || null, storeEphemeral: storeEphemeral(),
             ...(store.degraded ? { storageDegraded: true, storageDegradedReason: store.degradedReason } : {}),
             skillRegistry: registryStatus() },
           ...(light ? {} : { models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
