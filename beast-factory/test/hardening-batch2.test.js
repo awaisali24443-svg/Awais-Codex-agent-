@@ -234,7 +234,7 @@ test("hardening2-6: /api/catalogue cacheable; light state excludes skills, measu
   // Clean front needs no catalogue (no skills/model/lane pages): the UI
   // polls light state only. The catalogue endpoint above stays cacheable
   // for API consumers; light state still excludes the skills bulk.
-  assert.match(js, /api\("\/api\/state\?light=1"\)/, "UI polls light state");
+  assert.match(js, /api\("\/api\/state\?light=1"[,)]/, "UI polls light state");
   assert.ok(!js.includes("/api/catalogue"), "clean front does not fetch the catalogue");
 });
 
