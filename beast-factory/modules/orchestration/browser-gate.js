@@ -13,7 +13,13 @@ export const BROWSER_VIEWPORTS = Object.freeze([
 ]);
 const isHtml = (a) => /\.html?$/i.test(a?.name || "") || /<html[\s>]/i.test(String(a?.content || "").slice(0, 2000));
 
-export async function loadPlaywright() {
+export async function loadPlaywright(env = process.env) {
+  // Unit suite must stay deterministic even where Playwright is installed
+  // (CI browser-gate job): BEAST_BROWSER_GATE=off makes the gate report
+  // available:false honestly instead of launching Chromium inside
+  // orchestration tests. The real Chromium proof is the explicit CLI
+  // step (scripts/browser-gate.mjs) with the env unset.
+  if (String(env.BEAST_BROWSER_GATE || "").toLowerCase() === "off") return null;
   try { return await import("playwright"); } catch { return null; }
 }
 
