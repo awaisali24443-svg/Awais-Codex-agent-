@@ -79,7 +79,7 @@ function retryWaitMs(nextRetryAt, now = Date.now()) {
 // State polling cadence: fast only while something is running/verify.
 function pollDelayMs(st) {
   const ms = st?.missions || [];
-  return ms.some((m) => m.liveThinking?.live) ? 1000
+  return ms.some((m) => m.liveThinking?.live) ? 2000
     : ms.some((m) => m.submission?.state === "planning") ? 3000
     : ms.some((m) => m.status === "running") ? 2500
     : ms.some((m) => m.status === "verify") ? 15000 : 60000;
