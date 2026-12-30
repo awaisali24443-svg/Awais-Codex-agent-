@@ -438,7 +438,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     if (mission.plan?.steps?.length >= 3 && !mission.projectId
       && mission.orchestration?.state !== "done"
       && ["queued", "running", "blocked"].includes(mission.status))
-      return runOrchestration(engine, mission.id, { runMission, env, fetchImpl });
+      return runOrchestration(engine, mission.id, { runMission, env, fetchImpl, deadlineMs: isServerless(env) ? 52000 : 240000 });
     if (["blocked", "failed"].includes(mission.status) && recoveryEligible(mission))
       mission = engine.requeueMission(mission.id, {});
     if (mission.status === "queued" || isLeaseExpired(mission))
