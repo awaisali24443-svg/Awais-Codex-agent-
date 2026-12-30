@@ -1059,3 +1059,5 @@ Tests 357/357.
   per-version deploy URL + real browser layout test still ahead;
   ours: 10-agent team, QA/Security gates, approval, evidence,
   live thinking, quota control, Roman Urdu, own free system.
+
+- 2026-12-30 cycle: /api/state poll ETag/304 (unchanged board = no body, mobile data), client skips render on 304. Tests 398/398.
