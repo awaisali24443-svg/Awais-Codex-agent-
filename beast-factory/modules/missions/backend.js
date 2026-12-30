@@ -415,7 +415,9 @@ export class Engine {
   async confirmClaim(missionId, token) {
     if (!token) return this.store.get("missions", missionId);
     await this.store.flush();
-    await this.store.refresh();
+    if (this.store.degraded) return null; // claim not durable: spend nothing
+    await this.store.refresh(true);
+    if (this.store.degraded) return null;
     const m = this.store.get("missions", missionId);
     return m && m.status === "running" && m.lease?.token === token ? m : null;
   }
@@ -427,7 +429,9 @@ export class Engine {
   // dedupe is the strongest honest arbitration without per-table rows.
   async confirmQuota(mission, entryId) {
     await this.store.flush();
-    await this.store.refresh();
+    if (this.store.degraded) return null; // quota reserve not durable
+    await this.store.refresh(true);
+    if (this.store.degraded) return null;
     const seen = new Set();
     const rows = this.store.all("quotaLedger", (q) => q.status !== "released")
       .filter((q) => { const k = q.idempotencyKey || q.id; if (seen.has(k)) return false; seen.add(k); return true; })
