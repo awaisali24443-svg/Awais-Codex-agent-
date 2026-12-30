@@ -79,12 +79,13 @@ test("P0-2: push includes latest real artifact bodies; summary-only blocked/labe
   assert.ok(pushGateMissing(s3.store, s3.project.id).includes("spec approval"));
 });
 
-test("P0-3: deploy repo unique per artifact, ownership marker, no invented Pages URL", async () => {
+test("P0-3: deploy repo unique per lineage, ownership marker, no invented Pages URL", async () => {
   const store = tmpStore();
   const a = registerArtifact(store, { name: "index.html", content: HTML, missionId: "m1" });
   const b = registerArtifact(store, { name: "index.html", content: HTML, missionId: "m2" });
   assert.notEqual(previewRepoName(a), previewRepoName(b));
-  assert.ok(previewRepoName(a).includes(a.id.replace(/[^a-z0-9]/gi, "").slice(0, 12).toLowerCase()));
+  const a2 = registerArtifact(store, { name: "index.html", content: HTML + "<!--v2-->", missionId: "m1" });
+  assert.equal(previewRepoName(a), previewRepoName(a2)); // versions share one stable repo
 
   // Existing repo without our marker: refuse overwrite, nothing pushed.
   let pushed = false;

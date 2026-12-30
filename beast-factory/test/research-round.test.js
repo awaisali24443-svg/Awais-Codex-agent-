@@ -97,7 +97,7 @@ test("research P0-5/P2-10: whatsapp signature + voice confirm markers", () => {
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   assert.ok(app.includes("pendingVoiceCommand") && app.includes("voiceConfirmBtn"));
   assert.ok(html.includes('value="ur-PK"') && html.includes('value="en-US"'));
-  assert.ok(app.includes("Urdu voice nahi hai"));
+  assert.ok(app.includes("no Urdu voice"));
 });
 
 // Golden eval set (research P1-9): deterministic assertions, no live model.
