@@ -33,8 +33,22 @@ export function previewAssert(artifacts=[]) {
     note:"deterministic preview assertions, not a real browser run",
     asserts, passed:asserts.filter(x=>x.pass).length, total:asserts.length, findings };
 }
-export function fullQaGate(artifacts=[]) {
+export function fullQaGate(artifacts=[], objective="") {
   const exec=executableChecks(artifacts), prev=previewAssert(artifacts);
+  // Shrink guard: same-name later body <50% of largest = overwrite/report
+  // masquerading as deliverable; build objective needs a real page.
+  const byName={}; for(const a of artifacts){ if(a?.content)(byName[a.name]=byName[a.name]||[]).push(a); }
+  for(const [name,list] of Object.entries(byName)){ const sizes=list.map(a=>String(a.content).length); const max=Math.max(...sizes);
+    if(list.length>1 && Math.min(...sizes)<max*0.5) exec.findings.push({severity:"warning",check:"artifact-shrink",detail:`${name}: ${Math.min(...sizes)}B version vs ${max}B — smaller report must not replace deliverable`}); }
+  if(/\b(landing page|website|web ?app)\b/i.test(objective)){
+    const html=artifacts.filter(a=>a?.content&&/\.html?$/i.test(a.name||""));
+    const primary=html.sort((a,b)=>String(b.content).length-String(a.content).length)[0];
+    if(!primary) exec.findings.push({severity:"blocker",check:"primary-deliverable",detail:"build objective produced no HTML deliverable"});
+    else if(String(primary.content).length<1000) exec.findings.push({severity:"blocker",check:"primary-deliverable",detail:`primary HTML only ${String(primary.content).length}B — report/stub, not a landing page`});
+    else if(/\b(test report|qa report|verification report)\b/i.test(String(primary.content).slice(0,3000)) && !/<section|<nav|<header/i.test(primary.content))
+      exec.findings.push({severity:"blocker",check:"primary-deliverable",detail:"primary HTML is a test report, not the requested page"});
+  }
+  exec.ok=!exec.findings.some(f=>f.severity==="blocker");
   return { ok:exec.ok&&prev.ok, executable:exec, previewAssert:prev,
     findings:[...exec.findings,...prev.findings] };
 }

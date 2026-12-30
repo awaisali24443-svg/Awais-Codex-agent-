@@ -126,6 +126,13 @@ export function handoffContext(root, step, steps) {
   return lines.join("\n").slice(0, ORCH_CAPS.handoffChars);
 }
 
+export function selectPrimaryArtifact(bodies = []) {
+  const html = bodies.filter((a) => a?.content && (/\.html?$/i.test(a.name || "") || /<html[\s>]/i.test(String(a.content).slice(0,2000))));
+  const pool = html.length ? html : bodies.filter((a) => a?.content);
+  if (!pool.length) return null;
+  const score = (a) => (["code","design"].includes(a.owner) ? 3 : a.gate || ["qa","security"].includes(a.owner) ? 0 : 1);
+  return [...pool].sort((x,y) => score(y)-score(x) || String(y.content).length-String(x.content).length)[0];
+}
 // ---- supervisor run ---------------------------------------------------------
 // runMission injected (workers). Resumable: call again after a kill/deadline
 // and it continues from stored step state; done steps never rerun.
@@ -164,7 +171,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   let orch = root.orchestration;
   if (!orch || orch.state === "blocked") { // fresh or owner retry after block
     const effort = classifyEffort(root.objective, root.plan);
-    orch = { state: "running", startedAt: now(), startedAtMs: nowMs(), steps: buildDag(root.plan, root.objective),
+    orch = { state: "running", startedAt: root.orchestration?.startedAt || now(), startedAtMs: root.orchestration?.startedAtMs || nowMs(), steps: buildDag(root.plan, root.objective),
       modelCalls: 0, repairs: 0, skillsLoaded: [], history: [], effort,
       budget: { maxModelCalls: Math.min(ORCH_CAPS.maxModelCalls, effort.maxModelCalls), maxWallMs: 30*60*1000, maxRepairs: 12 },
       spans: [], checkpoints: [], progressLog: [], integrationOwner: null };
@@ -272,7 +279,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     try { await store.flush?.(); } catch {}
   }
 
-  const execQa = fullQaGate(orch.steps.flatMap((s) => s.artifactBodies || []));
+  const execQa = fullQaGate(orch.steps.flatMap((s) => s.artifactBodies || []), root.objective);
   orch.executableQa = execQa;
   if (!execQa.ok) {
     orch.state = "blocked"; save();
@@ -284,8 +291,19 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   }
   // All steps done: aggregate evidence onto the root, root -> verify.
   orch.state = "done"; orch.finishedAt = now(); save();
-  const artifacts = [...new Map(orch.steps.flatMap((s) => s.artifactBodies || [])
-    .map((a) => [a.name, a])).values()]; // same filename: latest step wins
+  // Primary deliverable first; NEVER latest-name-wins. A later report
+  // reusing index.html shrank a 45KB landing page to a 6KB test report.
+  const allBodies = orch.steps.flatMap((s) => s.artifactBodies || []);
+  const primary = selectPrimaryArtifact(allBodies);
+  const artifacts = [];
+  const seenBody = new Set();
+  for (const a of [primary, ...allBodies].filter(Boolean)) {
+    const key = `${a.name}:${a.content?.length}:${String(a.content).slice(0,64)}`;
+    if (seenBody.has(key)) continue; seenBody.add(key);
+    // Same-name non-primary bodies keep their own versioned name.
+    artifacts.push(a !== primary && primary && a.name === primary.name
+      ? { ...a, name: a.name.replace(/(\.[^.]+)$/, `-step${a.step || "x"}$1`) } : a);
+  }
   const evidence = {
     status: "done", mock: orch.steps.some((s) => s.mock),
     summary: `Orchestrated ${orch.steps.length} steps across ${[...new Set(orch.steps.map((s) => s.owner))].join(", ")}: ` +
@@ -294,6 +312,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     evidence: orch.steps.map((s) => `step ${s.n} ${s.owner} done (attempts ${s.attempts}, skills: ${s.loadedSkills.join(", ") || "none"})`),
     risks: [], next: "none",
     skills_applied: [...new Set(orch.skillsLoaded)].map((id) => ({ skill: id, how: "loaded by Skill Loader for an orchestrated step" })),
+    primaryArtifact: primary ? { name: primary.name, bytes: Buffer.byteLength(primary.content || ""), owner: primary.owner || null, step: primary.step || null } : null,
     orchestration: { steps: orch.steps.length, modelCalls: orch.modelCalls, repairs: orch.repairs,
       effort: orch.effort, trace: traceSummary(orch), executableQa: orch.executableQa,
       golden: scoreGoldenV2(orch, { artifacts }), previewPerRun: previewPerRun(orch), memory: memoryTiers(root, orch.steps) },
@@ -388,6 +407,26 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       if (!step.artifactBodies.length) // bodies live in the artifact registry
         step.artifactBodies = store.all("artifacts", (a) => a.missionId === after.id && a.content)
           .map((a) => ({ name: a.name, summary: a.summary || "", content: a.content })).slice(0, 10);
+      // Gate/report steps must never overwrite the deliverable by reusing
+      // its filename (45KB landing page -> 6KB QA report as index.html).
+      step.artifactBodies = step.artifactBodies.map((a) => ({ ...a, owner: step.owner, step: step.n, gate: step.gate || null,
+        name: (step.gate || ["qa","security"].includes(step.owner)) && /^index\.html?$/i.test(a.name)
+          ? `${step.owner}-report.html` : a.name }));
+      step.artifacts = step.artifactBodies.length ? step.artifactBodies.map((a) => a.name) : step.artifacts;
+      // QA false-verify guard: a gate that reports failure/defects is NOT
+      // done just because its evidence status says done.
+      const verdictText = `${after.evidence.summary || ""} ${(after.evidence.evidence || []).join(" ")}`;
+      const gateFailed = (step.gate || ["qa","security"].includes(step.owner))
+        && /\b(fail(ed|ure)?|blocked|blocker|defects? found|does not (pass|meet)|not (ready|verified))\b/i.test(verdictText)
+        && !/\b(no|zero|0)\s+(defects?|blockers?|failures?)\b/i.test(verdictText);
+      if (gateFailed) {
+        step.status = "pending"; step.error = cap(`QA gate reported failure: ${after.evidence.summary}`, 800);
+        if (step.attempts > ORCH_CAPS.repairCap) { step.status = "failed"; step.finishedAt = now(); }
+        else orch.repairs++;
+        releaseLeases(orch, step); save();
+        if (step.status === "failed") return;
+        continue;
+      }
       const ret = validateReturnPacket(after.evidence);
       if (!ret.ok) step.summary += ` [return-contract warnings: ${ret.errors.join(", ")}]`;
       recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "done" });
