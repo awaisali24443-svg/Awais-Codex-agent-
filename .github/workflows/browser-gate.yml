@@ -15,15 +15,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 20 }
-      # Unit suite FIRST, before Playwright exists, and with the gate
-      # explicitly off: orchestration tests must not launch Chromium.
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: beast-factory/package-lock.json
+      # npm ci FIRST: fresh checkout has no node_modules and the suite
+      # statically imports pg (modules/storage/backend.js), so npm test
+      # without an install dies on module-not-found. npm ci also needs
+      # package.json/package-lock.json in sync — playwright devDependency
+      # was missing from the lock, which made npm ci refuse (EUSAGE).
+      # Lock now carries playwright; ci installs pg + playwright exactly.
+      - name: Install (npm ci, lockfile-exact)
+        run: npm ci --no-audit --no-fund
+      # Unit suite with the gate explicitly off: orchestration tests must
+      # not launch Chromium even though playwright is now installed.
       # (2026-12-30 run 52779078069 failed exactly here: playwright was
       # installed first, then npm test went red while root CI was green.)
       - name: Unit tests (browser gate off, deterministic)
         run: npm test
         env: { BEAST_BROWSER_GATE: "off" }
-      - run: npm install --no-save playwright@^1.49.0
+      # Playwright package already came from npm ci (devDependency);
+      # only the Chromium binary + OS deps are fetched here. No
+      # unpinned `npm install --no-save` mutating the tree.
       - run: npx playwright install --with-deps chromium
       - name: Browser-test a known-good page (dialog included)
         run: |
