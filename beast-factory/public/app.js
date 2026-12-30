@@ -938,11 +938,21 @@ async function submitObjectiveInner(existing) {
     removeSubmission(row.id); // real card now carries the outcome
     await load();
   } catch (e) {
-    // Visible forever until Retry/Dismiss — never a vanishing toast only.
-    upsertSubmission({ ...row, state: "error", missionId,
-      error: `${e.message || "Submission failed."}${e.requestId ? ` (request ${e.requestId})` : ""}` });
-    toast(e.message || "Submission failed — see the error card below.", true);
-    load().catch(() => {});
+    // Timeout/network reconcile first: server may have saved/planned/run
+    // the task after the browser gave up. A found card is NOT a failure
+    // and must not invite a duplicate Retry.
+    await load().catch(() => {});
+    const found = state?.missions.find((m) => m.id === missionId || m.idempotencyKey === row.id
+      || (m.objective === objective && Date.now() - Date.parse(m.createdAt || 0) < 10 * 60000));
+    if (found) {
+      removeSubmission(row.id);
+      toast(`Task saved — “${found.title}” is ${found.status}; server supervisor continues it. No Retry needed.`);
+    } else {
+      // Visible forever until Retry/Dismiss — never a vanishing toast only.
+      upsertSubmission({ ...row, state: "error", missionId,
+        error: `${e.message || "Submission failed."}${e.requestId ? ` (request ${e.requestId})` : ""}` });
+      toast(e.message || "Submission failed — see the error card below.", true);
+    }
   } finally {
     if (btn) { delete btn.dataset.busy; btn.disabled = false; btn.textContent = btn.dataset.label || "Send"; }
     updateStatusLine();
@@ -1099,7 +1109,8 @@ function maybeAutoResume() {
         toast(`Browser test unavailable on this server for “${stuckRoot.title}” — deterministic QA still applies, no browser pass claimed.`);
         return;
       }
-      toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message} — will retry on next poll.`, true);
+      if (e.code === "timeout") { toast(`“${stuckRoot.title}” is still working on the server — no tap needed.`); return; }
+      toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message} — server supervisor will retry.`, true);
     })
     .finally(() => { window.__orchResuming = false; load().catch(() => {}); });
   return true;
