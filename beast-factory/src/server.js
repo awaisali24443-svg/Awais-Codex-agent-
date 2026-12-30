@@ -74,11 +74,15 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // caps, approval gates, secret redaction and headers stay. Re-enable:
   // restore an auth gate before the /api routes + login UI (STRATEGY).
   store = store || (env.DATABASE_URL
-    ? new NeonStore(env.DATABASE_URL, fetchImpl ? { fetchImpl } : {})
+    ? new NeonStore(env.DATABASE_URL, { ...(fetchImpl ? { fetchImpl } : {}),
+        // Quota fallback snapshot: /tmp on serverless (per-instance,
+        // disclosed degraded), BEAST_FALLBACK_DATA overrides anywhere.
+        fallbackPath: env.BEAST_FALLBACK_DATA || (isServerless(env) ? "/tmp/beast-factory-fallback.json" : null) })
     : new Store(defaultDataPath(env)));
-  const storageKind = () => store.kind === "postgres" ? "postgres"
+  const storageKind = () => store.kind === "postgres"
+    ? (store.degraded ? "postgres-degraded-fallback" : "postgres")
     : (isServerless(env) && !env.BEAST_DATA ? "json-ephemeral" : "json-file");
-  const storeEphemeral = () => storageKind() === "json-ephemeral";
+  const storeEphemeral = () => storageKind() !== "postgres" && storageKind() !== "json-file";
   const engine = new Engine(store);
   // WhatsApp mission notifications: queued synchronously in the outbox by
   // notifyMissionEvent, sent async; json() awaits these before answering a
@@ -370,7 +374,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
         // Liveness only: no diagnostics/config/metrics leak on an open
         // app (former authed-diagnostics + key-oracle removed with auth).
-        return json(res, 200, { ok: true, service: "beast-factory", skillRegistryLoaded: registryStatus().loaded });
+        return json(res, 200, { ok: true, service: "beast-factory", skillRegistryLoaded: registryStatus().loaded,
+          ...(store.degraded ? { storage: storageKind(), degraded: true,
+            error: `Postgres quota exceeded — serving fallback cache, writes merge back when quota returns: ${store.degradedReason || ""}` } : {}) });
       }
       if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
       if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
@@ -522,7 +528,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return json(res, 200, {
           factories: FACTORIES, lanes: LANES, quota: engine.quotaMeters(),
           approvals: store.all("approvals"),
-          server: { serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(), skillRegistry: registryStatus() },
+          server: { serverless: isServerless(env), storage: storageKind(), storeEphemeral: storeEphemeral(),
+            ...(store.degraded ? { storageDegraded: true, storageDegradedReason: store.degradedReason } : {}),
+            skillRegistry: registryStatus() },
           models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
           effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])),
           // Latest 200 missions only (board shows newest 20/column anyway);
