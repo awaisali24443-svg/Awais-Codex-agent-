@@ -419,7 +419,7 @@ test("ladderA: rotation + backoff + hard cap 6, ledger reasons provider-retry-N"
     assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 3 + i);
     assert.equal(m.providerFailure.kind, "503", "structured flag from provider path only");
     if (i < 3) {
-      const backoff = [60_000, 180_000, 480_000][i];
+      const backoff = [15_000, 45_000, 120_000][i]; // Phase0 speed: shorter bounded backoff
       assert.equal(Date.parse(m.nextRetryAt) - now, backoff, `backoff ${backoff}ms (jitter 0 injected)`);
       assert.equal(recoveryEligible(m, { now }), false, "in backoff");
       assert.equal(providerRetryWaiting(m, { now }), true);
