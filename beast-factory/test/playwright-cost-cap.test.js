@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { playwrightGate, BROWSER_VIEWPORTS } from "../modules/orchestration/browser-gate.js";
+import { playwrightGate, loadPlaywright, BROWSER_VIEWPORTS } from "../modules/orchestration/browser-gate.js";
 import { taskCostCapUsd, costLedgerForTask, DEFAULT_TASK_COST_CAP_USD } from "../modules/reliability/backend.js";
 import { budgetCheck } from "../modules/orchestration/gaps.js";
 
@@ -26,6 +26,12 @@ test("playwright gate: honest unavailable, never fake pass", async () => {
   const r = await playwrightGate(page("<h1>Hi there friend</h1>"), { loadDriver: async () => null });
   assert.equal(r.available, false); assert.equal(r.browserRun, false); assert.equal(r.ok, null);
   assert.match(r.note, /NOT run/);
+});
+test("playwright gate: BEAST_BROWSER_GATE=off keeps unit suite deterministic in CI", async () => {
+  // CI browser-gate job installs Playwright before npm test; without this
+  // switch orchestration tests launch real Chromium and go flaky/red.
+  assert.equal(await loadPlaywright({ BEAST_BROWSER_GATE: "off" }), null);
+  assert.equal(await loadPlaywright({ BEAST_BROWSER_GATE: "OFF" }), null);
 });
 test("playwright gate: mobile+desktop, CTA, screenshot, clean page passes", async () => {
   const f = fakeDriver();
