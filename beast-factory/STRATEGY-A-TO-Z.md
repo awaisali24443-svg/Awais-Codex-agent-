@@ -1235,3 +1235,23 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
   cold-unreachable (never fake empty state); served state carries
   `server.storageReady/storageDegraded`. Shell/login still work.
   Recovery clears degraded once a load/refresh lands after the failure.
+
+## Phase0 rendered-content + quota rotation (2026-12-31)
+- Live: Task1 chai 5/5 in 32m but menu/hours rendered empty in preview;
+  Task2 dental Design timed out, Helium quota 20/20, sat ~60m lease-expired.
+- Rendered DOM gate (`renderedDomGate` in orchestration/better.js): real
+  element registry (absent id/class = null/[]), inline scripts +
+  DOMContentLoaded + timers executed, objective sections (menu/prices,
+  hours, location, services, fees/courses, teachers/doctors, gallery)
+  inspected AFTER render. JS data that never reaches the DOM blocks and
+  dispatches the bounded gate-repair step. Primary artifact only.
+- Quota-aware model rotation before reserve: exhausted model/lane walks
+  `rotationCandidates` to first model with ledger room (same global key,
+  same caps, recorded `quota_rotation`); provider fallback also skips
+  exhausted models. No manual Reclaim/switch needed when a limit ends.
+- Supervisor: far-future `nextResumeAt` capped — lease-expired/provider
+  child roots auto-recover after 3m effective wait; provider backoff
+  shortened to 15s/45s/120s (ladder cap 6 unchanged), provider_wait cap 180s.
+- Speed: long-lived (Railway) orchestration window 240s (serverless 52s),
+  mission deadline 150s / model timeout up to 120s off-serverless;
+  HIGH thinking unchanged, idle-timeout still cuts silent calls.
