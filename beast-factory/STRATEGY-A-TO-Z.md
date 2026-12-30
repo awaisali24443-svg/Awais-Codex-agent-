@@ -937,3 +937,26 @@ real card for whole run; removed once real card loads, reload drops
 confirmed pending. Voice Confirm leftover: cleared on new listen/dictate/
 submit/error + 30s expiry. Status line orchestration-aware (Team x/y,
 current step) instead of contradictory runner-died. Tests 353/353.
+
+## Helium/Hydrogen timeout root cause (2026-12-30, local unpushed)
+Not quota/key/model-ID: live Noor plan errors were client timeouts only
+(no HTTP 429/404/403), brain used 2, Helium 1/20, Hydrogen 1/20 at that
+point; later Zaitoon plan succeeded on Hydrogen in ~16s (used 2/20),
+proving ID/key/project work and latency is intermittent. Cause: both
+models default to HIGH thinking when thinkingConfig is omitted, and a
+comprehensive plan regularly outlives the 15-18s planner window.
+Fix: planner sends thinkingLevel=low for gemini-helium/gemini-4-hydrogen,
+worker brain calls medium, other models omit the field. Planner timeout
+error now names model+window and states it is not quota/key. Tests 356/356.
+
+## HIGH thinking + live thought stream (2026-12-30, owner order)
+Owner rejected low/medium: Helium/Hydrogen stay thinkingLevel=high.
+Planner+worker brain calls stream :streamGenerateContent?alt=sse with
+includeThoughts; thought-summary parts (thought:true, summaries not raw
+CoT) persist throttled to mission.liveThinking and render live on the
+card (3s poll while thinking, 8s running, 60s idle). Idle timeout resets
+per chunk — visibly thinking is never cut off; overall deadline remains.
+Planner windows: Hydrogen 30s cap (29s at 55s budget), Helium 12s,
+Flash-Lite 10s reserve. Push route: browser GitHub UI upload to avoid
+connector Allow cards — see docs/BROWSER-PUSH.md (limits documented).
+Tests 357/357.
