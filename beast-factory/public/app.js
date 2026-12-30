@@ -953,9 +953,16 @@ load().catch((e) => showNetError(e.message));
 // Live updates: SSE is short-lived replay on serverless (Vercel), so poll
 // /api/state as the fallback — 20s only while a mission is running/verify,
 // else 60s. Skips hidden tabs and typing.
-function schedulePoll() {
-  setTimeout(pollTick, state ? pollDelayMs(state) : 20000); // first tick soon after boot
+let pollTimer = null;
+function schedulePoll(delay) {
+  clearTimeout(pollTimer); // one timer only: wake-up polls must not stack loops
+  pollTimer = setTimeout(pollTick, delay ?? (state ? pollDelayMs(state) : 20000));
 }
+// Return-to-app freshness: hidden tabs skip polls and idle delay is 60s,
+// so coming back (or regaining network) showed stale board for up to a
+// minute. Wake = poll now (ETag 304 makes unchanged wake ~free).
+document.addEventListener("visibilitychange", () => { if (!document.hidden && state) schedulePoll(0); });
+window.addEventListener("online", () => { if (state) schedulePoll(0); });
 // Stuck-team auto-resume: supervisor window died (lease expired / child
 // finished / no live child) -> resume root. Runs on first load (open)
 // and every poll; per-mission 60s guard so a failing resume cannot
@@ -1332,8 +1339,11 @@ function updateStatusLine() {
 // no selection loss). Signature excludes static catalogue payload.
 let lastRenderSig = "";
 function renderIfChanged() {
-  const { skills, mines, runLog, teamStatus, ...rest } = state || {}; // whatsapp stays in sig: Settings status must refresh
-  const sig = JSON.stringify(rest) + "|" + current + "|" + activeTab + "|" + ($("#boardFilter")?.value || "") + "|" + JSON.stringify(localSubmissions);
+  // Signature = server ETag (content hash) + local UI inputs. Was
+  // JSON.stringify(whole state) every changed poll — real CPU/battery
+  // cost on a low-end phone with 200 missions. ETag changes exactly
+  // when server content changes; filter/tab/submissions are local.
+  const sig = (globalThis.__stateEtag || JSON.stringify(state || {})) + "|" + current + "|" + activeTab + "|" + ($("#boardFilter")?.value || "") + "|" + JSON.stringify(localSubmissions);
   if (sig === lastRenderSig && !$("#app").classList.contains("hidden")) { updateStatusLine(); return; }
   if (renderDeferredForFocus && document.activeElement?.closest?.("#board, #projects, #agentKeys, #previewModal")) return; // keep sig: next poll renders
   lastRenderSig = sig;
