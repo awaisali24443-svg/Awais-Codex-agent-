@@ -1077,3 +1077,23 @@ Tests 357/357.
 - Honest remaining: Code sandbox minutes (Antigravity), real browser
   layout/network test, repo-wide edit/PR review (Devin/Cursor),
   per-version public deploy URL (Replit/v0), Neon quota cure is owner's.
+
+## Cycle UI/speed gaps 2 2026-12-30 (404 tests)
+- Audit: render() rebuilt ALL panels (board + projects + agent keys +
+  WhatsApp settings) and rewired board buttons on every 2s thinking
+  poll, even hidden ones. Now only the active panel builds;
+  setActiveTab paints the newly shown panel.
+- load() coalescing: poll/wake/action/auto-resume loads ran in
+  parallel (seq dropped losers after data/server work was spent).
+  One in flight + at most one queued rerun; post-mutation callers
+  still get a post-mutation fetch.
+- Board search debounced 150ms (was full 80-card rebuild per keystroke).
+- .mission content-visibility:auto + contain-intrinsic-size (CSS
+  comment promised it, rule was missing): off-screen cards skip
+  layout/paint.
+- Light poll drops per-mission effectiveModel (UI never reads it;
+  ~15-field descriptor x up to 200 missions every poll). Full state
+  keeps it for compat.
+- Honest remaining: Code sandbox minutes (Antigravity), real browser
+  layout/network test, repo-wide edit/PR review (Devin/Cursor),
+  per-version public deploy URL (Replit/v0), Neon quota cure owner's.
