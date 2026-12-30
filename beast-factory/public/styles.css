@@ -424,3 +424,12 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 .thinking{margin-top:10px;border:1px dashed var(--line);border-radius:12px;padding:8px 10px}
 .thinking-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;line-height:1.6;max-height:220px;overflow:auto}
 @media(prefers-reduced-motion:reduce){.think-dot{animation:none}.tl-bar span{transition:none}}
+
+/* speed/ui cycle 2026-12-30: primary result, preview-per-run chips */
+.artifact-primary{border:1px solid var(--accent);background:var(--accent-soft);border-radius:12px;padding:10px}
+.primary-badge{font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:var(--accent)}
+.preview-per-run{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.preview-chip{display:inline-flex;align-items:center;min-height:36px;padding:6px 10px;border:1px solid var(--line);border-radius:999px;font-size:12px;font-weight:650;color:var(--text);text-decoration:none;background:var(--surface)}
+.preview-chip:active{transform:scale(.97)}
+.tl-step.tl-running .tl-dot{color:var(--accent)}
+@media(prefers-reduced-motion:reduce){.preview-chip:active{transform:none}}

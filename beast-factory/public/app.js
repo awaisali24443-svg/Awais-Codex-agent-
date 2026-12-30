@@ -81,7 +81,7 @@ function pollDelayMs(st) {
   const ms = st?.missions || [];
   return ms.some((m) => m.liveThinking?.live) ? 1000
     : ms.some((m) => m.submission?.state === "planning") ? 3000
-    : ms.some((m) => m.status === "running") ? 4000
+    : ms.some((m) => m.status === "running") ? 2500
     : ms.some((m) => m.status === "verify") ? 15000 : 60000;
 }
 function showNetError(msg) {
@@ -443,7 +443,18 @@ function missionTimeline(m) {
   const elapsedSec = started && endMs ? Math.max(0, Math.round((endMs - started) / 1000)) : null;
   const elapsed = elapsedSec !== null ? ` · ${elapsedSec >= 60 ? Math.floor(elapsedSec/60) + "m " + (elapsedSec%60) + "s" : elapsedSec + "s"} elapsed` : "";
   const bar = `<div class="tl-bar" role="progressbar" aria-valuenow="${doneN}" aria-valuemax="${o.steps.length}" aria-label="Team progress ${doneN} of ${o.steps.length} steps"><span style="transform:scaleX(${o.steps.length ? (doneN / o.steps.length).toFixed(3) : 0})"></span></div>`;
-  return liveThinkingHtml(m) + bar + `<details class="timeline" data-details-key="${esc(m.id)}:timeline" ${o.state === "awaiting_approval" ? "open" : ""}><summary>${esc(stateLabel)} · ${doneN}/${o.steps.length} steps${esc(elapsed)}</summary><ol class="tl-list">${rows}</ol></details>`;
+  const current = o.steps.find((x) => x.status === "running");
+  const nowLine = current ? ` · now ${esc(agentName(current.owner))}` : "";
+  // Preview per run: each checkpoint version links to its saved artifact
+  // (hash match against registry) — Replit/v0-style version previews.
+  const previews = [];
+  for (const cp of o.checkpoints || []) for (const h of cp.artifactHashes || []) {
+    const reg = (state?.artifacts || []).find((a) => a.hasContent && String(a.sha256 || "").startsWith(h.hash));
+    if (reg && !previews.some((x) => x.id === reg.id))
+      previews.push(`<a class="preview-chip" href="/preview/${esc(reg.id)}" target="_blank" rel="noopener">▶ step ${esc(cp.afterStep)} · ${esc(h.name)}</a>`);
+  }
+  const previewRow = previews.length ? `<div class="preview-per-run"><small>Preview per run:</small>${previews.join("")}</div>` : "";
+  return liveThinkingHtml(m) + bar + `<details class="timeline" data-details-key="${esc(m.id)}:timeline" ${["awaiting_approval", "running"].includes(o.state) ? "open" : ""}><summary>${esc(stateLabel)} · ${doneN}/${o.steps.length} steps${nowLine}${esc(elapsed)}</summary><ol class="tl-list">${rows}</ol>${previewRow}</details>`;
 }
 // Per-agent API keys (Settings): organization only, one quota ledger.
 const AGENTS = Object.entries(AGENT_NAMES).map(([slug, name]) => ({ slug, name }));
@@ -471,7 +482,7 @@ function missionArtifacts(m) {
   const registry = [...seenNames.values()].sort((a,b) => (refIds.has(b.id)-refIds.has(a.id)) || (b.bytes||0)-(a.bytes||0));
   const names = new Set(registry.map((a) => a.name));
   const fmtB = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
-  const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small>${a.truncated ? ` <span class="btn-reason warn">⚠ Truncated — stored file is incomplete (${esc(a.originalChars || "?")} chars originally).</span>` : ""}</span>
+  const rows = registry.map((a, i) => `<div class="artifact-row${i === 0 ? " artifact-primary" : ""}"><span class="artifact-name">${i === 0 ? '<span class="primary-badge">★ Result</span> ' : ""}${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small>${a.truncated ? ` <span class="btn-reason warn">⚠ Truncated — stored file is incomplete (${esc(a.originalChars || "?")} chars originally).</span>` : ""}</span>
     ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><a class="btn-link" href="/preview/${esc(a.id)}" target="_blank" rel="noopener">Open ↗</a><button type="button" data-art-download="${esc(a.id)}">Download</button><button type="button" data-art-bundle="${esc(a.id)}">ZIP bundle</button><button type="button" data-art-deploy="${esc(a.id)}">Deploy</button>`
       : `<span class="btn-reason warn">⚠ Summary-only — no file body stored. Preview/download would be a stub.</span><button type="button" data-art-regen="${esc(a.id)}">↻ Regenerate real file</button>`}</div>`);
   if (registry.length) rows.push(`<div class="artifact-row"><button type="button" data-mission-report="${esc(m.id)}">Run report (trace + cost + eval)</button></div>`);
@@ -945,7 +956,7 @@ function maybeAutoResume() {
     if (m.parentMissionId) return false;
     if (!m.orchestration?.steps?.length)
       return m.status === "queued" && m.plan?.steps?.length && m.submission?.state !== "planning"
-        && Date.now() - (orchResumeAt.get(m.id) || 0) >= 60000;
+        && Date.now() - (orchResumeAt.get(m.id) || 0) >= 15000;
     if (!["running", "blocked"].includes(m.orchestration.state)) return false;
     if (!["running", "blocked", "queued"].includes(m.status)) return false;
     if (m.orchestration.steps.every((st) => st.status === "done")) return false;
@@ -954,7 +965,7 @@ function maybeAutoResume() {
       && !(Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= Date.now()));
     // Sandbox poll due: resume in ~10s, not after root lease expiry
     // (~2min idle per 30s poll made a Code step take 25min wall).
-    if (Date.now() - (orchResumeAt.get(m.id) || 0) < (childPollDue ? 10000 : 60000)) return false;
+    if (Date.now() - (orchResumeAt.get(m.id) || 0) < (childPollDue ? 5000 : 15000)) return false;
     if (childPollDue) return true;
     const childDone = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && ["verify", "done", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
