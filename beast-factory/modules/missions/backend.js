@@ -129,10 +129,11 @@ export const runningWorkCount = (missions, now = Date.now(), excludeIds = new Se
   return missions.filter((m) => {
     if (excludeIds.has(m.id) || isCoordinationRoot(m) || m.archivedAt) return false;
     if (archivedRoots.has(m.rootMissionId) || archivedRoots.has(m.parentMissionId)) return false;
-    // A sandbox child nobody has polled for 90s is resumable work, not a
-    // live parallel worker: counting it starved the fresh child on Railway.
-    const lastPoll = Date.parse(m.antigravity?.lastPolledAt || "") || 0;
-    if (m.antigravity?.interactionId && lastPoll && now - lastPoll >= 90000) return false;
+    // A sandbox interaction is remote work already paid for; locally it
+    // is only a cheap poll (no model call, no quota). Counting poll
+    // leases toward the model-work cap let three old sandbox polls
+    // block a fresh task's step-3 child claim indefinitely.
+    if (m.antigravity?.interactionId) return false;
     return isLeaseLive(m, now);
   }).length;
 };
