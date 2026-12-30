@@ -971,3 +971,21 @@ Tests 357/357.
 ## Critical artifact/QA fix 2026-12-30: primary deliverable pinned (no latest-name-wins shrink), gate reports renamed, QA failure verdict repairs, preview pins refs/version, queued planned roots auto-run, elapsed preserved, thinking 400ms/1s poll, download toast+bytes.
 
 - 2026-12-30 resume budget fix: wall budget = active supervisor time (idle gaps free); resume after block extends budget (+30min active, model-call/repair top-up, progress guard caps no-progress extensions); sandbox poll-resume no longer burns model-call budget; UI resumes poll-due Code child in ~10s (was root-lease expiry ~2min idle per 30s poll, 25min Code step); step progress polls shown. Tests 371/371.
+
+## Speed/execution/preview cycle 2026-12-30 (60min too long)
+- Main Office intake/report steps deterministic supervisor work, zero model
+  calls (Hydrogen plan + evidence already carry it): -2 calls/windows/task.
+- QA+Security gates rewired parallel over same build (were sequential);
+  final report depends on all specialists. Supervisor window 45s->52s,
+  UI poll running 4s->2.5s, auto-resume guard 60s->15s (sandbox 5s).
+- Execution gate: inline JS runs in node:vm DOM stub, DOMContentLoaded/
+  load + click handlers simulated, runtime throw = QA blocker. Honest:
+  JS execution, NOT real browser (no layout/network/CSS cascade).
+- Preview-per-run fixed: registry passed, real /preview/:id links in
+  evidence + view + UI chips per checkpoint; missing = null, no fake URL.
+- UI: timeline open while running + now-agent, primary artifact
+  highlighted "★ Result", preview chips. Tests 376/376.
+- Still behind big platforms: real browser layout/network testing,
+  sandbox repo-wide editing/PR review (Devin/Cursor), preview-per-run
+  public deploy URL per version (Replit/v0; ours is shareable /preview
+  on own domain), Code sandbox step itself still minutes (Antigravity).
