@@ -98,7 +98,9 @@ const SUBMISSIONS_KEY = "waisSubmissions";
 let localSubmissions = (() => {
   try {
     const rows = JSON.parse(localStorage.getItem(SUBMISSIONS_KEY) || "[]");
-    return (Array.isArray(rows) ? rows : []).map((r) => r.state === "pending"
+    return (Array.isArray(rows) ? rows : []).map((r) => r.state === "pending" && r.missionId
+      ? null // server confirmed it: the real card carries the outcome, no duplicate
+      : r.state === "pending"
       ? { ...r, state: "error", error: "Submission was interrupted (page closed or connection lost) before the server confirmed. Retry — it finds the same task if it was saved." }
       : r).filter((r) => r && r.id && r.objective);
   } catch { return []; }
@@ -119,7 +121,8 @@ function removeSubmission(id) {
   if (state) render();
 }
 function submissionCardsHtml() {
-  return localSubmissions.map((r) => r.state === "pending"
+  const realIds = new Set((state?.missions || []).map((m) => m.id));
+  return localSubmissions.filter((r) => !(r.missionId && realIds.has(r.missionId))).map((r) => r.state === "pending"
     ? `<div class="mission submission-card" data-status="running"><div class="m-title"><strong>${esc(r.title)}</strong> <span class="badge warn">submitting</span></div><div class="objective">${esc(r.objective)}</div><div class="mission-status" role="status">Working… planning and running. This card stays until the real task card replaces it or an error is shown here.</div></div>`
     : `<div class="mission submission-card" data-status="failed"><div class="m-title"><strong>${esc(r.title)}</strong> <span class="badge bad">submission failed</span></div><div class="objective">${esc(r.objective)}</div><div class="err" role="alert">⚠ ${esc(r.error || "Submission failed for an unknown reason.")}</div><div class="acts"><button type="button" class="primary small" data-sub-retry="${esc(r.id)}">↻ Retry</button><button type="button" data-sub-dismiss="${esc(r.id)}">Dismiss</button></div></div>`
   ).join("");
@@ -233,7 +236,12 @@ async function runMissionById(id) {
   const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: id }) });
   await load();
   const title = r.mission?.title || before?.title || "Task";
-  if (r.ok) toast(`Done — the result for “${title}” is below; verify it to close.`);
+  const orchState = r.state || r.orchestration?.state || r.mission?.orchestration?.state;
+  const finished = r.mission?.status === "verify" || r.mission?.status === "done" || orchState === "done";
+  if (r.ok && finished) toast(`Done — the result for “${title}” is below; verify it to close.`);
+  else if (r.ok && ["deadline_pause", "steps_in_flight", "already_running"].includes(r.reason))
+    toast(`“${title}” is still working${r.total ? ` — team ${r.done ?? 0}/${r.total} steps done` : ""}. It resumes automatically; no need to tap again.`);
+  else if (r.ok) toast(`“${title}” update: ${r.detail || r.reason || r.mission?.status || "working"} — the card shows the real status.`);
   else if (r.reason === "antigravity_running") toast(`“${title}” is running in the sandbox — the card auto-polls, no extra request is spent.`);
   else if (r.reason === "queue_empty") toast(`“${title}” is no longer in the queue — check the card status.`, true);
   else toast(`“${title}” did not complete: ${r.detail || r.reason}. The card shows the exact reason.`, true);
@@ -268,6 +276,14 @@ function missionRetryLine(m) {
 }
 const leaseExpired = (m) => m.status === "running" && (!m.lease || !(Number(m.lease.expiresAt) >= Date.now()));
 function missionStatusLine(m) {
+  const orch = m.orchestration;
+  if (orch?.steps?.length && orch.state !== "done") {
+    const done = orch.steps.filter((x) => x.status === "done").length;
+    const cur = orch.steps.find((x) => x.status === "running") || orch.steps.find((x) => x.status === "pending");
+    if (orch.state === "awaiting_approval") return `<div class="mission-status" role="status">⏸ Team ${done}/${orch.steps.length} — waiting for your approval on the card.</div>`;
+    if (orch.state === "blocked" || m.status === "blocked") return `<div class="mission-status" role="status">✗ Team blocked at ${done}/${orch.steps.length} steps — reason and Resume are on this card.</div>`;
+    return `<div class="mission-status" role="status">◐ Team working — ${done}/${orch.steps.length} steps done${cur ? `, now ${esc(agentName(cur.owner))}: ${esc(cur.title)}` : ""}. Resumes automatically.</div>`;
+  }
   const planning = m.submission?.state === "planning" && !m.plan;
   const stalePlanning = planning && Date.now() - Date.parse(m.submission?.at || 0) >= 90000;
   const text = stalePlanning && m.status === "queued" ? "Planning died (over 90s, no plan) — tap Replan & run: it replans first, never runs unplanned."
@@ -756,6 +772,7 @@ async function submitObjectiveInner(existing) {
   if (btn?.dataset.busy) return;
   if (btn) { btn.dataset.busy = "1"; btn.disabled = true; btn.dataset.label = btn.textContent; btn.textContent = "Working…"; }
   const filter = $("#boardFilter"); if (filter) filter.value = ""; // never hide the new card behind search
+  if (typeof clearVoiceConfirm === "function") clearVoiceConfirm(); // no stale voice Confirm beside a typed submit
   setStatusLine("Working…", true);
   upsertSubmission({ ...row, state: "pending", error: null });
   $("#board")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -767,6 +784,7 @@ async function submitObjectiveInner(existing) {
     if (!missionId) throw new Error("Server replied without a task card — submission not confirmed.");
     upsertSubmission({ ...row, state: "pending", missionId });
     form?.reset(); clearDraft(); await load();
+    if (state?.missions.some((m) => m.id === missionId)) removeSubmission(row.id); // real card replaces submitting card
     let mission = state?.missions.find((m) => m.id === missionId) || r.mission;
     // Dedupe while planning: wait visibly on the pending card, then run.
     for (let i = 0; mission?.submission?.state === "planning" && i < 14; i++) {
@@ -884,6 +902,19 @@ function pollTick() {
     return;
   }
   renderDeferredForFocus = false;
+  // Stuck-team auto-resume (live 2/5): a child finished via sandbox poll
+  // but the supervisor window died, so nobody advanced the team. Resume
+  // the root when its lease expired or a step child already finished.
+  const stuckRoot = state.missions.find((m) => !m.parentMissionId && m.orchestration?.state === "running"
+    && ["running", "blocked"].includes(m.status)
+    && (leaseExpired(m) || m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
+      && ["verify", "done", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status))));
+  if (stuckRoot && !window.__orchResuming) {
+    window.__orchResuming = true;
+    api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: stuckRoot.id }) })
+      .catch(() => {}).finally(() => { window.__orchResuming = false; load().catch(() => {}); });
+    return;
+  }
   const agRunning = state.missions.filter((m) => m.status === "running" && m.antigravity?.interactionId);
   if (agRunning.length && !window.__agPolling) {
     window.__agPolling = true;
@@ -931,6 +962,7 @@ function listenOnce({ lang, onText, onState }) {
 }
 let dictateRec = null;
 $("#dictateBtn").onclick = () => {
+  if (typeof clearVoiceConfirm === "function") clearVoiceConfirm();
   if (dictateRec) { dictateRec.stop(); dictateRec = null; $("#dictateBtn").classList.remove("listening"); return; }
   $("#dictateBtn").classList.add("listening");
   const baseObjective = $("#missionObjective").value.trim();
@@ -941,22 +973,29 @@ $("#dictateBtn").onclick = () => {
   });
   if (!dictateRec) $("#dictateBtn").classList.remove("listening");
 };
-let commandRec = null;
+let commandRec = null, pendingVoiceCommand = null, voiceConfirmTimer = null;
+function clearVoiceConfirm(msg) {
+  pendingVoiceCommand = null; clearTimeout(voiceConfirmTimer);
+  const row = $("#voiceConfirmRow"); if (row) row.hidden = true;
+  if (msg) $("#voiceState").textContent = msg;
+}
 $("#commandBtn").onclick = () => {
+  clearVoiceConfirm(); // a stale Confirm from an earlier command never lingers
   if (commandRec) { commandRec.stop(); commandRec = null; $("#commandBtn").classList.remove("listening"); return; }
   $("#commandBtn").classList.add("listening");
   let heard = "", fired = false;
   commandRec = listenOnce({
     lang: voiceLangValue(),
     onText: (text, isFinal) => { heard = text; $("#voiceState").textContent = `“${text}”${isFinal ? " — tap Confirm; voice never runs anything by itself" : ""}`;
-      if (isFinal && !fired) { fired = true; pendingVoiceCommand = text; $("#voiceConfirmRow").hidden = false; } },
-    onState: (msg) => { if (!heard) $("#voiceState").textContent = msg; $("#commandBtn").classList.remove("listening"); commandRec = null; },
+      if (isFinal && !fired) { fired = true; pendingVoiceCommand = text; $("#voiceConfirmRow").hidden = false;
+        clearTimeout(voiceConfirmTimer);
+        voiceConfirmTimer = setTimeout(() => clearVoiceConfirm("Voice command expired — tap Voice command and say it again."), 30000); } },
+    onState: (msg) => { if (!heard) { clearVoiceConfirm(); $("#voiceState").textContent = msg; } $("#commandBtn").classList.remove("listening"); commandRec = null; },
   });
   if (!commandRec) $("#commandBtn").classList.remove("listening");
 };
-let pendingVoiceCommand = null;
-$("#voiceConfirmBtn").onclick = () => { const t = pendingVoiceCommand; pendingVoiceCommand = null; $("#voiceConfirmRow").hidden = true; if (t) runVoiceCommand(t); };
-$("#voiceCancelBtn").onclick = () => { pendingVoiceCommand = null; $("#voiceConfirmRow").hidden = true; $("#voiceState").textContent = "Voice command cancelled — nothing was run."; };
+$("#voiceConfirmBtn").onclick = () => { const t = pendingVoiceCommand; clearVoiceConfirm(); if (t) runVoiceCommand(t); };
+$("#voiceCancelBtn").onclick = () => clearVoiceConfirm("Voice command cancelled — nothing was run.");
 let voiceCommandBusy = false;
 async function runVoiceCommand(text) {
   if (voiceCommandBusy) return;

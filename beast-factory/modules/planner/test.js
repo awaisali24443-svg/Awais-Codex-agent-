@@ -64,7 +64,7 @@ test("planner: no callModel / mock deterministic plan, caps enforced", async () 
   assert.equal(mock.planner.used, "mock");
   assert.ok(mock.goal.length <= 500);
   assert.match(mock.summary, /\[MOCK\]/);
-  assert.match(buildPlannerPrompt({ objective: "t", factories: FACTORIES, skills }), /6 to 12 steps/);
+  assert.match(buildPlannerPrompt({ objective: "t", factories: FACTORIES, skills }), /5 to 8 steps/);
 });
 
 test("planner: build request — PRD-only model plan repaired to code-led build", async () => {

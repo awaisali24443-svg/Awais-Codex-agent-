@@ -136,10 +136,24 @@ export async function runOrchestration(engine, rootId, opts = {}) {
       detail: "Orchestration is already running in this process — a second supervisor was not started and no quota was spent.",
       mission: engine.store.get("missions", rootId) };
   orchInFlight.add(rootId);
+  // Root lease heartbeat (live 2026-12-30): the supervisor lease was
+  // claimed once (120s) and never refreshed, so a multi-window run showed
+  // "runner died / lease expired" while work was healthy, and another
+  // instance could reclaim mid-run. Beat + flush so other instances see it.
+  const beat = setInterval(() => {
+    try {
+      const m = engine.store.get("missions", rootId);
+      if (m?.status === "running" && m.lease?.owner === "main-office:orchestrator") {
+        engine.heartbeat(rootId, "main-office:orchestrator");
+        engine.store.flush?.().catch(() => {});
+      }
+    } catch {}
+  }, 20000);
+  beat.unref?.();
   try { return await runOrchestrationInner(engine, rootId, opts); }
-  finally { orchInFlight.delete(rootId); }
+  finally { clearInterval(beat); orchInFlight.delete(rootId); }
 }
-async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 50000, nowMs = Date.now } = {}) {
+async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 45000, nowMs = Date.now } = {}) {
   const store = engine.store;
   let root = store.get("missions", rootId);
   if (!root) { const e = new Error("mission not found"); e.statusCode = 404; throw e; }
@@ -167,6 +181,16 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     try { engine.transition(root, "queued", { blockedReason: null }); root = store.get("missions", rootId); } catch {}
   }
   if (root.status === "queued") { const c = engine.claimMission(rootId, "main-office:orchestrator"); if (c) root = c; }
+  else if (root.status === "running") {
+    // Resume in a new window: refresh/reclaim the supervisor lease so the
+    // card never says "lease expired" while this supervisor is working.
+    if (root.lease?.owner === "main-office:orchestrator") {
+      try { root = engine.heartbeat(rootId, "main-office:orchestrator") || root; } catch {}
+    } else if (!root.lease || !(root.lease.expiresAt >= nowMs())) {
+      const c = engine.claimMission(rootId, "main-office:orchestrator"); if (c) root = c;
+    }
+    try { await store.flush?.(); } catch {}
+  }
   const save = () => { root = store.update("missions", rootId, { orchestration: orch }); };
   const event = (type, detail) => { orch.history.push({ at: now(), type, ...detail }); appendMissionEvent(store, rootId, type, detail); save(); };
 
@@ -242,7 +266,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     // the studio cap, so children get maxParallel-1 slots when root runs.
     const wave = selectWaveSingleWriter(ready.filter((s) => !s.requiresApproval || s.approved), Math.max(1, Math.min(ORCH_CAPS.maxParallel - 1, orch.effort?.maxParallel || 3))); // root lease + file locks
     if (wave.length > 1) event("orchestration_wave", { steps: wave.map((s) => s.n).join(","), owners: wave.map((s) => s.owner).join(",") });
-    await Promise.all(wave.map((step) => runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save })));
+    await Promise.all(wave.map((step) => runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline, nowMs })));
     save();
     try { await store.flush?.(); } catch {}
   }
@@ -284,7 +308,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     evidence, mission: store.get("missions", rootId) };
 }
 
-async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save }) {
+async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline = Date.now() + 45000, nowMs = Date.now }) {
   const store = engine.store;
   while (step.status !== "done") {
     const routed = routeStep(step);
@@ -333,7 +357,11 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       const callsBefore = claimed.requestCount || 0;
       orch.modelCalls++; save();
       let r;
-      try { r = await runMission(engine, claimed, { workerId: `main-office:orch-${step.n}`, env, fetchImpl }); }
+      // Cap the sandbox poll window to this supervisor window: a 40s poll
+      // inside a 45s deadline (plus create/flush) overran the 60s function
+      // limit live (504, step stuck "running" at 2/5).
+      const pollWindowMs = Math.max(3000, Math.min(30000, deadline - nowMs() - 5000));
+      try { r = await runMission(engine, claimed, { workerId: `main-office:orch-${step.n}`, env, fetchImpl, pollWindowMs }); }
       catch (e) { r = { ok: false, reason: "runner_crashed", detail: redactSecrets(e?.message || e) }; }
       after = store.get("missions", child.id);
       const actualCalls = Math.max(0, (after.requestCount || 0) - callsBefore);

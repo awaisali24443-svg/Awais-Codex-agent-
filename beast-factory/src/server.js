@@ -15,7 +15,7 @@ import { NeonStore, redactDbError } from "../modules/storage/backend.js";
 import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP, workerRepairEligible, WORKER_REPAIR_CAP, isPlanningMission, isStalePlanning, isLeaseExpired } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
 import { catalogueForClient, resolveModel, validateModelChoice, modelById, apiModelFor } from "../modules/models/backend.js";
-import { planTask, deterministicPlan, callPlannerModel } from "../modules/planner/backend.js";
+import { planTask, deterministicPlan, callPlannerModel, plannerTimeoutMs } from "../modules/planner/backend.js";
 import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "../modules/voice/backend.js";
 import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover, pushProjectArtifactsToGitHub, classifyWorkerBlocker, workerRepairContext } from "../modules/pipeline/backend.js";
@@ -26,7 +26,7 @@ import { registryStatus } from "../modules/skill-loader/backend.js";
 import { runOrchestration, orchestrationView, approveOrchestrationStep } from "../modules/orchestration/backend.js";
 import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf } from "../modules/preview-deploy/backend.js";
 import { runTrace, evalChecklist, finalReportMarkdown } from "../modules/evals/backend.js";
-import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent, recordProviderOutcome, estimateCostUsd, AUTONOMY_CAPS } from "../modules/reliability/backend.js";
+import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent, recordProviderOutcome, circuitState, estimateCostUsd, AUTONOMY_CAPS } from "../modules/reliability/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
 // 503, unexpected 500 (never masquerade as 400), every error a request id.
 export function httpStatusForError(e) {
@@ -204,6 +204,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             maxModelCalls: AUTONOMY_CAPS.maxModelCalls,
             callModel: async (modelId, prompt) => {
               const entry = modelById(modelId);
+              // Breaker-open planner model: skip instantly (no quota, no
+              // 18s burn) so the ladder reaches a working model fast.
+              if (circuitState(store, modelId).open)
+                throw new Error(`circuit open: ${modelId} failed repeatedly, skipped to next planner model`);
               const pf = engine.preflight(entry.lane, 1);
               if (!pf.ok) throw new Error(pf.reason);
               if (entry.rpd) {
@@ -215,7 +219,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
                   throw new Error(`model quota cap: ${modelId} already used ${usedToday}/${entry.rpd} requests today`);
               }
               const remainingMs = AUTONOMY_CAPS.deadlineMs - (Date.now() - startedAt);
-              if (remainingMs < 3000) throw new Error("planner time budget exhausted in this request window");
+              const attemptTimeoutMs = plannerTimeoutMs(modelId, remainingMs);
+              if (attemptTimeoutMs < 3000) throw new Error("planner time budget exhausted in this request window");
               // BEFORE the call: durable ledger row (counts toward caps).
               const seq = store.all("quotaLedger", (q) => q.plannerMissionId === mission.id).length + 1;
               const estTokens = Math.ceil(objective.length / 4) + 2000;
@@ -238,7 +243,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
               }
               try {
                 const text = await callPlannerModel({ apiKey: key, modelId, prompt, fetchImpl, env,
-                  timeoutMs: Math.min(30000, remainingMs - 2000) });
+                  timeoutMs: attemptTimeoutMs });
                 store.update("quotaLedger", row.id, { status: "spent", phase: "confirmed", outcome: "provider_ok" });
                 return text;
               } catch (e) {
@@ -782,6 +787,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           const r = await runOrchestration(engine, orchTarget.id, { runMission, env, fetchImpl });
           broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: orchTarget.id });
           const out = { ok: r.ok, reason: r.reason || null, detail: r.detail || null,
+            state: r.state || null, done: r.done ?? null, total: r.total ?? null,
             mission: publicMission(r.mission || store.get("missions", orchTarget.id)),
             evidence: publicEvidence(r.evidence), orchestration: orchestrationView(store.get("missions", orchTarget.id)) };
           completeIdempotency(store, idem.record, out);

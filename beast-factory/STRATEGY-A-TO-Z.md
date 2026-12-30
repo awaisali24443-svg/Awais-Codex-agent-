@@ -919,3 +919,21 @@ stays source of truth, shadow failure never breaks main write, NO cutover.
 Remaining honest: no real browser app-testing, no Neon branch-per-run,
 per-table cutover not done (needs shadow parity on production), live-model
 E2E not run (quota), look verdict = Awais phone check.
+
+## Live test failures fixed (2026-12-30 Noor Coffee, local unpushed)
+Root causes from live state: planner Hydrogen+Helium timed out at
+30s/23s, Flash-Lite never attempted (budget exhausted); key/quota fine
+(Flash-Lite + Antigravity ran, brain quota 2 used). Fix: per-attempt
+timeout reserve (18/15/18s), breaker-open skip, concise 5-8 step prompt,
+maxOutputTokens cap. Supervisor root lease claimed once, never refreshed
+-> expired/"runner died" + reclaim risk; fix heartbeat+flush and lease
+refresh/reclaim on resume. Orchestration deadline 50s + 40s sandbox poll
+overran 60s function (504), step stuck running 2/5 while child verify;
+fix 45s deadline, poll window capped to remaining, UI auto-resumes root
+when lease expired or step child finished. False Done: deadline_pause/
+steps_in_flight returned ok:true and UI toasted Done; fix state/done/total
+in API + finished-only Done toast. Duplicate submitting card stayed beside
+real card for whole run; removed once real card loads, reload drops
+confirmed pending. Voice Confirm leftover: cleared on new listen/dictate/
+submit/error + 30s expiry. Status line orchestration-aware (Team x/y,
+current step) instead of contradictory runner-died. Tests 353/353.

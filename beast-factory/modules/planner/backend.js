@@ -75,13 +75,13 @@ export function buildPlannerPrompt({ objective, context = "", factories = [], sk
     ...(sk.length ? ["", "SKILLS SELECTED FOR THIS TASK (apply them in the plan, list them back in skills):",
       ...sk.map((s) => `- ${s.name}${s.purpose ? `: ${s.purpose}` : ""}`)] : []),
     "",
-    "Write a LONG, comprehensive, concrete plan — not a sketch. Requirements:",
-    "- 6 to 12 steps, in execution order. Each step: a short title, ONE owner slug from the list above, a detailed detail (exactly what that specialist does, with what inputs, producing what output — several sentences, no vague filler), one observable check that proves the step is done, and dependsOn: array of earlier step numbers (1-based) whose output this step needs. Steps that only need the brief (independent research/design) get dependsOn [] or only the scope step, so Main Office can run them in parallel; build/verify/report steps depend on the work they consume.",
+    "Write a comprehensive, concrete plan — not a sketch, but concise enough to return fast. Requirements:",
+    "- 5 to 8 steps, in execution order. Each step: a short title, ONE owner slug from the list above, a detail of 2-3 concrete sentences (exactly what that specialist does, with what inputs, producing what output — no vague filler), one observable check that proves the step is done, and dependsOn: array of earlier step numbers (1-based) whose output this step needs. Steps that only need the brief (independent research/design) get dependsOn [] or only the scope step, so Main Office can run them in parallel; build/verify/report steps depend on the work they consume.",
     "- Route work to the right specialists: Main Office only coordinates, scopes and reports; specialist work belongs to the specialist who owns it. The first non-main-office step owner becomes the mission's lead factory, so order steps so the true lead comes first among specialists.",
     ...(isBuildRequest(objective) ? [
       "- BUILD RULE (this is a build request): the plan MUST include a build-artifact step owned by \"code\" that produces the actual working artifact (complete files, e.g. index.html / the app), and \"code\" MUST be the first non-main-office step owner (the lead). A PRD/spec/plan-only plan is a FAILURE. A design step may follow the code build step for polish, never replace it or lead it.",
     ] : []),
-    "- summary: a thorough paragraph (what will be delivered, approach, order of work, how quality is proven).",
+    "- summary: one short paragraph (what will be delivered, approach, order of work, how quality is proven).",
     "- checks: the final acceptance checks for the whole task, each observable/verifiable, not opinions.",
     "- risks: real risks, unknowns, missing inputs and how the plan handles each. Never invent facts, prices, dates or capabilities; flag what must be verified.",
     "- skills: the selected skill names above that the plan actually uses.",
@@ -337,6 +337,21 @@ export async function planTask({ objective, context = "", factories = [], skills
   return deterministicPlan({ objective, factories, skills, fallbacks, requestedFactory });
 }
 
+// Per-attempt timeout budget (live 2026-12-30): Hydrogen and Helium each
+// burned ~30s/23s and Flash-Lite never got a turn ("time budget
+// exhausted"). Reserve time for every later ladder model so the fast
+// fallback is always actually attempted inside the 55s window.
+export const PLANNER_ATTEMPT_TIMEOUT_MS = Object.freeze({
+  hydrogen: 18000, helium: 15000, "flash-lite-3-5": 18000,
+});
+export function plannerTimeoutMs(modelId, remainingMs) {
+  const idx = PLANNER_LADDER.indexOf(modelId);
+  const later = idx >= 0 ? PLANNER_LADDER.slice(idx + 1) : [];
+  const reserve = later.reduce((n, id) => n + (PLANNER_ATTEMPT_TIMEOUT_MS[id] || 12000) + 1000, 0);
+  const cap = PLANNER_ATTEMPT_TIMEOUT_MS[modelId] || 15000;
+  return Math.max(0, Math.min(cap, remainingMs - reserve - 2000));
+}
+
 // Raw generateContent call for the planner (server passes the ONE global
 // key + fetchImpl). Model id is a catalogue key, resolved to its API model
 // here — a client-supplied model string never reaches the API.
@@ -350,7 +365,7 @@ export async function callPlannerModel({ apiKey, modelId, prompt, fetchImpl = fe
       method: "POST",
       headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4, responseMimeType: "application/json" } }),
+        generationConfig: { temperature: 0.4, responseMimeType: "application/json", maxOutputTokens: 6000 } }),
       signal: AbortSignal.timeout(Math.max(1000, Math.min(50000, timeoutMs))),
     });
   if (!res.ok) {
