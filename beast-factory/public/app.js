@@ -322,7 +322,10 @@ function missionRetryLine(m) {
   const wait = retryWaitMs(m.nextRetryAt);
   return `<div class="retry-line">↻ Provider retry ${count}/${cap}${m.nextRetryAt ? ` · ${esc(retryCountdown(m.nextRetryAt))}` : ""}${wait ? ` · waiting: provider retry at ${esc(m.nextRetryAt)}` : ""}</div>`;
 }
-const leaseExpired = (m) => m.status === "running" && (!m.lease || !(Number(m.lease.expiresAt) >= Date.now()));
+const leaseExpired = (m) => m.status === "running" && (!m.lease || !(Number(m.lease.expiresAt) >= Date.now())
+  || (Number(m.lease.heartbeatAt || m.lease.claimedAt || 0) > 0
+    && Number(m.lease.heartbeatAt || m.lease.claimedAt || 0) < Date.now() - 75000));
+const missionRunLabel = (m) => `Run #${String(m.id || "").slice(0, 8)} · ${m.createdAt ? new Date(m.createdAt).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "time unknown"}${m.submission?.attempt ? ` · plan attempt ${m.submission.attempt}/${m.submission.maxAttempts || 2}` : ""}${m.requestCount ? ` · request ${m.requestCount}` : ""}`;
 function missionStatusLine(m) {
   const orch = m.orchestration;
   if (orch?.steps?.length && orch.state !== "done") {
@@ -333,12 +336,13 @@ function missionStatusLine(m) {
     return `<div class="mission-status" role="status">◐ Team working — ${done}/${orch.steps.length} steps done${cur ? `, now ${esc(agentName(cur.owner))}: ${esc(cur.title)}` : ""}. Resumes automatically.</div>`;
   }
   const planning = m.submission?.state === "planning" && !m.plan;
-  const stalePlanning = planning && Date.now() - Date.parse(m.submission?.at || 0) >= 90000;
-  const text = stalePlanning && m.status === "queued" ? `Planning died (over 90s, no plan) — auto-replan starting automatically (attempt ${(m.submission?.attempt || 0) + 1}/${m.submission?.maxAttempts || 3}, then deterministic fallback). No tap needed; never runs unplanned.`
-    : planning && m.status === "queued" ? "Planning… Hydrogen is writing the plan. Card is saved; it runs automatically when planning finishes (auto-replan after 90s if planning died)."
+  const stalePlanning = planning && Date.now() - Date.parse(m.submission?.at || 0) >= 65000;
+  const text = stalePlanning && m.status === "queued" ? `Planning died (over 65s, no plan) — ${(m.submission?.attempt || 0) >= (m.submission?.maxAttempts || 2) ? "deterministic fallback starting automatically" : `fast auto-replan starting automatically (attempt ${(m.submission?.attempt || 0) + 1}/${m.submission?.maxAttempts || 2})`}. No tap needed; never runs unplanned.`
+    : planning && m.status === "queued" ? "Planning… Hydrogen is writing the plan. Card is saved; it runs automatically when planning finishes (fast auto-replan after 65s if planning died)."
     : leaseExpired(m) ? "Runner died / lease expired — tap Reclaim & resume. Sandbox builds resume polling; no silent hold."
     : m.status === "running" ? "Running — wait, auto-updates. Run is unavailable until this finishes."
     : m.status === "verify" ? "Finished — waiting for your verify. Verify & close, or send it back for repair."
+    : m.status === "queued" && m.nextRetryAt && Date.parse(m.nextRetryAt) > Date.now() ? `Queued — provider backoff until ${new Date(m.nextRetryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}; fallback rotates automatically, no manual Reclaim.`
     : m.status === "queued" ? "Queued — tap Run to start it."
     : m.status === "done" ? "Done — verified and closed."
     : ["blocked", "failed"].includes(m.status) ? "Blocked — the reason and recovery options are on this card."
@@ -352,7 +356,7 @@ function missionActs(m) {
   const rc = m.requestCount || 0;
   const providerish = m.recoveryEligible || wait > 0 || /Gemini API (403|404|429|503)|\b503\b|UNAVAILABLE|overloaded|quota|tier|permission|timed out|timeout|high demand|Antigravity/i.test(m.blockedReason || "");
   return [
-    m.status === "queued" && m.submission?.state === "planning" && !m.plan && Date.now() - Date.parse(m.submission.at || 0) < 90000
+    m.status === "queued" && m.submission?.state === "planning" && !m.plan && Date.now() - Date.parse(m.submission.at || 0) < 65000
       ? `<button class="primary small" disabled>Planning…</button><span class="btn-reason">Run unavailable while Hydrogen plans — this card is already saved.</span>`
       : m.status === "queued" && m.submission?.state === "planning" && !m.plan
       ? `<button class="primary small" disabled>↻ Auto-replanning…</button><span class="btn-reason">Planning died — auto-replan runs by itself, bounded attempts then deterministic fallback. No manual tap; never runs unplanned.</span>`
@@ -703,7 +707,7 @@ function render() {
   } else $("#board").innerHTML = cols.map(([s, label]) => {
     const all = boardMissions(s);
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionTimeline(m)}${missionArtifacts(m)}${m.evidence ? `<details data-details-key="${esc(m.id)}:full"><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<div class="col"><h3>${label} (${all.length})</h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div><div class="model-line">${esc(missionRunLabel(m))}</div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionTimeline(m)}${missionArtifacts(m)}${m.evidence ? `<details data-details-key="${esc(m.id)}:full"><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   const mn = $("#missionsNote");
   if (mn) {
@@ -1044,7 +1048,7 @@ function maybeAutoResume() {
     // Stale planning first, freshest first: killed planner auto-replans
     // and runs with zero manual taps; old stuck roots cannot starve it.
     if (m.status === "queued" && m.submission?.state === "planning" && !m.plan
-        && now - Date.parse(m.submission?.at || 0) >= 90000
+        && now - Date.parse(m.submission?.at || 0) >= 65000
         && now - (orchResumeAt.get(m.id) || 0) >= 15000) return 0;
     if (!m.orchestration?.steps?.length) {
       if (m.status === "queued" && m.plan?.steps?.length && m.submission?.state !== "planning"
@@ -1063,27 +1067,27 @@ function maybeAutoResume() {
     const claimWait = m.orchestration.steps.some((st) => ["pending", "running"].includes(st.status)
       && st.childMissionId
       && ["queued", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
-    if (claimWait) return now - (orchResumeAt.get(m.id) || 0) >= 5000 ? 2 : null;
+    if (claimWait) return (!m.orchestration.nextResumeAt || Date.parse(m.orchestration.nextResumeAt) <= now)
+      && now - (orchResumeAt.get(m.id) || 0) >= 15000 ? 2 : null;
     const resumeDue = m.orchestration.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) <= now;
     if (resumeDue && now - (orchResumeAt.get(m.id) || 0) >= 5000) return 2;
     const childPollDue = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
-      && !(Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= now));
+      && leaseExpired(state.missions.find((x) => x.id === st.childMissionId) || {}));
     if (now - (orchResumeAt.get(m.id) || 0) < (childPollDue ? 5000 : 15000)) return null;
     if (childPollDue) return 3;
     const childDone = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && ["verify", "done", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
     const liveChild = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
-      && Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= now);
+      && !leaseExpired(state.missions.find((x) => x.id === st.childMissionId) || {}));
     return (leaseExpired(m) || childDone || (m.status !== "running" && !liveChild)
       || (m.orchestration.state === "blocked" && !liveChild && leaseExpired(m))) ? 3 : null;
   };
   const stuckRoot = state.missions
     .map((m) => ({ m, p: priority(m) })).filter((x) => x.p !== null)
     .sort((a, b) => a.p - b.p
-      || (a.p <= 1 ? String(b.m.createdAt || "").localeCompare(String(a.m.createdAt || ""))
-                   : String(a.m.createdAt || "").localeCompare(String(b.m.createdAt || ""))))[0]?.m;
+      || String(b.m.createdAt || "").localeCompare(String(a.m.createdAt || "")))[0]?.m; // fresh task first at every priority
   if (!stuckRoot) return false;
   window.__orchResuming = true; orchResumeAt.set(stuckRoot.id, Date.now());
   api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: stuckRoot.id }) })
