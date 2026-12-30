@@ -155,7 +155,7 @@ test("team-bus: HTTP endpoints + per-factory request-service + state shape", asy
     return { status: res.status, json: await res.json().catch(() => ({})) };
   };
   try {
-    assert.equal((await call("GET", "/api/team/services", null, "wrong")).status, 200, "open access");
+    assert.equal((await call("GET", "/api/team/services", null, "wrong")).status, 401, "login required: wrong key refused");
     const services = await call("GET", "/api/team/services");
     assert.equal(services.json.services.length, 20);
     const parent = await call("POST", "/api/missions", { factory: "code", title: "Build", objective: "ship" });
