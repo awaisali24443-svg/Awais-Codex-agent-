@@ -57,7 +57,7 @@ export async function streamGemini({ apiKey, model, prompt, fetchImpl = fetch,
       Math.max(1000, Math.min(idleMs, timeoutMs)));
   };
   overallTimer = setTimeout(() => { timedOut = "overall"; controller.abort(); },
-    Math.max(1000, Math.min(55000, timeoutMs)));
+    Math.max(1000, Math.min(180000, timeoutMs)));
   armIdle();
   let res;
   try {
