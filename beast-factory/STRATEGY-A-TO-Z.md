@@ -1047,3 +1047,15 @@ Tests 357/357.
 - Honest remaining: sandbox build time itself is Antigravity's; real
   browser layout/network testing still not ours; repo-wide edit/PR review
   (Devin/Cursor) and per-version public deploy URL (Replit/v0) still ahead.
+
+## Cycle static speed 2026-12-30 (396 tests)
+- Audit: static assets readFileSync + no-cache full body every load
+  (app.js 104KB, styles 32KB) — heavy on limited mobile data; big
+  /api/state JSON polls uncompressed.
+- Fix: in-memory static cache + ETag/304 revalidate (0 body when
+  unchanged) + gzip (app.js 104KB -> ~31KB); JSON >4KB gzips when
+  client accepts. Deploy = new instance, cache never stale in prod.
+- Comparison: Devin/Cursor repo-wide edit+PR review, Replit/v0 public
+  per-version deploy URL + real browser layout test still ahead;
+  ours: 10-agent team, QA/Security gates, approval, evidence,
+  live thinking, quota control, Roman Urdu, own free system.
