@@ -286,6 +286,60 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
         sha: commit.sha, force: false });
       return { commitSha: commit.sha, files: tree.map((t) => t.path), atomic: true };
     },
+    // Repo-wide read: recursive tree + single file body (text only,
+    // size-capped). Binary/oversize files are refused honestly.
+    async getTree(owner, repo, ref) {
+      const r = await request("GET", `${repoPath(owner, repo)}/git/trees/${encodeURIComponent(cleanBranch(ref))}?recursive=1`);
+      return { truncated: r.truncated === true,
+        entries: (r.tree || []).filter((t) => t.type === "blob")
+          .map((t) => ({ path: t.path, size: t.size ?? null, sha: t.sha })) };
+    },
+    async getFile(owner, repo, path, ref) {
+      const p = cleanPath(path);
+      const r = await request("GET",
+        `${repoPath(owner, repo)}/contents/${p.split("/").map(encodeURIComponent).join("/")}${ref ? `?ref=${encodeURIComponent(cleanBranch(ref))}` : ""}`);
+      if (Array.isArray(r) || r.type !== "file") { const e = new Error(`not a file: ${p}`); e.statusCode = 400; throw e; }
+      if ((r.size || 0) > MAX_FILE_BYTES) { const e = new Error(`file too large to edit (max ${MAX_FILE_BYTES} bytes): ${p}`); e.statusCode = 400; throw e; }
+      const content = Buffer.from(String(r.content || "").replace(/\n/g, ""), "base64").toString("utf8");
+      if (content.includes("\0")) { const e = new Error(`binary file cannot be text-edited: ${p}`); e.statusCode = 400; throw e; }
+      return { path: p, content, sha: r.sha, size: r.size };
+    },
+    async getPullRequest(owner, repo, number) {
+      const n = Number(number);
+      if (!Number.isInteger(n) || n < 1) { const e = new Error("invalid PR number"); e.statusCode = 400; throw e; }
+      const r = await request("GET", `${repoPath(owner, repo)}/pulls/${n}`);
+      return { number: r.number, title: r.title, state: r.state, url: r.html_url,
+        head: r.head?.ref, base: r.base?.ref, draft: r.draft === true,
+        additions: r.additions, deletions: r.deletions, changedFiles: r.changed_files };
+    },
+    async listPullRequestFiles(owner, repo, number) {
+      const n = Number(number);
+      if (!Number.isInteger(n) || n < 1) { const e = new Error("invalid PR number"); e.statusCode = 400; throw e; }
+      const out = [];
+      for (let page = 1; page <= 10; page++) {
+        const r = await request("GET", `${repoPath(owner, repo)}/pulls/${n}/files?per_page=100&page=${page}`);
+        const batch = Array.isArray(r) ? r : [];
+        out.push(...batch.map((f) => ({ filename: f.filename, status: f.status,
+          additions: f.additions, deletions: f.deletions, changes: f.changes,
+          ...(typeof f.patch === "string" ? { patch: f.patch } : {}) })));
+        if (batch.length < 100) break;
+      }
+      return out;
+    },
+    // Post a PR review. Event is allowlisted; inline comments capped.
+    async createReview(owner, repo, number, { event, body, comments = [] } = {}) {
+      const n = Number(number);
+      if (!Number.isInteger(n) || n < 1) { const e = new Error("invalid PR number"); e.statusCode = 400; throw e; }
+      if (!["APPROVE", "REQUEST_CHANGES", "COMMENT"].includes(event)) {
+        const e = new Error("review event must be APPROVE, REQUEST_CHANGES or COMMENT"); e.statusCode = 400; throw e; }
+      const safeComments = (Array.isArray(comments) ? comments : []).slice(0, 30)
+        .filter((c) => c && Number.isInteger(c.line) && c.line > 0)
+        .map((c) => ({ path: cleanPath(c.path), line: c.line, side: "RIGHT",
+          body: String(c.body || "").slice(0, 1000) }));
+      const r = await request("POST", `${repoPath(owner, repo)}/pulls/${n}/reviews`, {
+        event, body: String(body || "").slice(0, 10000), comments: safeComments });
+      return { id: r.id, state: r.state, url: r.html_url };
+    },
     async listWorkflowRuns(owner, repo, { branch, perPage = 10 } = {}) {
       const q = new URLSearchParams({ per_page: String(Math.min(50, Math.max(1, perPage | 0 || 10))) });
       if (branch) q.set("branch", cleanBranch(branch));
