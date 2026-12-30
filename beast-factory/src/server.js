@@ -535,7 +535,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])),
           // Latest 200 missions only (board shows newest 20/column anyway);
           // missionsTotal lets the UI say so honestly.
-          missions: store.all("missions").slice(-200).map(stripNotes),
+          // Newest 200 PLUS every active mission, however old: an active
+          // Code mission pushed out of the newest-200 window vanished
+          // from the board (history loss / poll "mission not found").
+          missions: (() => { const all = store.all("missions");
+            const keep = new Set(all.slice(-200).map((m) => m.id));
+            return all.filter((m) => keep.has(m.id) || ["queued", "running", "blocked", "verify"].includes(m.status)).map(stripNotes); })(),
           missionsTotal: store.all("missions").length,
           clients: store.all("clients"), projects: store.all("projects"),
           changeRequests: store.all("changeRequests"),
