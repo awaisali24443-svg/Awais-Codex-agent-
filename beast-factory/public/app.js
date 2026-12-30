@@ -176,7 +176,7 @@ function setStaleNote(msg) {
   const el = $("#staleNote"); if (!el) return;
   el.textContent = msg || ""; el.classList.toggle("hidden", !msg);
 }
-async function load() {
+async function loadOnce() {
   const seq = ++loadSeq; // sequencing: only the latest load may apply
   let fresh;
   try { fresh = await api("/api/state?light=1", state && globalThis.__stateEtag ? { headers: { "if-none-match": globalThis.__stateEtag } } : {}); }
@@ -196,6 +196,20 @@ async function load() {
   else setStaleNote("");
   renderIfChanged();
   maybeAutoResume(); // on open, not only after the first 20s poll tick
+}
+// Load coalescing: poll + wake + action + auto-resume loads used to run
+// in parallel (seq dropped the losers, but the fetches/server work and
+// mobile data were already spent). One in flight + at most one queued
+// rerun; a caller awaiting load() after a mutation still gets a fetch
+// that started after the in-flight one, never the pre-mutation reply.
+let loadInFlight = null, loadQueued = null;
+function load() {
+  if (loadInFlight) {
+    if (!loadQueued) loadQueued = loadInFlight.catch(() => {}).then(() => { loadQueued = null; return load(); });
+    return loadQueued;
+  }
+  loadInFlight = loadOnce().finally(() => { loadInFlight = null; });
+  return loadInFlight;
 }
 function esc(s) { return String(s && typeof s === "object" ? (s.name || s.summary || s.text || "") : s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 const safeUrl = (u) => /^https:\/\//i.test(String(u || "")) ? esc(u) : "#"; // URL scheme validation: https only
@@ -236,6 +250,9 @@ function setActiveTab(tab) {
   });
   applySectionContext();
   if (activeTab === "work") restoreDraft(current);
+  // render() now builds only the active panel (hidden panels were rebuilt
+  // on every 2s thinking poll); switching must paint the newly shown one.
+  if (state) render();
 }
 document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => b.onclick = () => setActiveTab(b.dataset.tab));
 const closeDrawer = () => {}; // no drawer on the clean front; legacy calls stay safe
@@ -653,6 +670,9 @@ function render() {
   banner.classList.toggle("hidden", !state.server?.storeEphemeral);
   if (state.server?.storageDegraded) banner.textContent = "⚠ Database quota exceeded — WAIS Studio is running on fallback storage. Work continues and merges back when the database returns, but a server restart before then can lose recent changes.";
   else if (state.server?.storeEphemeral) banner.textContent = "⚠ Ephemeral storage: chats, settings and usage on this deployment reset when the server cold-starts. Set DATABASE_URL (Postgres) in server env to make data persistent. The API key in server env survives.";
+  // Only the active panel is built: hidden Projects/Settings (and the
+  // board while in them) were rebuilt + rewired on every thinking poll.
+  if (activeTab === "work") {
   const cols = [["running", "Working"], ["verify", "Verify"], ["queued", "Queued"], ["done", "Done"]];
   const boardOpen = captureOpen($("#board"));
   const bfActive = Boolean(($("#boardFilter")?.value || "").trim());
@@ -755,13 +775,16 @@ function render() {
   });
   restoreOpen($("#board"), boardOpen);
   wireExpanders($("#board"));
-  const gk = $("#globalKeyState");
-  if (gk) gk.textContent = state.settings.keyConfigured
-    ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. The global key is the fallback for every agent.`
-    : "Not configured yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on server) or set GEMINI_API_KEY in server env.";
-  renderAgentKeys();
-  renderWaSettings();
-  renderProjects();
+  } // end work panel
+  if (activeTab === "setup") {
+    const gk = $("#globalKeyState");
+    if (gk) gk.textContent = state.settings.keyConfigured
+      ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. The global key is the fallback for every agent.`
+      : "Not configured yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on server) or set GEMINI_API_KEY in server env.";
+    renderAgentKeys();
+    renderWaSettings();
+  }
+  if (activeTab === "projects") renderProjects();
   renderVoiceSettings();
   updateStatusLine();
 }
@@ -805,8 +828,11 @@ if (previewModalEl) {
   document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !previewModalEl.classList.contains("hidden")) closePreview(); });
 }
 const boardFilterEl = $("#boardFilter");
-if (boardFilterEl) boardFilterEl.oninput = () => { const v = boardFilterEl.value, pos = boardFilterEl.selectionStart; if (state) render(); boardFilterEl.focus(); boardFilterEl.setSelectionRange(pos, pos); };
-const boardClearBtn = $("#boardFilterClear"); if (boardClearBtn) boardClearBtn.onclick = () => { boardFilterEl.value = ""; if (state) render(); boardFilterEl.focus(); };
+// Debounced: every keystroke rebuilt the whole board (80 cards) on a
+// low-end phone. The input lives outside #board, so focus/caret survive.
+let boardFilterTimer = null;
+if (boardFilterEl) boardFilterEl.oninput = () => { clearTimeout(boardFilterTimer); boardFilterTimer = setTimeout(() => { if (state) render(); }, 150); };
+const boardClearBtn = $("#boardFilterClear"); if (boardClearBtn) boardClearBtn.onclick = () => { clearTimeout(boardFilterTimer); boardFilterEl.value = ""; if (state) render(); boardFilterEl.focus(); };
 // Show/hide password toggles (global key, agent key)
 document.querySelectorAll("[data-toggle-password]").forEach((b) => b.onclick = () => {
   const input = document.getElementById(b.dataset.togglePassword); if (!input) return;

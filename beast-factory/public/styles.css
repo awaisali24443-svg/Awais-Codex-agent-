@@ -151,7 +151,10 @@ button:hover:not(:disabled){background:var(--surface-3)}
 .col h3{color:var(--ink-3);letter-spacing:.06em;text-transform:uppercase;font-size:11px;margin:0 0 4px}
 .mission{background:var(--surface);border:1px solid var(--line-soft);border-left:3px solid var(--line);
   border-radius:var(--r-card);padding:14px;margin:8px 0;overflow-wrap:anywhere;
-  animation:riseIn var(--d-med) var(--ease-out)}
+  animation:riseIn var(--d-med) var(--ease-out);
+  /* Off-screen cards (board renders up to 80) skip layout/paint until
+     scrolled near — the comment above promised this, it was missing. */
+  content-visibility:auto;contain-intrinsic-size:auto 240px}
 @keyframes riseIn{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
 .mission[data-status="done"]{border-left-color:var(--success)}
 .mission[data-status="verify"]{border-left-color:var(--warning)}
