@@ -5,7 +5,7 @@ import { validateModelChoice, modelById } from "../models/backend.js";
 import { today } from "../storage/backend.js";
 import { randomUUID } from "node:crypto";
 import { redactSecrets } from "../security/backend.js";
-import { AUTONOMY_CAPS, appendMissionEvent, estimateTokens, estimateCostUsd, dailyCostCapUsd, costLedgerToday } from "../reliability/backend.js";
+import { AUTONOMY_CAPS, appendMissionEvent, estimateTokens, estimateCostUsd, dailyCostCapUsd, costLedgerToday, taskCostCapUsd, costLedgerForTask } from "../reliability/backend.js";
 export { AUTONOMY_CAPS };
 // BF-01: every runner gets a unique worker id by default; a claim carries
 // a random token + fence (attempt number). After flush+refresh the token
@@ -165,6 +165,12 @@ export class Engine {
     // cap trips before overspend instead of never (old $0 ledger).
     const estTokens = estimateTokens(`${freshMission.objective || ""} ${freshMission.context || ""}`) + 2000; // + output allowance
     const estCostUsd = estimateCostUsd(estTokens);
+    // Per-task hard cap (always on, Rule 8): root + children combined,
+    // checked with THIS call's estimate before any model call is made.
+    const taskCap = taskCostCapUsd();
+    const taskSpent = costLedgerForTask(this.store, freshMission).estCostUsd;
+    if (taskSpent + estCostUsd > taskCap)
+      return { ok: false, reason: `task cost cap: estimated $${taskSpent} on this task + $${estCostUsd} for this call would exceed WAIS_TASK_COST_CAP_USD=$${taskCap} — no model call made` };
     const costCap = dailyCostCapUsd();
     if (costCap != null && costLedgerToday(this.store, today()).estCostUsd + estCostUsd > costCap)
       return { ok: false, reason: `cost cap: estimated $${costLedgerToday(this.store, today()).estCostUsd} today + $${estCostUsd} for this call would exceed WAIS_DAILY_COST_CAP_USD=$${costCap} — no model call made` };
