@@ -84,9 +84,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // with no key set fails CLOSED (503), never silently open.
   store = store || (env.DATABASE_URL
     ? new NeonStore(env.DATABASE_URL, { ...(fetchImpl ? { fetchImpl } : {}),
-        // Quota fallback snapshot: /tmp on serverless (per-instance,
-        // disclosed degraded), BEAST_FALLBACK_DATA overrides anywhere.
-        fallbackPath: env.BEAST_FALLBACK_DATA || (isServerless(env) ? "/tmp/beast-factory-fallback.json" : null) })
+        // Fallback snapshot on EVERY Postgres deployment, including
+        // long-lived Railway: transient pool/timeout failures must serve
+        // disclosed degraded cache instead of 503-ing the whole app.
+        // BEAST_FALLBACK_DATA overrides; "off"/"none" disables explicitly.
+        fallbackPath: ["off", "none"].includes(String(env.BEAST_FALLBACK_DATA || "").toLowerCase())
+          ? null : (env.BEAST_FALLBACK_DATA || "/tmp/beast-factory-fallback.json") })
     : new Store(defaultDataPath(env)));
   const storageKind = () => store.kind === "postgres"
     ? (store.degraded ? "postgres-degraded-fallback" : "postgres")
@@ -192,6 +195,14 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   const planningInFlight = new Set();
   const MAX_PLANNING_ATTEMPTS = 2; // full ladder once, fast-only retry once, then deterministic (round-3: 3 dead windows took ~5min)
   async function planMission(mission, { requestedFactory = "main-office", objective, context = "" } = {}) {
+    if (store.degraded) {
+      const cur = store.get("missions", mission.id) || mission;
+      const queued = cur.submission?.state === "planning" ? cur
+        : store.update("missions", cur.id, { submission: { state: "planning", at: new Date().toISOString(),
+            firstAt: cur.submission?.firstAt || new Date().toISOString(), attempt: cur.submission?.attempt || 0,
+            maxAttempts: MAX_PLANNING_ATTEMPTS } });
+      return { mission: queued, plan: null, plannerAttempts: [], replanned: false, storageWait: true };
+    }
     if (planningInFlight.has(mission.id)) return { mission: store.get("missions", mission.id) || mission, plan: mission.plan || null, replanned: false, inFlight: true };
     planningInFlight.add(mission.id);
     // Attempt counting is monotonic against the FRESHEST stored card:
@@ -271,7 +282,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
               });
               plannerAttempts.push(modelId);
               providerAttempts.add(modelId);
-              try { await store.flush(); }
+              try { await store.flush(); if (store.degraded) throw new Error("Postgres temporarily unavailable"); }
               catch (e) { // never spend provider quota unrecorded
                 store.update("quotaLedger", row.id, { status: "released", phase: "released", releaseReason: "planner ledger flush failed before provider call" });
                 const err = new Error(`storage write failed before planner call — no model call made: ${redactDbError(e, env.DATABASE_URL)}`);
@@ -328,7 +339,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // orchestration resume and stale sandbox polling continue with NO open
   // tab. One window at a time; fresh roots first; stale roots archived
   // (superseded, data preserved) so old work cannot fill the claim cap.
-  let supervisorTimer = null, supervisorTickInFlight = null;
+  let supervisorTimer = null, supervisorTickInFlight = null, supervisorFailures = 0;
   async function executeMissionWindow(missionId) {
     let mission = store.get("missions", missionId);
     if (!mission) return { ok: false, reason: "mission_not_found" };
@@ -337,6 +348,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return { ok: true, reason: "planning_in_progress", mission };
       const planned = await planMission(mission, { requestedFactory: mission.factory,
         objective: mission.objective, context: mission.context || "" });
+      if (planned.storageWait) return { ok: true, reason: "storage_wait", mission: planned.mission };
       mission = planned.mission;
     }
     if (mission.plan?.steps?.length >= 3 && !mission.projectId
@@ -352,7 +364,17 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   async function supervisorTick({ now = Date.now() } = {}) {
     if (supervisorTickInFlight) return supervisorTickInFlight;
     supervisorTickInFlight = (async () => {
-      await store.refresh?.().catch(() => {});
+      let refreshError = null;
+      await store.refresh?.().catch((e) => { refreshError = e; });
+      if (store.degraded || refreshError) {
+        // Circuit open: probe only. Do not archive, claim children, plan,
+        // or spend quota on non-durable state; leases stay resumable and
+        // the next tick after recovery continues automatically.
+        await store.flush?.().catch(() => {});
+        return { ok: true, archived: [], candidate: null, reason: "storage_wait",
+          degraded: Boolean(store.degraded), nextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null,
+          error: refreshError ? redactDbError(refreshError, env.DATABASE_URL) : (store.degradedReason || null) };
+      }
       const archived = archiveStaleRoots(store, { now, inFlight: engine.inFlight });
       const candidate = selectSupervisorCandidate(store.all("missions"), { now, inFlight: engine.inFlight });
       if (!candidate) { if (archived.length) await store.flush?.().catch(() => {}); return { ok: true, archived, candidate: null }; }
@@ -367,12 +389,30 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   function startSupervisor() {
     if (supervisorTimer || isServerless(env) || env.BEAST_SUPERVISOR === "off") return null;
     const everyMs = Math.max(1000, Math.floor(Number(env.BEAST_SUPERVISOR_TICK_MS) || 5000));
-    supervisorTimer = setInterval(() => { supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(e.message))); }, everyMs);
-    supervisorTimer.unref?.();
-    supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(e.message)));
+    const schedule = (delayMs) => {
+      supervisorTimer = setTimeout(async () => {
+        supervisorTimer = null;
+        let delay = everyMs;
+        try {
+          const r = await supervisorTick();
+          if (r?.reason === "storage_wait") {
+            supervisorFailures++;
+            const probeDelay = store.nextProbeAt ? store.nextProbeAt - Date.now() : 0;
+            delay = Math.max(everyMs, Math.min(60000, probeDelay || Math.min(60000, everyMs * (2 ** Math.min(supervisorFailures, 4)))));
+          } else supervisorFailures = 0;
+        } catch (e) {
+          supervisorFailures++;
+          console.error("supervisor tick failed:", redactSecrets(e.message));
+          delay = Math.min(60000, everyMs * (2 ** Math.min(supervisorFailures, 4)));
+        }
+        if (!isServerless(env) && env.BEAST_SUPERVISOR !== "off") schedule(delay);
+      }, Math.max(0, delayMs));
+      supervisorTimer.unref?.();
+    };
+    schedule(0); // immediate first tick, then adaptive single-flight loop
     return supervisorTimer;
   }
-  function stopSupervisor() { if (supervisorTimer) clearInterval(supervisorTimer); supervisorTimer = null; }
+  function stopSupervisor() { if (supervisorTimer) clearTimeout(supervisorTimer); supervisorTimer = null; }
   // Per-agent API keys (2026-12-28): ORGANIZATION-ONLY. A key can be saved
   // per factory (encrypted, hint shown) so Awais can keep his keys sorted,
   // but resolveApiKey is UNCHANGED — one global/env key runs everything,
@@ -486,12 +526,15 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     try {
       if (path === "/healthz") {
         try { await store.ready(); }
-        catch (e) { return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+        catch (e) {
+          if (!store.degraded) return json(res, 503, { ok: false, service: "beast-factory", storage: storageKind(), error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` });
+        }
         // Liveness only: no diagnostics/config/metrics leak on an open
         // app (former authed-diagnostics + key-oracle removed with auth).
         return json(res, 200, { ok: true, service: "beast-factory", skillRegistryLoaded: registryStatus().loaded,
-          ...(store.degraded ? { storage: storageKind(), degraded: true,
-            error: `Postgres quota exceeded — serving fallback cache, writes merge back when quota returns: ${store.degradedReason || ""}` } : {}) });
+          ...(store.degraded ? { storage: storageKind(), degraded: true, degradedKind: store.degradedKind || null,
+            nextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null,
+            error: `Postgres temporarily unavailable — serving fallback cache; work pauses before quota spend and merges back when Postgres returns: ${store.degradedReason || ""}` } : {}) });
       }
       if (path === "/" || path === "/index.html") return serveStatic(req, res, join(root, "public/index.html"), "text/html; charset=utf-8");
       if (path === "/styles.css") return serveStatic(req, res, join(root, "public/styles.css"), "text/css");
@@ -726,7 +769,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           factories: FACTORIES, ...(light ? {} : { lanes: LANES, quota: engine.quotaMeters() }),
           approvals: store.all("approvals"),
           server: { serverless: isServerless(env), storage: storageKind(), storageDriver: store.driver || null, storeEphemeral: storeEphemeral(),
-            ...(store.degraded ? { storageDegraded: true, storageDegradedReason: store.degradedReason } : {}),
+            ...(store.degraded ? { storageDegraded: true, storageDegradedReason: store.degradedReason, storageDegradedKind: store.degradedKind || null, storageNextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null } : {}),
             skillRegistry: registryStatus() },
           ...(light ? {} : { models: catalogueForClient(env).map((m) => ({ ...m, usedToday: modelUse[m.id] || 0 })),
             effectiveModels: Object.fromEntries(FACTORIES.map((f) => [f.slug, resolveModel(store, { factory: f.slug }, env)])) }),
@@ -924,6 +967,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           // planner is still working in another request).
           if (dup.status === "queued" && isStalePlanning(dup) && !planningInFlight.has(dup.id)) {
             const r = await planMission(dup, { requestedFactory, objective: dup.objective, context: dup.context || "" });
+            if (r.storageWait) return json(res, 202, { mission: publicMission(r.mission), deduplicated: true, accepted: true, reason: "storage_wait", plan: null,
+              detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
             return json(res, 200, { mission: publicMission(r.mission), deduplicated: true, replanned: true, plan: r.plan });
           }
           return json(res, 200, { mission: publicMission(dup), deduplicated: true, plan: dup.plan || null });
@@ -939,6 +984,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           const existing = created.mission;
           if (existing.status === "queued" && isStalePlanning(existing) && !planningInFlight.has(existing.id)) {
             const r = await planMission(existing, { requestedFactory, objective: existing.objective, context: existing.context || "" });
+            if (r.storageWait) return json(res, 202, { mission: publicMission(r.mission), deduplicated: true, accepted: true, reason: "storage_wait", plan: null,
+              detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
             return json(res, 200, { mission: publicMission(r.mission), deduplicated: true, replanned: true, plan: r.plan });
           }
           return json(res, 200, { mission: publicMission(existing), deduplicated: true, plan: existing.plan || null });
@@ -962,10 +1009,19 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             accepted: true, detail: reqCtx.getStore()?.submitQueueOnly ? "Task accepted and queued — live work is at capacity, stale work was archived, and the supervisor will plan/run this without a Retry tap." : "Task saved. Server supervisor is planning and running it; no open tab or Retry tap is needed." });
         }
         const planned = await planMission(mission, { requestedFactory, objective: b.objective, context: b.context || "" });
+        if (planned.storageWait) return json(res, 202, { mission: publicMission(planned.mission), deduplicated: false, accepted: true, reason: "storage_wait", plan: null,
+          detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
         return json(res, 201, { mission: publicMission(planned.mission), deduplicated: false, plan: planned.plan });
       }
       if (path === "/api/run-next" && req.method === "POST") {
         const b = await body(req);
+        if (store.degraded) {
+          const target = typeof b.missionId === "string" ? store.get("missions", b.missionId) : null;
+          return json(res, 202, { ok: true, accepted: true, reason: "storage_wait",
+            detail: "Postgres is temporarily unavailable — no child was claimed and no quota was spent. Server supervisor retries automatically after the storage probe.",
+            mission: target ? publicMission(target) : null,
+            nextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null });
+        }
         // Run-on-running (audit 2026-12-28): clear reason, no second run,
         // no quota spent. Checked before idempotency so a refused run
         // never leaves a pending idempotency record behind.
