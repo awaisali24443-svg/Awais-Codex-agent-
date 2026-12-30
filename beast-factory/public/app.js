@@ -38,6 +38,7 @@ try { localStorage.removeItem("beastAccessKey"); } catch {}
 // connection/server problem shown honestly, never a login screen.
 function classifyApiError(status) { return status === 429 ? "rate" : "net"; }
 const API_TIMEOUT_MS = 65000;
+globalThis.__stateEtag = null; // /api/state poll ETag: unchanged board = 304, no body
 async function api(path, opts = {}) {
   let r;
   const ctrl = new AbortController();
@@ -53,6 +54,8 @@ async function api(path, opts = {}) {
     }
     const e = new Error("Network error — could not reach the server."); e.status = 0; throw e;
   } finally { clearTimeout(timer); }
+  if (r.status === 304) return { __notModified: true };
+  if (path.startsWith("/api/state")) globalThis.__stateEtag = r.headers.get("etag") || globalThis.__stateEtag;
   const j = await r.json().catch(() => ({}));
   const requestId = j.requestId || r.headers.get("x-request-id") || null;
   if (!r.ok) {
@@ -176,13 +179,14 @@ function setStaleNote(msg) {
 async function load() {
   const seq = ++loadSeq; // sequencing: only the latest load may apply
   let fresh;
-  try { fresh = await api("/api/state?light=1"); }
+  try { fresh = await api("/api/state?light=1", state && globalThis.__stateEtag ? { headers: { "if-none-match": globalThis.__stateEtag } } : {}); }
   catch (e) {
     if (seq === loadSeq && lastLoadOkAt)
       setStaleNote(`⚠ Data may be stale — last updated ${new Date(lastLoadOkAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Retrying automatically.`);
     throw e;
   }
   if (seq !== loadSeq) return; // a newer load already won; drop stale reply
+  if (fresh?.__notModified) { lastLoadOkAt = Date.now(); setStaleNote(""); maybeAutoResume(); return; }
   state = fresh; lastLoadOkAt = Date.now();
   setCurrentFactory("main-office");
   canonicalizeHash(current);
