@@ -11,6 +11,7 @@
 // the server records each real planner call in the one quota ledger.
 import { modelById, apiModelFor } from "../models/backend.js";
 import { redactSecrets } from "../security/backend.js";
+import { streamGemini } from "../thinking/backend.js";
 
 export const PLANNER_MODEL = "hydrogen";
 export const PLANNER_FALLBACKS = ["helium", "flash-lite-3-5"];
@@ -341,8 +342,11 @@ export async function planTask({ objective, context = "", factories = [], skills
 // burned ~30s/23s and Flash-Lite never got a turn ("time budget
 // exhausted"). Reserve time for every later ladder model so the fast
 // fallback is always actually attempted inside the 55s window.
+// HIGH thinking stays (owner order): Hydrogen gets the big window and
+// streams thought summaries live; idle timeout resets per chunk, so a
+// visibly-thinking model is not cut off. Ladder still fits 55s.
 export const PLANNER_ATTEMPT_TIMEOUT_MS = Object.freeze({
-  hydrogen: 18000, helium: 15000, "flash-lite-3-5": 18000,
+  hydrogen: 30000, helium: 12000, "flash-lite-3-5": 10000,
 });
 export function plannerTimeoutMs(modelId, remainingMs) {
   const idx = PLANNER_LADDER.indexOf(modelId);
@@ -356,26 +360,20 @@ export function plannerTimeoutMs(modelId, remainingMs) {
 // key + fetchImpl). Model id is a catalogue key, resolved to its API model
 // here — a client-supplied model string never reaches the API.
 export async function callPlannerModel({ apiKey, modelId, prompt, fetchImpl = fetch,
-  env = process.env, timeoutMs = 30000 } = {}) {
+  env = process.env, timeoutMs = 35000, onThought = null } = {}) {
   const entry = modelById(modelId);
   if (!entry || !entry.callable) throw new Error(`unknown planner model: ${modelId}`);
   const apiModel = apiModelFor(entry, env);
-  const res = await fetchImpl(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(apiModel)}:generateContent`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4, responseMimeType: "application/json", maxOutputTokens: 6000 } }),
-      signal: AbortSignal.timeout(Math.max(1000, Math.min(50000, timeoutMs))),
-    });
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    const e = new Error(redactSecrets(`Gemini API ${res.status}: ${text.slice(0, 300)}`, [apiKey]));
-    e.status = res.status;
+  try {
+    const { text } = await streamGemini({ apiKey, model: apiModel, prompt, fetchImpl,
+      timeoutMs: Math.max(1000, Math.min(50000, timeoutMs)), onThought,
+      generationConfig: { responseMimeType: "application/json", maxOutputTokens: 6000 } });
+    return text;
+  } catch (e) {
+    if (e?.name === "TimeoutError")
+      throw new Error(`planner timeout: ${apiModel} did not reply within ${timeoutMs}ms (client abort, no HTTP status — not a quota/key rejection)`);
     throw e;
   }
-  const json = await res.json();
-  return json.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
 }
 
 // ---- intent router + fuzzy brief handling (sprint P4) ---------------------
