@@ -29,7 +29,7 @@ import { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
 import { fullQaGate, previewPerRun, scoreGoldenV2, approvalView } from "./better.js";
 import { playwrightGate } from "./browser-gate.js";
 import { isLeaseLive, recoveryEligible, PROVIDER_RETRY_CAP } from "../missions/backend.js";
-export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, executionGate, GOLDEN_EVALS_V2 } from "./better.js";
+export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, executionGate, renderedDomGate, GOLDEN_EVALS_V2 } from "./better.js";
 export { playwrightGate, BROWSER_VIEWPORTS } from "./browser-gate.js";
 export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   preStepHook, requiresApproval, selectWave, executableChecks, budgetCheck, extendBudgetOnResume, orchElapsedMs,
@@ -663,8 +663,8 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       }
       step.status = "pending";
       const retryAt = after.nextRetryAt ? Date.parse(after.nextRetryAt) : NaN;
-      const delayMs = Number.isFinite(retryAt) ? Math.min(900000, Math.max(15000, retryAt - nowMs()))
-        : [15000, 60000, 180000, 480000][Math.min(step.providerAttempts - 1, 3)];
+      const delayMs = Number.isFinite(retryAt) ? Math.min(180000, Math.max(15000, retryAt - nowMs()))
+        : [15000, 30000, 90000, 180000][Math.min(step.providerAttempts - 1, 3)];
       recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "provider_wait", detail: step.error });
       event("orchestration_step_provider_wait", { step: step.n, owner: step.owner, providerAttempts: step.providerAttempts, delayMs, error: cap(step.error, 300) });
       save();
