@@ -31,12 +31,14 @@ window.addEventListener("hashchange", () => {
 });
 current = "main-office";
 canonicalizeHash(current); // initial load: bare "/" -> #/factory/main-office
-// Open access (owner removed the access key 2026-12-28): no sign-in,
-// no key storage, no auth header. Any stale saved key is forgotten.
+// Step 1 login (2026-12-30): server refuses every data request without
+// a session cookie. The key itself is NEVER stored in the browser —
+// it is sent once to /api/auth/login, the server sets an HttpOnly
+// cookie. Any stale saved key from before is forgotten.
 try { localStorage.removeItem("beastAccessKey"); } catch {}
-// 429 = rate limit; anything else (offline, 5xx, bad JSON) is a
-// connection/server problem shown honestly, never a login screen.
-function classifyApiError(status) { return status === 429 ? "rate" : "net"; }
+// 401 = login screen; 429 = rate limit; anything else (offline, 5xx,
+// bad JSON) is a connection/server problem shown honestly.
+function classifyApiError(status) { return status === 401 ? "auth" : status === 429 ? "rate" : "net"; }
 const API_TIMEOUT_MS = 65000;
 globalThis.__stateEtag = null; // /api/state poll ETag: unchanged board = 304, no body
 async function api(path, opts = {}) {
@@ -91,6 +93,21 @@ function showNetError(msg) {
   $("#skeleton")?.classList.add("hidden");
   if (!state) { $("#app").classList.add("hidden"); $("#mobileNav")?.classList.add("hidden"); }
   const box = $("#netError"); if (box) { box.classList.remove("hidden"); if (msg) $("#netErrorMsg").textContent = msg; }
+}
+function showLogin(msg) {
+  state = null; globalThis.__stateEtag = null;
+  $("#skeleton")?.classList.add("hidden");
+  $("#netError")?.classList.add("hidden");
+  $("#app")?.classList.add("hidden"); $("#mobileNav")?.classList.add("hidden");
+  $("#logoutBtn")?.classList.add("hidden");
+  $("#login")?.classList.remove("hidden");
+  const err = $("#loginError");
+  if (err) { err.textContent = msg || ""; err.classList.toggle("hidden", !msg); }
+  $("#accessKey")?.focus();
+}
+function hideLogin() {
+  $("#login")?.classList.add("hidden");
+  $("#logoutBtn")?.classList.remove("hidden");
 }
 let toastTimer = null;
 function toast(msg, isErr = false) {
@@ -153,6 +170,7 @@ async function act(fn, okMsg, el) {
     try { const r = await fn(); if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg); return r; }
     catch (e) {
       const kind = classifyApiError(e.status);
+      if (kind === "auth") { showLogin("Session khatam — dobara login karo."); return null; }
       if (kind === "net" && !state) showNetError(e.message);
       toast(e.message + (e.requestId ? ` (request ${e.requestId})` : ""), true); return null;
     }
@@ -191,6 +209,7 @@ async function loadOnce() {
   setCurrentFactory("main-office");
   canonicalizeHash(current);
   $("#skeleton")?.classList.add("hidden");
+  hideLogin();
   $("#netError")?.classList.add("hidden"); $("#app").classList.remove("hidden"); $("#mobileNav")?.classList.remove("hidden");
   if (renderDeferredForFocus) setStaleNote("⚠ New data waiting — finish typing / tap outside the card and it will refresh (nothing you typed is wiped).");
   else setStaleNote("");
@@ -572,10 +591,10 @@ async function openPreview(name, body, id = null) {
       const r = await api(`/api/artifacts/${encodeURIComponent(id)}`);
       previewArtifact.versions = r.artifact.versions || [];
       if (sel) sel.innerHTML = previewArtifact.versions.map((v) =>
-        `<option value="${esc(v.id)}" ${v.id === id ? "selected" : ""}>v${esc(v.version)} · ${esc(v.size)} · ${esc(v.diff)}</option>`).join("");
-      if (note) note.textContent = `Rendered preview · ${r.artifact.size} · shareable link: ${location.origin}${r.artifact.previewPath || ""}`;
+        `<option value="${esc(v.id)}" ${v.id === id ? "selected" : ""}>v${esc(v.version)} · ${esc(v.size)} · ${esc(v.diff)}${v.deployment?.liveUrl ? " · live" : ""}</option>`).join("");
+      if (note) note.textContent = `Rendered preview · ${r.artifact.size} · stable link: ${location.origin}${r.artifact.stablePath || r.artifact.previewPath || ""} · this version: ${location.origin}${r.artifact.versionPath || ""}`;
       const live = (r.artifact.deployments || []).find((d) => d.liveUrl);
-      if (live && dep) { dep.classList.remove("hidden"); dep.innerHTML = `Live: <a href="${esc(live.liveUrl)}" target="_blank" rel="noopener">${esc(live.liveUrl)}</a>`; }
+      if (live && dep) { dep.classList.remove("hidden"); dep.innerHTML = `Live v${esc(live.version || "")}: <a href="${esc(live.liveUrl)}" target="_blank" rel="noopener">${esc(live.liveUrl)}</a>${live.stableUrl ? `<br>Stable: <a href="${esc(live.stableUrl)}" target="_blank" rel="noopener">${esc(live.stableUrl)}</a>` : ""}`; }
     } catch { /* preview still renders from body */ }
   } else if (note) note.textContent = "Rendered preview of the stored file.";
   const frame = $("#previewFrame"), pre = $("#previewText");
@@ -798,7 +817,7 @@ async function deployWithApproval(id) {
       const r = await api(`/api/artifacts/${encodeURIComponent(id)}/deploy`, { method: "POST", body: JSON.stringify({ approved: true, idempotencyKey: actionKey(scope) }) });
       clearActionKey(scope);
       const d = r.deployment;
-      box.innerHTML = d.liveUrl ? `Live: <a href="${esc(d.liveUrl)}" target="_blank" rel="noopener">${esc(d.liveUrl)}</a>`
+      box.innerHTML = d.liveUrl ? `Live v${esc(d.version || "")}: <a href="${esc(d.liveUrl)}" target="_blank" rel="noopener">${esc(d.liveUrl)}</a>${d.stableUrl ? `<br>Stable: <a href="${esc(d.stableUrl)}" target="_blank" rel="noopener">${esc(d.stableUrl)}</a>` : ""}`
         : `${esc(d.status)} — ${esc(d.note || (d.logs || []).join(" · "))}`;
       toast(d.liveUrl ? "Deployed — live URL ready." : `Deploy: ${d.status}`);
     });
@@ -842,7 +861,25 @@ document.querySelectorAll("[data-toggle-password]").forEach((b) => b.onclick = (
 const netRetryBtn = $("#netRetryBtn");
 if (netRetryBtn) netRetryBtn.onclick = () => withBusy(netRetryBtn, async () => {
   try { await load(); toast("Connection is back."); }
-  catch (e) { showNetError(e.message); }
+  catch (e) { if (classifyApiError(e.status) === "auth") showLogin(); else showNetError(e.message); }
+});
+const loginForm = $("#loginForm");
+if (loginForm) loginForm.onsubmit = (e) => {
+  e.preventDefault();
+  const key = $("#accessKey")?.value || "";
+  withBusy($("#loginBtn"), async () => {
+    try {
+      await api("/api/auth/login", { method: "POST", body: JSON.stringify({ key }) });
+      if ($("#accessKey")) $("#accessKey").value = ""; // never keep the key in the page
+      await load();
+      toast("Login ho gaya. Welcome back, Awais.");
+    } catch (err) { showLogin(err.message); }
+  });
+};
+const logoutBtn = $("#logoutBtn");
+if (logoutBtn) logoutBtn.onclick = () => withBusy(logoutBtn, async () => {
+  try { await api("/api/auth/logout", { method: "POST", body: "{}" }); } catch {}
+  showLogin("Logout ho gaya.");
 });
 $("#missionObjective").addEventListener("input", saveDraft);
 $("#missionObjective").addEventListener("keydown", (e) => {
@@ -975,7 +1012,11 @@ if (whatsappPollBtn) whatsappPollBtn.onclick = () => act(async () => {
   await load();
   toast(r.ok ? `Poll ok — ${r.updates ?? 0} update(s). Send “status” in WhatsApp to prove the reply path.` : `Poll did not prove the link: ${r.reason || r.detail || "no reply"}`, !r.ok);
 }, null, whatsappPollBtn);
-load().catch((e) => showNetError(e.message));
+load().catch((e) => {
+  if (classifyApiError(e.status) === "auth") showLogin();
+  else if (e.code === "login_not_configured") showLogin(e.message);
+  else showNetError(e.message);
+});
 // Live updates: SSE is short-lived replay on serverless (Vercel), so poll
 // /api/state as the fallback — 20s only while a mission is running/verify,
 // else 60s. Skips hidden tabs and typing.
@@ -1246,6 +1287,45 @@ function handoverDraftLabel(p, done, total) {
   const draft = PROJECT_STAGES.indexOf(p.stage) < PROJECT_STAGES.indexOf("handover");
   return draft ? `DRAFT · ${done}/${total} done` : null;
 }
+// Repo-wide edit + PR review panel (static modal: poll re-renders of
+// #projects can never wipe typed edits). Preview first; apply/post are
+// explicit approved actions. Results via textContent only.
+let repoProjectId = null;
+function openRepoPanel(projectId) {
+  const p = (state.projects || []).find((x) => x.id === projectId);
+  if (!p?.github?.url) { toast("Push to GitHub first — repo edit unlocks after.", true); return; }
+  repoProjectId = projectId;
+  $("#repoTitle").textContent = `Repo & PR review — ${p.name}`;
+  $("#repoMeta").textContent = `${p.github.owner}/${p.github.repo} · branch ${p.github.branch} · commit ${String(p.github.commitSha || "").slice(0, 12)}${p.github.pr ? ` · PR #${p.github.pr.number}` : " · no PR yet"}. Preview commits nothing; Apply/Post need your tap and are recorded as approved.`;
+  $("#repoOut").textContent = "";
+  $("#repoPanel").classList.remove("hidden");
+  $("#repoPath").focus();
+}
+function closeRepoPanel() { $("#repoPanel").classList.add("hidden"); repoProjectId = null; }
+$("#repoClose").onclick = closeRepoPanel;
+$("#repoPanel").addEventListener("click", (e) => { if (e.target.id === "repoPanel") closeRepoPanel(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#repoPanel").classList.contains("hidden")) closeRepoPanel(); });
+const repoEdits = () => [{ path: $("#repoPath").value.trim(), find: $("#repoFind").value, replace: $("#repoReplace").value }];
+$("#repoPreviewEdit").onclick = (e) => act(async () => {
+  const r = await api(`/api/projects/${repoProjectId}/repo-edit`, { method: "POST", body: JSON.stringify({ edits: repoEdits(), dryRun: true }) });
+  $("#repoOut").textContent = JSON.stringify(r, null, 2); toast("Edit preview ready — nothing committed.");
+}, null, e.currentTarget);
+$("#repoApplyEdit").onclick = (e) => act(async () => {
+  const r = await api(`/api/projects/${repoProjectId}/repo-edit`, { method: "POST", body: JSON.stringify({ edits: repoEdits(), approved: true }) });
+  $("#repoOut").textContent = JSON.stringify(r, null, 2); await load();
+  toast(`Edit committed ${String(r.commitSha || "").slice(0, 12)}${r.pr ? ` · PR #${r.pr.number}` : ""}`);
+}, null, e.currentTarget);
+$("#repoPreviewReview").onclick = (e) => act(async () => {
+  const r = await api(`/api/projects/${repoProjectId}/pr-review`);
+  $("#repoOut").textContent = r.body || JSON.stringify(r, null, 2);
+  toast(`Review verdict ${r.verdict} — ${r.blockers} blocker(s), nothing posted.`, r.blockers > 0);
+}, null, e.currentTarget);
+$("#repoPostReview").onclick = (e) => act(async () => {
+  const r = await api(`/api/projects/${repoProjectId}/pr-review`, { method: "POST", body: JSON.stringify({ submit: true, approved: true }) });
+  $("#repoOut").textContent = r.body || JSON.stringify(r, null, 2);
+  toast(`Review posted: ${r.verdict} on PR #${r.pr?.number}`);
+}, null, e.currentTarget);
+
 function renderProjects() {
   const el = $("#projects"); if (!el) return;
   el.querySelectorAll("[id^='cr-']").forEach((input) => { if (input.value) crDrafts[input.id.slice(3)] = { detail: input.value, kind: document.querySelector(`#crk-${CSS.escape(input.id.slice(3))}`)?.value || "bug" }; });
@@ -1276,6 +1356,7 @@ function renderProjects() {
         ${approved("spec") ? "" : `<button data-gate="${p.id}:spec">✓ Approve spec</button>`}
         ${approved("deploy") ? "" : `<button data-gate="${p.id}:deploy">✓ Approve deploy</button>`}
         <button data-github-push="${p.id}" class="primary small" ${pushReady ? "" : `disabled title="Push locked — missing: ${esc(pushMissing.join("; "))}"`}>⬆ Push to GitHub${pushReady && !ghConfigured ? " (dry-run preview)" : ""}</button>
+        <button data-repo-panel="${esc(p.id)}" ${p.github?.url && ghConfigured ? "" : `disabled title="${p.github?.url ? "GitHub not configured on server" : "Push to GitHub first — repo edit unlocks after"}"`}>${p.github?.pr ? "Repo & PR review" : "Edit repo"}</button>
         <button data-report="${p.id}">Progress report</button>
         <button data-handover="${p.id}" ${draftLabel ? `title="Not final — project stage is ${esc(p.stage)}"` : ""}>Handover bundle${draftLabel ? ` (${draftLabel})` : ""}</button>
       </div>
@@ -1320,6 +1401,7 @@ function renderProjects() {
     await load(); out(r, r.dryRun ? "GitHub push — dry-run preview" : "GitHub push — done");
     toast(r.dryRun ? (r.note || "Dry-run preview — nothing pushed.") : `Pushed to ${r.owner}/${r.repo} · commit ${String(r.commitSha || "").slice(0, 12)}${r.pr ? ` · PR #${r.pr.number} (${r.pr.state || "open"})` : r.prError ? ` · PR failed: ${r.prError}` : ""}`, Boolean(r.prError));
   }, null, b));
+  el.querySelectorAll("[data-repo-panel]").forEach((b) => b.onclick = () => openRepoPanel(b.dataset.repoPanel));
   el.querySelectorAll("[data-recover-project]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.recoverProject, { modelId: "flash-lite-3-5" }), null, b));
   el.querySelectorAll("[data-worker-repair-project]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.workerRepairProject, { workerRepair: true }), null, b));
   el.querySelectorAll("[data-report]").forEach((b) => b.onclick = () => act(async () => out(await api(`/api/projects/${b.dataset.report}/report`), "Progress report"), null, b));

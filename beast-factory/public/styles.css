@@ -442,3 +442,11 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 .preview-box{width:min(920px,100%)}
 .preview-actions button{min-height:44px}
 @media(prefers-reduced-motion:reduce){.preview-modal{animation:none}}
+
+/* Step 1 login 2026-12-30 */
+#login .login-brand{margin-bottom:10px}
+#loginForm{display:grid;gap:10px;margin-top:14px}
+#loginForm input{min-height:48px;font-size:16px}
+#loginBtn{min-height:48px}
+.login-error{color:var(--danger,#c0392b);font-size:14px;line-height:1.5;margin:0}
+#logoutBtn{min-height:40px}
