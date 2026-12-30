@@ -334,8 +334,8 @@ function missionStatusLine(m) {
   }
   const planning = m.submission?.state === "planning" && !m.plan;
   const stalePlanning = planning && Date.now() - Date.parse(m.submission?.at || 0) >= 90000;
-  const text = stalePlanning && m.status === "queued" ? "Planning died (over 90s, no plan) — tap Replan & run: it replans first, never runs unplanned."
-    : planning && m.status === "queued" ? "Planning… Hydrogen is writing the plan. Card is saved; Run unlocks when planning finishes (or replans first after 90s if planning died)."
+  const text = stalePlanning && m.status === "queued" ? `Planning died (over 90s, no plan) — auto-replan starting automatically (attempt ${(m.submission?.attempt || 0) + 1}/${m.submission?.maxAttempts || 3}, then deterministic fallback). No tap needed; never runs unplanned.`
+    : planning && m.status === "queued" ? "Planning… Hydrogen is writing the plan. Card is saved; it runs automatically when planning finishes (auto-replan after 90s if planning died)."
     : leaseExpired(m) ? "Runner died / lease expired — tap Reclaim & resume. Sandbox builds resume polling; no silent hold."
     : m.status === "running" ? "Running — wait, auto-updates. Run is unavailable until this finishes."
     : m.status === "verify" ? "Finished — waiting for your verify. Verify & close, or send it back for repair."
@@ -355,7 +355,7 @@ function missionActs(m) {
     m.status === "queued" && m.submission?.state === "planning" && !m.plan && Date.now() - Date.parse(m.submission.at || 0) < 90000
       ? `<button class="primary small" disabled>Planning…</button><span class="btn-reason">Run unavailable while Hydrogen plans — this card is already saved.</span>`
       : m.status === "queued" && m.submission?.state === "planning" && !m.plan
-      ? `<button data-run="${m.id}" class="primary small"${dis}>↻ Replan &amp; run</button><span class="btn-reason">Planning died — this replans first, then runs. Never runs unplanned.</span>`
+      ? `<button class="primary small" disabled>↻ Auto-replanning…</button><span class="btn-reason">Planning died — auto-replan runs by itself, bounded attempts then deterministic fallback. No manual tap; never runs unplanned.</span>`
       : m.status === "queued" ? `<button data-run="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "▶ Run"}</button>${wait ? `<span class="btn-reason">Run unavailable — provider backoff, ${esc(retryCountdown(m.nextRetryAt))}.</span>` : ""}` : "",
     leaseExpired(m) ? `<button data-run="${m.id}" class="primary small">↻ Reclaim &amp; resume</button><span class="btn-reason">Lease expired — the runner is gone. Reclaim resumes this same task.</span>`
       : m.status === "running" ? `<button class="primary small" disabled title="Running — wait, auto-updates">Running — wait, auto-updates</button><span class="btn-reason">Run is unavailable while this task is running. The card updates itself — no need to tap again.</span>` : "",
@@ -927,7 +927,8 @@ async function submitObjectiveInner(existing) {
       await new Promise((res) => setTimeout(res, 5000)); await load();
       mission = state?.missions.find((m) => m.id === missionId) || mission;
     }
-    if (mission?.status === "queued") await runMissionById(missionId);
+    if (mission?.status === "queued" && mission?.submission?.state !== "planning") await runMissionById(missionId);
+    else if (mission?.status === "queued") toast(`Planning is taking long — “${mission?.title || row.title}” will auto-replan and run by itself. No tap needed.`);
     else if (["blocked", "failed"].includes(mission?.status)) await requeueAndRun(missionId);
     else toast(`Task card is below — “${mission?.title || row.title}” (${mission?.status || "queued"}).`);
     removeSubmission(row.id); // real card now carries the outcome
@@ -1037,48 +1038,65 @@ window.addEventListener("online", () => { if (state) schedulePoll(0); });
 const orchResumeAt = new Map();
 function maybeAutoResume() {
   if (!state || window.__orchResuming) return false;
-  const stuckRoot = state.missions.find((m) => {
-    if (m.parentMissionId) return false;
-    if (!m.orchestration?.steps?.length)
-      return m.status === "queued" && m.plan?.steps?.length && m.submission?.state !== "planning"
-        && Date.now() - (orchResumeAt.get(m.id) || 0) >= 15000;
-    if (!["running", "blocked", "done"].includes(m.orchestration.state)) return false;
-    if (!["running", "blocked", "queued"].includes(m.status)) return false;
-    // All steps done but root not verify/done = finalization never landed
-    // (preliminary chai 5/5 stayed running, DONE 0) or QA-gate block:
-    // resume finalizes/reruns gate. Orch done + root running likewise.
-    const allDone = m.orchestration.steps.every((st) => st.status === "done");
-    if (allDone || m.orchestration.state === "done") {
-      if (Date.now() - (orchResumeAt.get(m.id) || 0) < 5000) return false;
-      return true;
+  const now = Date.now();
+  const priority = (m) => {
+    if (m.parentMissionId) return null;
+    // Stale planning first, freshest first: killed planner auto-replans
+    // and runs with zero manual taps; old stuck roots cannot starve it.
+    if (m.status === "queued" && m.submission?.state === "planning" && !m.plan
+        && now - Date.parse(m.submission?.at || 0) >= 90000
+        && now - (orchResumeAt.get(m.id) || 0) >= 15000) return 0;
+    if (!m.orchestration?.steps?.length) {
+      if (m.status === "queued" && m.plan?.steps?.length && m.submission?.state !== "planning"
+          && now - (orchResumeAt.get(m.id) || 0) >= 15000) return 1;
+      // Gemini 503/provider block auto-recovers when backoff is due.
+      if (["blocked", "failed"].includes(m.status) && m.recoveryEligible
+          && !(m.nextRetryAt && Date.parse(m.nextRetryAt) > now)
+          && now - (orchResumeAt.get(m.id) || 0) >= 15000) return 2;
+      return null;
     }
-    // Step waiting on a queued/unclaimed child (parallel cap): resume
-    // retries the claim — root lease alone must not gate this for 600s
-    // (live Task 1 Design child sat unclaimed at 2/6 for 13m).
+    if (!["running", "blocked", "done"].includes(m.orchestration.state)) return null;
+    if (!["running", "blocked", "queued"].includes(m.status)) return null;
+    const allDone = m.orchestration.steps.every((st) => st.status === "done");
+    if (allDone || m.orchestration.state === "done")
+      return now - (orchResumeAt.get(m.id) || 0) >= 5000 ? 2 : null;
     const claimWait = m.orchestration.steps.some((st) => ["pending", "running"].includes(st.status)
       && st.childMissionId
       && ["queued", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
-    if (claimWait) return Date.now() - (orchResumeAt.get(m.id) || 0) >= 5000;
-    const resumeDue = m.orchestration.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) <= Date.now();
-    if (resumeDue && Date.now() - (orchResumeAt.get(m.id) || 0) >= 5000) return true;
+    if (claimWait) return now - (orchResumeAt.get(m.id) || 0) >= 5000 ? 2 : null;
+    const resumeDue = m.orchestration.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) <= now;
+    if (resumeDue && now - (orchResumeAt.get(m.id) || 0) >= 5000) return 2;
     const childPollDue = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
-      && !(Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= Date.now()));
-    // Sandbox poll due: resume in ~10s, not after root lease expiry
-    // (~2min idle per 30s poll made a Code step take 25min wall).
-    if (Date.now() - (orchResumeAt.get(m.id) || 0) < (childPollDue ? 5000 : 15000)) return false;
-    if (childPollDue) return true;
+      && !(Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= now));
+    if (now - (orchResumeAt.get(m.id) || 0) < (childPollDue ? 5000 : 15000)) return null;
+    if (childPollDue) return 3;
     const childDone = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && ["verify", "done", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
     const liveChild = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
-      && Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= Date.now());
-    return leaseExpired(m) || childDone || (m.status !== "running" && !liveChild) || (m.orchestration.state === "blocked" && !liveChild && leaseExpired(m));
-  });
+      && Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= now);
+    return (leaseExpired(m) || childDone || (m.status !== "running" && !liveChild)
+      || (m.orchestration.state === "blocked" && !liveChild && leaseExpired(m))) ? 3 : null;
+  };
+  const stuckRoot = state.missions
+    .map((m) => ({ m, p: priority(m) })).filter((x) => x.p !== null)
+    .sort((a, b) => a.p - b.p
+      || (a.p <= 1 ? String(b.m.createdAt || "").localeCompare(String(a.m.createdAt || ""))
+                   : String(a.m.createdAt || "").localeCompare(String(b.m.createdAt || ""))))[0]?.m;
   if (!stuckRoot) return false;
   window.__orchResuming = true; orchResumeAt.set(stuckRoot.id, Date.now());
   api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: stuckRoot.id }) })
-    .catch((e) => toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message} — will retry on next poll.`, true))
+    .catch((e) => {
+      // Browser gate unavailable is honest state on the card, not an
+      // auto-resume failure toast.
+      if (/playwright|chromium executable|browser gate unavailable/i.test(e.message || "")) {
+        orchResumeAt.set(stuckRoot.id, Date.now() + 60000);
+        toast(`Browser test unavailable on this server for “${stuckRoot.title}” — deterministic QA still applies, no browser pass claimed.`);
+        return;
+      }
+      toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message} — will retry on next poll.`, true);
+    })
     .finally(() => { window.__orchResuming = false; load().catch(() => {}); });
   return true;
 }
