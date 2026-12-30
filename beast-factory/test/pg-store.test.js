@@ -26,6 +26,7 @@ function fakeNeon() {
       return ok([]);
     }
     if (query.startsWith("SELECT value, version")) return ok(db.row ? [{ value: db.row.value, version: db.row.version }] : []);
+    if (query.startsWith("SELECT version")) return ok(db.row ? [{ version: db.row.version }] : []);
     if (query.startsWith("UPDATE beast_store")) {
       if (!db.row || db.row.version !== params[2]) return ok([]); // version conflict
       db.row = { value: JSON.parse(params[0]), version: db.row.version + 1 };
