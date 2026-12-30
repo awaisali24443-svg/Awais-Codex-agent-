@@ -1,5 +1,5 @@
 // M6a Workers / execution providers (Gemini + mission runner)
-import { resolveModel, autoRecoveryFallback } from "../models/backend.js";
+import { resolveModel, autoRecoveryFallback, rotationCandidates } from "../models/backend.js";
 import { resolveApiKey } from "../auth-vault/backend.js";
 import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, buildPrompt, registerEvidenceArtifacts, salvageArtifactBodies, normalizeEvidence, EVIDENCE_SCHEMA, extractHtmlBody } from "../evidence/backend.js";
 import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP, isPlanningMission, isLeaseExpired, recoveryEligible } from "../missions/backend.js";
@@ -19,7 +19,7 @@ export async function callGemini({ apiKey, model, pack, fetchImpl = fetch, timeo
   // lower thinking; show thought summaries live instead). Idle timeout
   // resets per chunk inside streamGemini.
   const { text, usage } = await streamGemini({ apiKey, model, prompt, fetchImpl,
-    timeoutMs: Math.max(1000, Math.min(50000, timeoutMs)), onThought,
+    timeoutMs: Math.max(1000, Math.min(120000, timeoutMs)), onThought,
     generationConfig: { responseMimeType: "application/json" } }); // no responseSchema: catalogue support varies, a 400 burns the one request
   if (usage) callGemini.lastUsage = { promptTokens: usage.promptTokenCount || null, outputTokens: usage.candidatesTokenCount || null, totalTokens: usage.totalTokenCount || null };
   return text;
@@ -91,7 +91,9 @@ export async function runMission(engine, mission, { workerId = null, env = proce
 async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs = 40000, pollIntervalMs = 2500, sleepImpl = sleep, random = Math.random, now = Date.now }) {
   // Autonomy deadline enforced: mission budget deadlineMs (default 55s)
   // bounds the whole run incl. recovery, inside the 60s serverless cap.
-  const deadlineMs = Math.min(55000, Math.max(5000, mission.budget?.deadlineMs || 55000));
+  const serverless = env.VERCEL === "1" || env.BEAST_SERVERLESS === "1";
+  const deadlineMs = Math.min(serverless ? 55000 : 180000,
+    Math.max(5000, mission.budget?.deadlineMs || (serverless ? 55000 : 150000)));
   const deadline = Date.now() + deadlineMs;
   if (isPlanningMission(mission)) {
     // Never run unplanned: hand it back to queued for plan-first/replan.
@@ -160,6 +162,22 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       providerRetryCount: (mission.providerRetryCount || 0) + 1, nextRetryAt: null });
     mission = store.get("missions", mission.id);
   }
+  // Quota-aware rotation BEFORE reserve (Phase0: Helium 20/20, Design
+  // blocked on a dead model instead of rotating). If the selected model
+  // or its lane is exhausted today, walk the rotation chain to the first
+  // model with ledger room — same key, same caps, recorded on the card.
+  if (!mock && !(selected.engine === "antigravity" && mission.antigravity?.interactionId)
+      && !engine.quotaRoomFor(selected)) {
+    const next = rotationCandidates(selected, env).find((c) => engine.quotaRoomFor(c));
+    if (next) {
+      appendMissionEvent(store, mission.id, "quota_rotation",
+        { from: selected.modelId, to: next.modelId, reason: "selected model/lane quota exhausted today" });
+      if (selected.engine === "antigravity") pack = compactPack(pack);
+      selected = next;
+      store.update("missions", mission.id, { resolvedModelId: selected.modelId, modelSource: "quota-rotation" });
+      mission = store.get("missions", mission.id);
+    }
+  }
   const isRepair = (mission.requestCount || 0) >= 1;
   const approvedFor = mission.providerRecovery?.approvedForRequest || ((mission.requestCount || 0) + 1);
   const reserve = engine.reserveQuota(mission, { reason: mission.workerRepair?.approvedAt && mission.workerRepair.approvedForRequest === (mission.requestCount || 0) + 1
@@ -214,7 +232,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       return await pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, firstInteraction: interaction });
     }
     let text;
-    try { text = await callGemini({ apiKey: key, model, pack, fetchImpl, timeoutMs: Math.min(45000, deadline - Date.now() - 8000), onThought: liveThinkingWriter(engine, mission.id, model) }); }
+    try { text = await callGemini({ apiKey: key, model, pack, fetchImpl, timeoutMs: Math.max(5000, Math.min(serverless ? 45000 : 120000, deadline - Date.now() - 8000)), onThought: liveThinkingWriter(engine, mission.id, model) }); }
     catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model", env, deadline, sleepImpl, random, now }); }
     let evidence = parseEvidence(text);
     if (!evidence && extractHtmlBody(text)) // real body, broken wrapper: salvage, don't burn a repair round
@@ -274,7 +292,9 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
       || ((fresh.requestCount || 0) >= 2 && !["429", "429-short", "429-perday", "input-limit"].includes(kind)))
     return blockModelError(engine, mission, error, what, { now, random });
   if (deadline - Date.now() < 15000) return blockModelError(engine, mission, error, what, { now, random }); // visible blocked+backoff; auto-recovery eligibility remains
-  const fallback = autoRecoveryFallback(selected, env);
+  const fbFirst = autoRecoveryFallback(selected, env);
+  const fallback = (fbFirst && engine.quotaRoomFor(fbFirst)) ? fbFirst
+    : rotationCandidates(selected, env).find((c) => engine.quotaRoomFor(c)) || fbFirst;
   if (!fallback) return blockModelError(engine, mission, error, what, { now, random });
   // Delayed fallback (Google: exponential backoff + jitter, transient
   // only): on 503 sleep 2-5s+jitter before the fallback call when the
