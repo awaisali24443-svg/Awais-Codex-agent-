@@ -331,8 +331,17 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     }
     const payload = Buffer.from(JSON.stringify(obj));
     const req0 = reqCtx.getStore()?.req;
+    // Poll speed (mobile data): GET 200 gets a content ETag; an unchanged
+    // /api/state poll answers 304 with no body instead of re-sending the
+    // whole board every 2s.
+    const etag = reqCtx.getStore()?.method === "GET" && code === 200
+      ? '"' + createHash("sha256").update(payload).digest("hex").slice(0, 20) + '"' : null;
+    if (etag && req0?.headers?.["if-none-match"] === etag) {
+      res.writeHead(304, { etag, "cache-control": "no-cache", ...secHeaders(req0) });
+      return res.end();
+    }
     const gz = payload.length > 4096 && /\bgzip\b/.test(req0?.headers?.["accept-encoding"] || "");
-    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...secHeaders(req0), ...(gz ? { "content-encoding": "gzip", vary: "accept-encoding" } : {}), ...extraHeaders });
+    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...secHeaders(req0), ...(etag ? { etag } : {}), ...(gz ? { "content-encoding": "gzip", vary: "accept-encoding" } : {}), ...extraHeaders });
     res.end(gz ? gzipSync(payload) : payload);
   };
   const body = (req) => new Promise((resolve, reject) => {
