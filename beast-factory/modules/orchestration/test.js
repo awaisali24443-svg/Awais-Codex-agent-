@@ -63,7 +63,11 @@ test("e2e mock: big build task dispatched to agents, qa cross-check, evidence ag
   const children = store.all("missions", (m) => m.parentMissionId === root.id);
   assert.ok(children.length >= 5);
   assert.ok(children.some((c) => /HANDOFF/.test(c.context)));
-  assert.ok(after.evidence.artifacts.some((a) => a?.name === "index.html" && a.content?.includes("<h1>")));
+  // Bodies live in registry under root (preview/download); evidence
+  // artifacts are strings+refs — objects rendered "[object Object]".
+  assert.ok(after.evidence.artifacts.every((a) => typeof a === "string"));
+  assert.ok(store.all("artifacts", (a) => a.missionId === root.id)
+    .some((a) => a.name === "index.html" && a.content?.includes("<h1>")));
   const events = store.all("missionEvents", (e) => e.missionId === root.id);
   assert.ok(events.some((e) => e.type === "orchestration_done"));
   assert.ok(events.some((e) => e.type === "orchestration_step_dispatched"));

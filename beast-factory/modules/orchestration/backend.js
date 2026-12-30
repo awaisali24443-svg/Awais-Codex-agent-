@@ -20,6 +20,7 @@
 import { appendMissionEvent, AUTONOMY_CAPS } from "../reliability/backend.js";
 import { routeSkillsForTask, skillGuidanceBlock } from "../skill-loader/backend.js";
 import { redactSecrets } from "../security/backend.js";
+import { registerEvidenceArtifacts } from "../evidence/backend.js";
 import { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   preStepHook, requiresApproval, fileGlobsFor, selectWave, integrationOwner,
   executableChecks, budgetCheck, recordProgress, makeCheckpoint,
@@ -298,6 +299,11 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       golden: scoreGoldenV2(orch, { artifacts }), previewPerRun: previewPerRun(orch), memory: memoryTiers(root, orch.steps) },
   };
   root = store.get("missions", rootId);
+  // Register aggregate bodies under the ROOT mission + normalize
+  // evidence.artifacts to strings/refs (workers path does this; skipping
+  // it left {name,content} objects on the root -> UI "[object Object]",
+  // no registry rows for preview/download).
+  registerEvidenceArtifacts(store, root, evidence);
   if (root.status === "queued") root = engine.claimMission(rootId, "main-office:orchestrator") || root;
   if (root.status === "running") {
     try { engine.completeToVerify(rootId, root.lease?.owner || "main-office:orchestrator", evidence, root.lease?.token); }
