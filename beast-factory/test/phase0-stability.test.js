@@ -49,7 +49,7 @@ test("phase0 planner wording: fallback plan never called Hydrogen", async () => 
 
 test("phase0 resume: all-done blocked team auto-resumes (QA gate rerun)", () => {
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(app, /All steps done but root not verify\/done/);
+  assert.match(app, /allDone \|\| m\.orchestration\.state === "done"/);
   const backend = readFileSync(new URL("../modules/orchestration/backend.js", import.meta.url), "utf8");
   assert.match(backend, /orchestration_gate_repair_dispatched/);
   assert.match(backend, /const blockRoot =/);
