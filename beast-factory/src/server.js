@@ -797,7 +797,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           const out = { ok: r.ok, reason: r.reason || null, detail: r.detail || null,
             state: r.state || null, done: r.done ?? null, total: r.total ?? null,
             mission: publicMission(r.mission || store.get("missions", orchTarget.id)),
-            evidence: publicEvidence(r.evidence), orchestration: orchestrationView(store.get("missions", orchTarget.id)) };
+            evidence: publicEvidence(r.evidence), orchestration: orchestrationView(store.get("missions", orchTarget.id), store) };
           completeIdempotency(store, idem.record, out);
           return json(res, 200, out);
         }
@@ -826,7 +826,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         await store.flush?.().catch(()=>{});
         broadcast("mission", store.get("missions", orchApproveMatch[1]));
         return json(res, 200, { ...r, mission: publicMission(store.get("missions", orchApproveMatch[1])),
-          orchestration: orchestrationView(store.get("missions", orchApproveMatch[1])) });
+          orchestration: orchestrationView(store.get("missions", orchApproveMatch[1]), store) });
       }
       const verifyMatch = path.match(/^\/api\/missions\/([\w-]+)\/verify$/);
       if (verifyMatch && req.method === "POST") {
