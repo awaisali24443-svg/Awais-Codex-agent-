@@ -4,7 +4,8 @@
 // BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path),
 // DATABASE_URL (Postgres via Neon HTTP; persistent — preferred on Vercel).
 import { createServer } from "node:http";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
+import { gzipSync } from "node:zlib";
 import { readFileSync, existsSync } from "node:fs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { fileURLToPath } from "node:url";
@@ -328,8 +329,11 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       try { await store.flush(); }
       catch (e) { code = 500; obj = { error: `storage write failed: ${redactDbError(e, env.DATABASE_URL)}` }; }
     }
-    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...secHeaders(reqCtx.getStore()?.req), ...extraHeaders });
-    res.end(JSON.stringify(obj));
+    const payload = Buffer.from(JSON.stringify(obj));
+    const req0 = reqCtx.getStore()?.req;
+    const gz = payload.length > 4096 && /\bgzip\b/.test(req0?.headers?.["accept-encoding"] || "");
+    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...secHeaders(req0), ...(gz ? { "content-encoding": "gzip", vary: "accept-encoding" } : {}), ...extraHeaders });
+    res.end(gz ? gzipSync(payload) : payload);
   };
   const body = (req) => new Promise((resolve, reject) => {
     // Collect Buffers and decode ONCE: string-concatenating chunks corrupts
@@ -365,6 +369,17 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     req.on("error", reject);
   });
 
+  // Static speed (mobile data): in-memory cache + ETag/304 + gzip.
+  // Was readFileSync + no-cache full body every load (app.js ~104KB).
+  const staticCache = new Map();
+  const serveStatic = (req, res, file, ctype) => {
+    let ent = staticCache.get(file);
+    if (!ent) { const buf = readFileSync(file); ent = { buf, gz: gzipSync(buf), etag: '"' + createHash("sha256").update(buf).digest("hex").slice(0, 16) + '"' }; staticCache.set(file, ent); }
+    const headers = { "content-type": ctype, "cache-control": "no-cache", etag: ent.etag, vary: "accept-encoding", ...secHeaders(req) };
+    if (req.headers["if-none-match"] === ent.etag) { res.writeHead(304, headers); return res.end(); }
+    if (/\bgzip\b/.test(req.headers["accept-encoding"] || "")) { res.writeHead(200, { ...headers, "content-encoding": "gzip" }); return res.end(ent.gz); }
+    res.writeHead(200, headers); return res.end(ent.buf);
+  };
   const handler = (req, res) => reqCtx.run({ method: req.method, req, pendingWhatsApp: new Set(), requestId: randomUUID() }, async () => {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
@@ -378,13 +393,13 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           ...(store.degraded ? { storage: storageKind(), degraded: true,
             error: `Postgres quota exceeded — serving fallback cache, writes merge back when quota returns: ${store.degradedReason || ""}` } : {}) });
       }
-      if (path === "/" || path === "/index.html") { res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/index.html"), "utf8")); }
-      if (path === "/styles.css") { res.writeHead(200, { "content-type": "text/css", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/styles.css"), "utf8")); }
+      if (path === "/" || path === "/index.html") return serveStatic(req, res, join(root, "public/index.html"), "text/html; charset=utf-8");
+      if (path === "/styles.css") return serveStatic(req, res, join(root, "public/styles.css"), "text/css");
       const modUi = path.match(/^\/modules\/([a-z-]+)\/ui\.js$/);
-      if (modUi && existsSync(join(root, "modules", modUi[1], "ui.js"))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "modules", modUi[1], "ui.js"), "utf8")); }
+      if (modUi && existsSync(join(root, "modules", modUi[1], "ui.js"))) return serveStatic(req, res, join(root, "modules", modUi[1], "ui.js"), "text/javascript");
       const facUi = path.match(/^\/modules\/factories\/([a-z-]+)\/(ui|data)\.js$/);
-      if (facUi && isFactoryUiSlug(facUi[1]) && existsSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`))) { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`), "utf8")); }
-      if (path === "/app.js") { res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-cache", ...secHeaders(req) }); return res.end(readFileSync(join(root, "public/app.js"), "utf8")); }
+      if (facUi && isFactoryUiSlug(facUi[1]) && existsSync(join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`))) return serveStatic(req, res, join(root, "modules", "factories", facUi[1], `${facUi[2]}.js`), "text/javascript");
+      if (path === "/app.js") return serveStatic(req, res, join(root, "public/app.js"), "text/javascript");
       if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...secHeaders(req) }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "WAIS Studio", short_name: "WAIS Studio", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
       // Shareable preview (P3): /preview/:artifactId renders the stored
