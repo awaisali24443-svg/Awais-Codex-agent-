@@ -1128,3 +1128,10 @@ Tests 357/357.
 
 ## 2026-12-30 live 500 fix (login push)
 Root cause: login push shipped src/server.js importing modules/repo-edit/backend.js (never pushed, absent in repo) and stablePath/versionPath/resolveLineage from modules/preview-deploy/backend.js (live copy stale, exports missing). Vercel crashed on import: FUNCTION_INVOCATION_FAILED on every route incl /healthz. Fix push must include modules/repo-edit/backend.js, modules/preview-deploy/backend.js, modules/github/backend.js, modules/orchestration/better.js + test/live-import-graph.test.js. Rule: any push touching server.js stages every changed file in its import graph.
+
+
+## Phase 0 stability (2026-12-30 Step 2)
+- QA execution stub: dialog.showModal/removeAttribute + callable unknown-member stub; real throws still block.
+- Root supervisor lease 10 min + heartbeat; QA-gate block transitions queued root to blocked (no stuck QUEUED); all-done blocked team auto-resumes to rerun gate.
+- Planner wording: fallback plan labelled deterministic fallback, never Hydrogen.
+- Deploy rollback test updated for .nojekyll. Suite 435/435.
