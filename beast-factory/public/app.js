@@ -287,7 +287,7 @@ async function runMissionById(id) {
   const orchState = r.state || r.orchestration?.state || r.mission?.orchestration?.state;
   const finished = r.mission?.status === "verify" || r.mission?.status === "done" || orchState === "done";
   if (r.ok && finished) toast(`Done — the result for “${title}” is below; verify it to close.`);
-  else if (r.ok && ["deadline_pause", "steps_in_flight", "already_running"].includes(r.reason))
+  else if (r.ok && ["deadline_pause", "steps_in_flight", "already_running", "claim_wait", "gate_repair"].includes(r.reason))
     toast(`“${title}” is still working${r.total ? ` — team ${r.done ?? 0}/${r.total} steps done` : ""}. It resumes automatically; no need to tap again.`);
   else if (r.ok) toast(`“${title}” update: ${r.detail || r.reason || r.mission?.status || "working"} — the card shows the real status.`);
   else if (r.reason === "antigravity_running") toast(`“${title}” is running in the sandbox — the card auto-polls, no extra request is spent.`);
@@ -1042,12 +1042,25 @@ function maybeAutoResume() {
     if (!m.orchestration?.steps?.length)
       return m.status === "queued" && m.plan?.steps?.length && m.submission?.state !== "planning"
         && Date.now() - (orchResumeAt.get(m.id) || 0) >= 15000;
-    if (!["running", "blocked"].includes(m.orchestration.state)) return false;
+    if (!["running", "blocked", "done"].includes(m.orchestration.state)) return false;
     if (!["running", "blocked", "queued"].includes(m.status)) return false;
-    // All steps done but team blocked/queued = QA-gate block; resume reruns
-    // the gate (live dental task sat QUEUED forever behind this guard).
-    if (m.orchestration.steps.every((st) => st.status === "done")
-        && m.orchestration.state !== "blocked" && m.status !== "queued") return false;
+    // All steps done but root not verify/done = finalization never landed
+    // (preliminary chai 5/5 stayed running, DONE 0) or QA-gate block:
+    // resume finalizes/reruns gate. Orch done + root running likewise.
+    const allDone = m.orchestration.steps.every((st) => st.status === "done");
+    if (allDone || m.orchestration.state === "done") {
+      if (Date.now() - (orchResumeAt.get(m.id) || 0) < 5000) return false;
+      return true;
+    }
+    // Step waiting on a queued/unclaimed child (parallel cap): resume
+    // retries the claim — root lease alone must not gate this for 600s
+    // (live Task 1 Design child sat unclaimed at 2/6 for 13m).
+    const claimWait = m.orchestration.steps.some((st) => ["pending", "running"].includes(st.status)
+      && st.childMissionId
+      && ["queued", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
+    if (claimWait) return Date.now() - (orchResumeAt.get(m.id) || 0) >= 5000;
+    const resumeDue = m.orchestration.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) <= Date.now();
+    if (resumeDue && Date.now() - (orchResumeAt.get(m.id) || 0) >= 5000) return true;
     const childPollDue = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
       && !(Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= Date.now()));
@@ -1065,7 +1078,8 @@ function maybeAutoResume() {
   if (!stuckRoot) return false;
   window.__orchResuming = true; orchResumeAt.set(stuckRoot.id, Date.now());
   api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: stuckRoot.id }) })
-    .catch(() => {}).finally(() => { window.__orchResuming = false; load().catch(() => {}); });
+    .catch((e) => toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message} — will retry on next poll.`, true))
+    .finally(() => { window.__orchResuming = false; load().catch(() => {}); });
   return true;
 }
 function pollTick() {
