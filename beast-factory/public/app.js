@@ -153,14 +153,17 @@ async function act(fn, okMsg, el) {
   });
 }
 // Preserve open <details>/expanded cards across the poll re-render.
+// Keyed by stable data-details-key, NOT index: poll re-renders insert
+// thinking/timeline <details>, index restore opened the wrong one and
+// "Full result" appeared dead (closed itself every poll).
 function captureOpen(root) {
   if (!root) return [];
-  return [...root.querySelectorAll("details")].map((d, i) => d.open ? i : -1).filter((i) => i >= 0);
+  return [...root.querySelectorAll("details[data-details-key]")].filter((d) => d.open).map((d) => d.dataset.detailsKey);
 }
-function restoreOpen(root, openIdx) {
+function restoreOpen(root, openKeys) {
   if (!root) return;
-  const ds = root.querySelectorAll("details");
-  for (const i of openIdx) if (ds[i]) ds[i].open = true;
+  const want = new Set(openKeys || []);
+  root.querySelectorAll("details[data-details-key]").forEach((d) => { if (want.has(d.dataset.detailsKey)) d.open = true; });
 }
 let loadSeq = 0, lastLoadOkAt = 0, renderDeferredForFocus = false;
 function setStaleNote(msg) {
@@ -185,8 +188,9 @@ async function load() {
   if (renderDeferredForFocus) setStaleNote("⚠ New data waiting — finish typing / tap outside the card and it will refresh (nothing you typed is wiped).");
   else setStaleNote("");
   renderIfChanged();
+  maybeAutoResume(); // on open, not only after the first 20s poll tick
 }
-function esc(s) { return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+function esc(s) { return String(s && typeof s === "object" ? (s.name || s.summary || s.text || "") : s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
 const safeUrl = (u) => /^https:\/\//i.test(String(u || "")) ? esc(u) : "#"; // URL scheme validation: https only
 // Long card text is clamped with an explicit Show more/less — never
 // silently truncated.
@@ -415,14 +419,14 @@ function missionEvidenceLine(m) {
 function liveThinkingHtml(m) {
   const t = m.liveThinking; if (!t?.text) return "";
   const fresh = Date.now() - Date.parse(t.at || 0) < 120000;
-  return `<details class="thinking" ${fresh ? "open" : ""}><summary>💭 ${fresh ? "Thinking live" : "Thinking"} · ${esc(t.model || "")} <small>(thought summary)</small></summary><div class="thinking-text">${esc(t.text)}</div></details>`;
+  return `<details class="thinking" data-details-key="${esc(m.id)}:thinking" ${fresh ? "open" : ""}><summary>💭 ${fresh ? "Thinking live" : "Thinking"} · ${esc(t.model || "")} <small>(thought summary)</small></summary><div class="thinking-text">${esc(t.text)}</div></details>`;
 }
 function missionTimeline(m) {
   const o = m.orchestration; if (!o?.steps?.length) return liveThinkingHtml(m);
   const icon = { done: "✓", running: "◐", pending: "○", failed: "✗", blocked: "⏸" };
   const rows = o.steps.map((st) => `<li class="tl-step tl-${esc(st.status)}"><span class="tl-dot" aria-hidden="true">${icon[st.status] || "○"}</span><span class="tl-main"><strong>${esc(agentName(st.owner))}</strong> · ${esc(st.title)} <small>${esc(st.status)}${st.attempts ? ` · attempt ${st.attempts}` : ""}${st.requiresApproval && !st.approved ? " · approval needed" : ""}</small>${st.summary ? `<span class="tl-summary">${esc(String(st.summary).slice(0, 180))}${String(st.summary).length > 180 ? "…" : ""}</span>` : ""}${st.error ? `<span class="tl-error">${esc(String(st.error).slice(0, 180))}${String(st.error).length > 180 ? "…" : ""}</span>` : ""}</span></li>`).join("");
   const stateLabel = { awaiting_approval: "⏸ Waiting for your approval", running: "◐ Team working", done: "✓ Team done", blocked: "✗ Blocked — reason on card" }[o.state] || o.state;
-  return liveThinkingHtml(m) + `<details class="timeline" ${o.state === "awaiting_approval" ? "open" : ""}><summary>${esc(stateLabel)} · ${o.steps.filter((x) => x.status === "done").length}/${o.steps.length} steps</summary><ol class="tl-list">${rows}</ol></details>`;
+  return liveThinkingHtml(m) + `<details class="timeline" data-details-key="${esc(m.id)}:timeline" ${o.state === "awaiting_approval" ? "open" : ""}><summary>${esc(stateLabel)} · ${o.steps.filter((x) => x.status === "done").length}/${o.steps.length} steps</summary><ol class="tl-list">${rows}</ol></details>`;
 }
 // Per-agent API keys (Settings): organization only, one quota ledger.
 const AGENTS = Object.entries(AGENT_NAMES).map(([slug, name]) => ({ slug, name }));
@@ -433,7 +437,15 @@ function isHtmlArtifact(name, body) {
   return /\.html?$/i.test(String(name || "")) || /<!doctype html|<html[\s>]/i.test(String(body || "").slice(0, 2000));
 }
 function missionArtifacts(m) {
-  const registry = (state?.artifacts || []).filter((a) => a.missionId === m.id);
+  // Orchestrated bodies were registered under CHILD missions (and older
+  // roots carry object entries with no registry row): include children
+  // + artifactRefs so preview/download exist on the root card.
+  const childIds = new Set((state?.missions || []).filter((x) => x.parentMissionId === m.id || x.rootMissionId === m.id).map((x) => x.id));
+  const refIds = new Set((m.evidence?.artifactRefs || []).map((r) => r.id));
+  const seenNames = new Map();
+  for (const a of state?.artifacts || [])
+    if (a.missionId === m.id || childIds.has(a.missionId) || refIds.has(a.id)) seenNames.set(a.name, a);
+  const registry = [...seenNames.values()];
   const names = new Set(registry.map((a) => a.name));
   const fmtB = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
   const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small>${a.truncated ? ` <span class="btn-reason warn">⚠ Truncated — stored file is incomplete (${esc(a.originalChars || "?")} chars originally).</span>` : ""}</span>
@@ -441,8 +453,17 @@ function missionArtifacts(m) {
       : `<span class="btn-reason warn">⚠ Summary-only — no file body stored. Preview/download would be a stub.</span><button type="button" data-art-regen="${esc(a.id)}">↻ Regenerate real file</button>`}</div>`);
   if (registry.length) rows.push(`<div class="artifact-row"><button type="button" data-mission-report="${esc(m.id)}">Run report (trace + cost + eval)</button></div>`);
   for (const raw of m.evidence?.artifacts || []) {
+    if (raw && typeof raw === "object") { // legacy orchestrated entry, never "[object Object]"
+      if (names.has(raw.name)) continue;
+      if (typeof raw.content === "string" && raw.content) {
+        const key = `${m.id}:${rows.length}`;
+        inlineArtifacts.set(key, { name: raw.name || "result.html", body: raw.content });
+        rows.push(`<div class="artifact-row"><span class="artifact-name">${esc(raw.name || "result.html")}</span><button type="button" data-art-preview-inline="${esc(key)}">Preview</button><button type="button" data-art-download-inline="${esc(key)}">Download</button></div>`);
+      } else if (raw.name) rows.push(`<div class="artifact-row"><span class="artifact-name">${esc(raw.name)}${raw.summary ? ` — ${esc(raw.summary)}` : ""}</span></div>`);
+      continue;
+    }
     const text = String(raw);
-    if (names.has(text)) continue;
+    if (names.has(text) || [...names].some((n) => text.startsWith(n + " —"))) continue;
     if (isHtmlArtifact("", text)) {
       const key = `${m.id}:${rows.length}`;
       inlineArtifacts.set(key, { name: "result.html", body: text });
@@ -597,7 +618,7 @@ function render() {
   } else $("#board").innerHTML = cols.map(([s, label]) => {
     const all = boardMissions(s);
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionTimeline(m)}${missionArtifacts(m)}${m.evidence ? `<details><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<div class="col"><h3>${label} (${all.length})</h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionTimeline(m)}${missionArtifacts(m)}${m.evidence ? `<details data-details-key="${esc(m.id)}:full"><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   const mn = $("#missionsNote");
   if (mn) {
@@ -889,6 +910,32 @@ load().catch((e) => showNetError(e.message));
 function schedulePoll() {
   setTimeout(pollTick, state ? pollDelayMs(state) : 20000); // first tick soon after boot
 }
+// Stuck-team auto-resume: supervisor window died (lease expired / child
+// finished / no live child) -> resume root. Runs on first load (open)
+// and every poll; per-mission 60s guard so a failing resume cannot
+// hammer quota, but a later poll retries instead of giving up forever.
+const orchResumeAt = new Map();
+function maybeAutoResume() {
+  if (!state || window.__orchResuming) return false;
+  const stuckRoot = state.missions.find((m) => {
+    if (m.parentMissionId || !m.orchestration?.steps?.length) return false;
+    if (!["running", "blocked"].includes(m.orchestration.state)) return false;
+    if (!["running", "blocked", "queued"].includes(m.status)) return false;
+    if (m.orchestration.steps.every((st) => st.status === "done")) return false;
+    if (Date.now() - (orchResumeAt.get(m.id) || 0) < 60000) return false;
+    const childDone = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
+      && ["verify", "done", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
+    const liveChild = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
+      && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
+      && Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= Date.now());
+    return leaseExpired(m) || childDone || (m.status !== "running" && !liveChild) || (m.orchestration.state === "blocked" && !liveChild && leaseExpired(m));
+  });
+  if (!stuckRoot) return false;
+  window.__orchResuming = true; orchResumeAt.set(stuckRoot.id, Date.now());
+  api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: stuckRoot.id }) })
+    .catch(() => {}).finally(() => { window.__orchResuming = false; load().catch(() => {}); });
+  return true;
+}
 function pollTick() {
   schedulePoll(); // always reschedule, even when this tick is skipped
   if (!state || document.hidden) return;
@@ -902,25 +949,13 @@ function pollTick() {
   // control — and say data is waiting instead of going silently stale.
   const ae = document.activeElement;
   const inRerendered = ae && ae.closest?.("#board, #projects, #agentKeys, #previewModal");
-  if (inRerendered && ["INPUT", "TEXTAREA", "SELECT", "BUTTON"].includes(ae.tagName)) {
+  if (inRerendered && ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "SUMMARY"].includes(ae.tagName)) {
     renderDeferredForFocus = true;
     setStaleNote("⚠ New data waiting — finish typing / tap outside the card and it will refresh (nothing you typed is wiped).");
     return;
   }
   renderDeferredForFocus = false;
-  // Stuck-team auto-resume (live 2/5): a child finished via sandbox poll
-  // but the supervisor window died, so nobody advanced the team. Resume
-  // the root when its lease expired or a step child already finished.
-  const stuckRoot = state.missions.find((m) => !m.parentMissionId && m.orchestration?.state === "running"
-    && ["running", "blocked"].includes(m.status)
-    && (leaseExpired(m) || m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
-      && ["verify", "done", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status))));
-  if (stuckRoot && !window.__orchResuming) {
-    window.__orchResuming = true;
-    api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: stuckRoot.id }) })
-      .catch(() => {}).finally(() => { window.__orchResuming = false; load().catch(() => {}); });
-    return;
-  }
+  if (maybeAutoResume()) return;
   const agRunning = state.missions.filter((m) => m.status === "running" && m.antigravity?.interactionId);
   if (agRunning.length && !window.__agPolling) {
     window.__agPolling = true;
