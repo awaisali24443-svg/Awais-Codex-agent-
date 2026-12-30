@@ -97,8 +97,8 @@ test("pg: DB error surfaces honestly on flush, no credential leak", async () => 
 });
 
 test("pg: unreachable DATABASE_URL fails honestly (ready rejects)", async () => {
-  const a = new NeonStore("postgresql://u:p@ep-nowhere.invalid/db", {
-    fetchImpl: async () => { throw new Error("getaddrinfo ENOTFOUND ep-nowhere.invalid"); },
+  const a = new NeonStore("postgresql://u:p@ep-nowhere.aws.neon.tech/db", {
+    fetchImpl: async () => { throw new Error("getaddrinfo ENOTFOUND ep-nowhere.aws.neon.tech"); },
   });
   await assert.rejects(() => a.ready(), /Postgres unreachable/);
 });
@@ -138,7 +138,7 @@ test("server: DATABASE_URL -> storage postgres in state, healthz minimal, mutati
 });
 
 test("server: bad DATABASE_URL -> health 503 honest, api 503, no fake ok", async () => {
-  const env = { DATABASE_URL: "postgresql://u:p@ep-nowhere.invalid/db", BEAST_ACCESS_KEY: "k" };
+  const env = { DATABASE_URL: "postgresql://u:p@ep-nowhere.aws.neon.tech/db", BEAST_ACCESS_KEY: "k" };
   const app = createApp({ env, fetchImpl: async () => { throw new Error("ENOTFOUND"); } });
   const health = await invoke(app, "/healthz");
   assert.equal(health.status, 503);
