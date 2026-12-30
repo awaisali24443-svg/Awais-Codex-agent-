@@ -29,7 +29,7 @@ import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEv
 import { registerArtifact, publicArtifact, ARTIFACT_CONTENT_CAP } from "../modules/evidence/backend.js";
 import { registryStatus } from "../modules/skill-loader/backend.js";
 import { runOrchestration, orchestrationView, approveOrchestrationStep } from "../modules/orchestration/backend.js";
-import { archiveStaleRoots, selectSupervisorCandidate } from "../modules/supervisor/backend.js";
+import { archiveStaleRoots, selectSupervisorCandidate, isStaleSandbox } from "../modules/supervisor/backend.js";
 import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf, stablePath, versionPath, resolveLineage } from "../modules/preview-deploy/backend.js";
 import { runTrace, evalChecklist, finalReportMarkdown } from "../modules/evals/backend.js";
 import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent, recordProviderOutcome, circuitState, estimateCostUsd, AUTONOMY_CAPS } from "../modules/reliability/backend.js";
@@ -605,16 +605,48 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       const opGroup = expensiveOp(req.method, path);
       if (opGroup) {
         const ip = clientIp(req);
-        if ((inFlightByIp.get(ip) || 0) >= MAX_CONCURRENT_EXPENSIVE)
+        const isSubmit = path === "/api/missions";
+        // Fresh submit / auto-resume must see current mission state before
+        // the concurrency decision: archive stale roots first, then count
+        // only genuinely live work. Old lease-expired auto-resume HTTP
+        // windows filled max-4 and rejected fresh tasks on Railway.
+        if (isSubmit || path === "/api/run-next") {
+          try { await store.refresh(); }
+          catch (e) { return json(res, 503, { error: `storage unavailable: ${redactDbError(e, env.DATABASE_URL)}` }); }
+          if (isSubmit) {
+            const archived = archiveStaleRoots(store, { inFlight: engine.inFlight, beforeSubmit: true });
+            if (archived.length) await store.flush?.().catch(() => {});
+          }
+        }
+        const entryCounts = (entry) => {
+          if (entry.opGroup === "planner") return false; // durable queue acceptance is cheap
+          if (!entry.missionId) return true;
+          const m = store.get("missions", entry.missionId);
+          if (!m || m.archivedAt || ["superseded", "done", "verify", "failed"].includes(m.status)) return false;
+          const root = m.rootMissionId ? store.get("missions", m.rootMissionId) : null;
+          if (root?.archivedAt || root?.status === "superseded") return false;
+          if (isLeaseExpired(m) || isStaleSandbox(m) || isStalePlanning(m)) return false;
+          return true;
+        };
+        const liveCount = [...(inFlightByIp.get(ip) || [])].filter(entryCounts).length;
+        // Fresh tasks are accepted queued, never concurrency-rejected.
+        // Token bucket below still bounds submit spam.
+        if (!isSubmit && liveCount >= MAX_CONCURRENT_EXPENSIVE)
           return json(res, 429, { error: `too many expensive operations already running from this client (max ${MAX_CONCURRENT_EXPENSIVE} concurrent) — wait for one to finish`, retryAfterSec: 5 },
             { "retry-after": "5" });
         const verdict = limiters[opGroup].take(ip);
         if (!verdict.ok)
           return json(res, 429, { error: `rate limit: ${opGroup} operations are capped at ${limiters[opGroup].capacity}/min per client — retry after ${verdict.retryAfterSec}s`, retryAfterSec: verdict.retryAfterSec },
             { "retry-after": String(verdict.retryAfterSec) });
-        inFlightByIp.set(ip, (inFlightByIp.get(ip) || 0) + 1);
+        if (isSubmit && liveCount >= MAX_CONCURRENT_EXPENSIVE && reqCtx.getStore())
+          reqCtx.getStore().submitQueueOnly = true;
+        const missionId = req.headers["x-wais-mission-id"]
+          || path.match(/^\/api\/missions\/([\w-]+)\/poll$/)?.[1] || null;
+        const entry = { opGroup, path, missionId, startedAt: Date.now() };
+        if (!inFlightByIp.has(ip)) inFlightByIp.set(ip, new Set());
+        inFlightByIp.get(ip).add(entry);
         let released = false;
-        const release = () => { if (!released) { released = true; const n = (inFlightByIp.get(ip) || 1) - 1; n > 0 ? inFlightByIp.set(ip, n) : inFlightByIp.delete(ip); } };
+        const release = () => { if (!released) { released = true; const set = inFlightByIp.get(ip); set?.delete(entry); if (set && !set.size) inFlightByIp.delete(ip); } };
         res.on?.("finish", release); res.on?.("close", release);
       }
       try { await store.refresh(); } // latest Postgres document, every request
@@ -921,12 +953,13 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         // Railway/long-lived: ack the durable card immediately and let the
         // server supervisor plan+run. Holding POST through planning caused
         // the false 65s "submission failed" card while work continued.
-        const asyncSubmit = !isServerless(env) && (env.BEAST_ASYNC_SUBMIT === "1"
-          || env.RAILWAY_ENVIRONMENT || env.RAILWAY_PROJECT_ID || env.NODE_ENV === "production");
+        const asyncSubmit = reqCtx.getStore()?.submitQueueOnly
+          || (!isServerless(env) && (env.BEAST_ASYNC_SUBMIT === "1"
+          || env.RAILWAY_ENVIRONMENT || env.RAILWAY_PROJECT_ID || env.NODE_ENV === "production"));
         if (asyncSubmit) {
           supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(e.message)));
           return json(res, 202, { mission: publicMission(mission), deduplicated: false, plan: null,
-            accepted: true, detail: "Task saved. Server supervisor is planning and running it; no open tab or Retry tap is needed." });
+            accepted: true, detail: reqCtx.getStore()?.submitQueueOnly ? "Task accepted and queued — live work is at capacity, stale work was archived, and the supervisor will plan/run this without a Retry tap." : "Task saved. Server supervisor is planning and running it; no open tab or Retry tap is needed." });
         }
         const planned = await planMission(mission, { requestedFactory, objective: b.objective, context: b.context || "" });
         return json(res, 201, { mission: publicMission(planned.mission), deduplicated: false, plan: planned.plan });
