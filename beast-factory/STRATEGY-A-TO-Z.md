@@ -1182,3 +1182,9 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
 - Planning died >90s manual Replan, old roots starved fresh task, Playwright executable toast, Gemini 503.
 - Fixes: stale-planning auto-replan priority freshest-first, bounded 3 windows then deterministic fallback, no manual Replan; parallel cap counts worker missions only (coordination roots excluded); browser-gate executable-missing = available:false no throw/toast; planner 503 bounded backoff+jitter + one fast retry; provider-blocked auto-recovery via run-next when due.
 - Push list + rerun: docs/PHASE0-RERUN.md round-2 section. Not pushed/deployed by this fix round.
+
+## Railway Phase 0 supervisor fix (2026-12-31)
+- Long-lived Railway/Render process now runs a server-side supervisor tick every 5s (`BEAST_SUPERVISOR_TICK_MS`, disable `BEAST_SUPERVISOR=off`); open browser tab is no longer required for planning, orchestration windows, sandbox polling, or provider recovery. Serverless/Vercel does not start the interval.
+- Railway/production async submit returns 202 after the card is durably saved; supervisor plans+runs in background. UI timeout reconciles by mission/idempotency/objective and removes false submission-failed Retry cards.
+- Stale sandbox children are reused by interaction identity instead of orphaned; stale sandbox polls and archived-root children do not consume claim cap; coordination root is not a worker slot.
+- Older roots inactive 25 minutes are archived/superseded without deleting data; newest active root is always protected; fresh/stale-planning work has supervisor priority.
