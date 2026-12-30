@@ -968,3 +968,4 @@ Tests 357/357.
 - child thinking mirrors to root + UI aggregate, progress bar/elapsed, poll 4s running
 - inline JS syntax blocker in executable QA, compact artifact instruction, upstream body budget halved, sandbox poll 2.5s
 - Tests 366/366. Code step 15min is Antigravity sandbox inherent; prompt/retry waste cut, not sandbox time.
+## Critical artifact/QA fix 2026-12-30: primary deliverable pinned (no latest-name-wins shrink), gate reports renamed, QA failure verdict repairs, preview pins refs/version, queued planned roots auto-run, elapsed preserved, thinking 400ms/1s poll, download toast+bytes.
