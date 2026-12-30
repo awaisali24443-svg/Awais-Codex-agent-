@@ -1,5 +1,6 @@
-// WAIS Studio server — thin composition root over modules/* (Helium layout) — stateless HTTP, OPEN access (owner removed access key 2026-12-28), SSE live log.
-// Env: PORT, GEMINI_API_KEY
+// WAIS Studio server — thin composition root over modules/* (Helium layout) — stateless HTTP, LOGIN REQUIRED (Step 1, 2026-12-30: server refuses every data request without login), SSE live log.
+// Env: PORT, BEAST_ACCESS_KEY (owner login key; REQUIRED in production,
+// fail-closed when unset), GEMINI_API_KEY
 // (ONE global key), BEAST_VAULT_SECRET (encrypts key set via settings),
 // BEAST_MOCK=1 (tests/demo only), BEAST_DATA (JSON store path),
 // DATABASE_URL (Postgres: Neon HTTP for *.neon.tech, pg driver for
@@ -13,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { Store, today } from "../modules/storage/backend.js";
 import { redactSecrets, createRateLimiter } from "../modules/security/backend.js";
+import { authConfigured, authRequired, keyMatches, requestAuthed, sessionCookieHeader, clearCookieHeader } from "../modules/auth/backend.js";
 import { NeonStore, redactDbError } from "../modules/storage/backend.js";
 import { Engine, recoveryEligible, isProductionEnv, PROVIDER_RETRY_CAP, workerRepairEligible, WORKER_REPAIR_CAP, isPlanningMission, isStalePlanning, isLeaseExpired } from "../modules/missions/backend.js";
 import { FACTORIES, LANES, factoryBySlug } from "./config.js";
@@ -22,11 +24,12 @@ import { sanitizeVoiceSettings, resolveVoiceSettings, parseVoiceCommand } from "
 import { runNext, runMission, encryptSecret, resolveApiKey, pollAntigravityMission, downloadAntigravityFiles } from "../modules/workers/backend.js";
 import { createClientProject, runProjectPipeline, approveGate, createChangeRequest, clientProgressReport, generateHandover, pushProjectArtifactsToGitHub, classifyWorkerBlocker, workerRepairContext } from "../modules/pipeline/backend.js";
 import { githubConfigured, githubStatus, redactGithubError, createGitHubClient } from "../modules/github/backend.js";
+import { repoEditProject, reviewProjectPullRequest } from "../modules/repo-edit/backend.js";
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact, ARTIFACT_CONTENT_CAP } from "../modules/evidence/backend.js";
 import { registryStatus } from "../modules/skill-loader/backend.js";
 import { runOrchestration, orchestrationView, approveOrchestrationStep } from "../modules/orchestration/backend.js";
-import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf } from "../modules/preview-deploy/backend.js";
+import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf, stablePath, versionPath, resolveLineage } from "../modules/preview-deploy/backend.js";
 import { runTrace, evalChecklist, finalReportMarkdown } from "../modules/evals/backend.js";
 import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent, recordProviderOutcome, circuitState, estimateCostUsd, AUTONOMY_CAPS } from "../modules/reliability/backend.js";
 // BF-05: proper HTTP error classes — client errors 4xx, storage/provider
@@ -71,10 +74,13 @@ export const defaultDataPath = (env = process.env) =>
 export function createApp({ store, env = process.env, fetchImpl } = {}) {
   const isProd = isProductionEnv(env);
   const effectiveMock = () => env.BEAST_MOCK === "1" && !isProd; // mock refused in production
-  // Access key removed completely 2026-12-28 at owner order (risk warned
-  // + accepted): no sign-in, no BEAST_ACCESS_KEY. Rate limits, autonomy
-  // caps, approval gates, secret redaction and headers stay. Re-enable:
-  // restore an auth gate before the /api routes + login UI (STRATEGY).
+  // Step 1 login (2026-12-30, Awais order): BEAST_ACCESS_KEY gate on the
+  // SERVER for every data request — state/projects read, artifact
+  // download/bundle, preview/app pages, settings, push, agent poll.
+  // Only the static shell (login screen), /healthz liveness, the auth
+  // endpoints and the WhatsApp webhook (own HMAC signature + sender
+  // allowlist, fail-closed) are reachable without a session. Production
+  // with no key set fails CLOSED (503), never silently open.
   store = store || (env.DATABASE_URL
     ? new NeonStore(env.DATABASE_URL, { ...(fetchImpl ? { fetchImpl } : {}),
         // Quota fallback snapshot: /tmp on serverless (per-instance,
@@ -121,6 +127,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     push: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_PUSH_PER_MIN", 10) }),
     waPoll: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_WA_POLL_PER_MIN", 30) }),
     planner: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_PLANNER_PER_MIN", 30) }),
+    // Login guessing: 10 tries/min/IP, then 429 (lockout by rate, honest).
+    login: createRateLimiter({ capacity: capFromEnv("BEAST_RATE_LIMIT_LOGIN_PER_MIN", 10) }),
   };
   const expensiveOp = (method, path) => {
     if (method !== "POST") return null;
@@ -130,7 +138,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       || /^\/api\/missions\/[\w-]+\/poll$/.test(path)
       || /^\/api\/factories\/[a-z-]+\/(run|request-service)$/.test(path)
       || path === "/api/team/requests" || /^\/api\/team\/requests\/[\w-]+\/execute$/.test(path)) return "run";
-    if (/^\/api\/projects\/[\w-]+\/github-push$/.test(path)
+    if (/^\/api\/projects\/[\w-]+\/(github-push|repo-edit|pr-review)$/.test(path)
       || /^\/api\/artifacts\/[\w-]+\/(deploy|rollback|regenerate)$/.test(path)) return "push";
     if (path === "/api/whatsapp/agent/poll") return "waPoll";
     return null;
@@ -422,20 +430,62 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       if (path === "/app.js") return serveStatic(req, res, join(root, "public/app.js"), "text/javascript");
       if (path === "/icon.svg" || path === "/favicon.ico") { res.writeHead(200, { "content-type": "image/svg+xml", "cache-control": "public, max-age=86400", ...secHeaders(req) }); return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0d0f12"/><text x="50" y="68" font-size="56" text-anchor="middle" fill="#f5a623">◆</text></svg>`); }
       if (path === "/manifest.webmanifest") return json(res, 200, { name: "WAIS Studio", short_name: "WAIS Studio", display: "standalone", background_color: "#0d0f12", theme_color: "#f5a623", start_url: "/", icons: [{ src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" }] });
+      // ---- Step 1 login endpoints + server gate ----
+      const secureCookie = isProd || ((env.VERCEL === "1" || env.BEAST_TRUST_PROXY === "1")
+        && String(req.headers["x-forwarded-proto"] || "").split(",").pop().trim() === "https");
+      if (path === "/api/auth/status" && req.method === "GET")
+        return json(res, 200, { ok: true, authRequired: authRequired(env, isProd),
+          configured: authConfigured(env), authed: !authRequired(env, isProd) || requestAuthed(req, env) });
+      if (path === "/api/auth/login" && req.method === "POST") {
+        if (!authConfigured(env))
+          return json(res, 503, { error: "login not configured: BEAST_ACCESS_KEY is not set on the server (Vercel env, Production + Preview). Set it and redeploy — until then every data request is refused.", code: "login_not_configured" });
+        const verdict = limiters.login.take(clientIp(req));
+        if (!verdict.ok)
+          return json(res, 429, { error: `too many login tries — wait ${verdict.retryAfterSec}s and try again`, retryAfterSec: verdict.retryAfterSec },
+            { "retry-after": String(verdict.retryAfterSec) });
+        const b = await body(req);
+        // No store.log here: auth runs before store.refresh(), and a
+        // pre-load log+save on the Postgres store could fight the merge.
+        if (!keyMatches(typeof b.key === "string" ? b.key : "", env))
+          return json(res, 401, { error: "Wrong access key. Check it and try again.", code: "login_failed" });
+        return json(res, 200, { ok: true, authed: true },
+          { "set-cookie": sessionCookieHeader(env, { secure: secureCookie }) });
+      }
+      if (path === "/api/auth/logout" && req.method === "POST") {
+        await body(req).catch(() => ({}));
+        return json(res, 200, { ok: true, authed: false },
+          { "set-cookie": clearCookieHeader({ secure: secureCookie }) });
+      }
+      // Gate: everything data-bearing needs login. Exempt: static shell
+      // above, /healthz, auth endpoints, WhatsApp webhook (HMAC +
+      // allowlist below). Preview/app pages are data — gated too, so a
+      // leaked preview link alone shows nothing.
+      if (authRequired(env, isProd) && path !== WHATSAPP_WEBHOOK_PATH
+        && (path.startsWith("/api/") || path.startsWith("/preview/") || path.startsWith("/app/"))) {
+        if (!authConfigured(env))
+          return json(res, 503, { error: "login not configured: BEAST_ACCESS_KEY is not set on the server (Vercel env, Production + Preview). Set it and redeploy — until then every data request is refused.", code: "login_not_configured" });
+        if (!requestAuthed(req, env))
+          return json(res, 401, { error: "Login required. Open WAIS Studio and enter your access key.", code: "login_required" },
+            { "www-authenticate": "WAIS-Login" });
+      }
       // Shareable preview (P3): /preview/:artifactId renders the stored
       // HTML body (never the summary). CSP sandbox: scripts run isolated,
       // no same-origin access to WAIS Studio.
       const previewMatch = path.match(/^\/preview\/([\w-]+)$/);
-      if (previewMatch && req.method === "GET") {
+      const appMatch = path.match(/^\/app\/([a-f0-9]{16})(?:\/v\/(\d+))?\/?$/);
+      if ((previewMatch || appMatch) && req.method === "GET") {
         try { await store.refresh(); } catch {}
-        const a = store.get("artifacts", previewMatch[1]);
+        const a = previewMatch ? store.get("artifacts", previewMatch[1])
+          : resolveLineage(store, appMatch[1], appMatch[2] ? Number(appMatch[2]) : null);
         if (!a) return json(res, 404, { error: "artifact not found" });
         if (!hasBody(a)) return json(res, 409, { error: "summary-only artifact: no file body to preview. Re-run the build.", summary: a.summary || "" });
         const isHtml = /\.html?$/i.test(a.name) || /<html[\s>]/i.test(a.content.slice(0, 2000));
         res.writeHead(200, { "content-type": isHtml ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
           "cache-control": "no-store",
           "content-security-policy": "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data: https:",
-          "x-content-type-options": "nosniff" });
+          "x-content-type-options": "nosniff",
+          "x-wais-artifact-version": String(a.version || 1),
+          "x-wais-stable-path": stablePath(a), "x-wais-version-path": versionPath(a) });
         return res.end(a.content);
       }
       if (!path.startsWith("/api/")) return json(res, 404, { error: "not found" });
@@ -713,6 +763,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         return json(res, 200, { artifact: { ...publicArtifact(a), content: hasBody(a) ? a.content : "",
           size: formatBytes(a.bytes ?? Buffer.byteLength(a.content || "")),
           previewPath: hasBody(a) ? `/preview/${a.id}` : null,
+          stablePath: stablePath(a), versionPath: hasBody(a) ? versionPath(a) : null,
           versions: artifactVersions(store, a), deployments: deploymentsOf(store, a.id) } });
       }
       const missionReportMatch = path.match(/^\/api\/missions\/([\w-]+)\/(report|trace)$/);
@@ -1009,6 +1060,29 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           failIdempotency(store, idem.record, e);
           return json(res, httpStatusForError(e), { error: redactGithubError(e, env), ...(e.code ? { code: e.code } : {}) });
         }
+      }
+      // Repo-wide edit + PR review: target repo/branch/PR derive ONLY
+      // from the project's recorded github record (blast-radius rule —
+      // caller cannot choose owner/repo/branch). Edit commit and review
+      // submit both need approved:true; otherwise preview only.
+      const repoEditMatch = path.match(/^\/api\/projects\/([\w-]+)\/repo-edit$/);
+      if (repoEditMatch && req.method === "POST") {
+        const b = await body(req);
+        try {
+          const r = await repoEditProject(store, repoEditMatch[1], { env, fetchImpl,
+            edits: b.edits, message: b.message, approved: b.approved === true, dryRun: b.dryRun === true });
+          broadcast("github", { projectId: repoEditMatch[1], repoEdit: true, dryRun: r.dryRun });
+          return json(res, 200, r);
+        } catch (e) { return json(res, httpStatusForError(e), { error: redactGithubError(e, env), ...(e.code ? { code: e.code } : {}) }); }
+      }
+      const prReviewMatch = path.match(/^\/api\/projects\/([\w-]+)\/pr-review$/);
+      if (prReviewMatch && (req.method === "GET" || req.method === "POST")) {
+        const b = req.method === "POST" ? await body(req) : {};
+        try {
+          const r = await reviewProjectPullRequest(store, prReviewMatch[1], { env, fetchImpl,
+            submit: b.submit === true, approved: b.approved === true });
+          return json(res, 200, r);
+        } catch (e) { return json(res, httpStatusForError(e), { error: redactGithubError(e, env), ...(e.code ? { code: e.code } : {}) }); }
       }
       const reportMatch = path.match(/^\/api\/projects\/([\w-]+)\/report$/);
       if (reportMatch && req.method === "GET") return json(res, 200, clientProgressReport(store, reportMatch[1]));
