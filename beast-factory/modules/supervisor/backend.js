@@ -7,13 +7,16 @@ export const STALE_ROOT_ARCHIVE_MS = 25 * 60 * 1000;
 export const STALE_SANDBOX_MS = 90 * 1000;
 const ts = (v) => { const n = typeof v === "number" ? v : Date.parse(v || ""); return Number.isFinite(n) ? n : 0; };
 
-export function missionActivityAt(m, children = []) {
+export function missionActivityAt(m, children = [], now = Date.now()) {
+  // nextResumeAt is a future WAIT stamp, not activity: counting it made
+  // idleMs negative forever, so lease-dead old roots never archived and
+  // kept filling the parallel cap in front of a fresh task.
   const times = [m?.createdAt, m?.updatedAt, m?.statusAt, m?.submission?.at,
-    m?.orchestration?.nextResumeAt, m?.antigravity?.lastPolledAt,
+    m?.antigravity?.lastPolledAt,
     m?.lease?.heartbeatAt, m?.lease?.claimedAt,
     ...(m?.orchestration?.history || []).map((h) => h.at),
     ...children.flatMap((c) => [c.updatedAt, c.statusAt, c.antigravity?.lastPolledAt,
-      c.lease?.heartbeatAt, c.lease?.claimedAt])].map(ts).filter(Boolean);
+      c.lease?.heartbeatAt, c.lease?.claimedAt])].map(ts).filter((t) => t && t <= now);
   return times.length ? Math.max(...times) : 0;
 }
 export const isStaleSandbox = (m, now = Date.now()) => Boolean(m?.status === "running"
@@ -41,12 +44,14 @@ export function archiveStaleRoots(store, { now = Date.now(), inFlight = new Set(
     if (root.nextRetryAt && ts(root.nextRetryAt) > now) continue;
     const children = missions.filter((m) => m.rootMissionId === root.id || m.parentMissionId === root.id);
     if (children.some((c) => inFlight.has(c.id) || isLeaseLive(c, now))) continue;
-    const idleMs = now - missionActivityAt(root, children);
+    const idleMs = now - missionActivityAt(root, children, now);
     const leaseDead = isLeaseExpired(root, now)
       || (children.length > 0 && children.every((c) => !["queued", "running", "blocked"].includes(c.status) || isLeaseExpired(c, now) || isStaleSandbox(c, now)));
-    // Before a fresh submit, lease-expired old work only needs a short
-    // grace period before archiving; otherwise it fills every slot.
-    if (idleMs < staleMs && !(beforeSubmit && leaseDead && idleMs >= STALE_SANDBOX_MS)) continue;
+    // Lease-expired old work only needs a short grace period before
+    // archiving once a newer root exists (or before a fresh submit);
+    // otherwise dead roots fill every slot for 25 minutes. Roots with a
+    // genuinely live child lease were already skipped above.
+    if (idleMs < staleMs && !(leaseDead && idleMs >= STALE_SANDBOX_MS)) continue;
     const at = new Date(now).toISOString();
     const reason = beforeSubmit && idleMs < staleMs ? "archived by server supervisor before fresh submit: lease expired and no live worker; data and evidence preserved, fresh work takes priority" : "archived by server supervisor: no activity for 25 minutes; data and evidence preserved, fresh work takes priority";
     for (const child of children.filter((c) => ["queued", "running", "blocked", "failed"].includes(c.status))) {
@@ -99,7 +104,10 @@ export function selectSupervisorCandidate(missions, { now = Date.now(), inFlight
     else if (m.status === "queued" && !m.projectId) { priority = 5; reason = "queued"; }
     if (priority !== null) scored.push({ mission: m, priority, reason });
   }
-  // Fresh priority inside every class: newest root first.
-  return scored.sort((a, b) => a.priority - b.priority
-    || ts(b.mission.createdAt) - ts(a.mission.createdAt))[0] || null;
+  // Fresh priority across classes: the newest root with due work runs
+  // before older stale-sandbox polls. Class-first ordering let old
+  // sandbox roots (priority 1) starve a fresh root's step 3 claim
+  // (priority 3) tick after tick while their polls renewed leases.
+  return scored.sort((a, b) => ts(b.mission.createdAt) - ts(a.mission.createdAt)
+    || a.priority - b.priority)[0] || null;
 }
