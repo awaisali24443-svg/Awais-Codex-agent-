@@ -1061,3 +1061,19 @@ Tests 357/357.
   live thinking, quota control, Roman Urdu, own free system.
 
 - 2026-12-30 cycle: /api/state poll ETag/304 (unchanged board = no body, mobile data), client skips render on 304. Tests 398/398.
+
+## Cycle UI/speed gaps 2026-12-30 (401 tests)
+- Audit: light poll still shipped UI-unused bulk (runLog/serviceRequests/
+  changeRequests/team-bus/skillStates/lanes/quota/models/effectiveModels)
+  rebuilt every 2-60s; clean front reads none of it. Light now ships only
+  missions/artifacts/projects/clients/approvals/settings/whatsapp/server/
+  factories; full /api/state unchanged for compat.
+- JSON gzip cached by content ETag (bounded 8): identical payloads skip
+  re-compressing on serverless CPU.
+- UI: visibilitychange-visible + online = immediate poll (was stale up
+  to 60s idle on return); single poll timer (wake polls cannot stack);
+  render signature = server ETag + local inputs (was JSON.stringify of
+  whole state per changed poll — low-end phone CPU/battery).
+- Honest remaining: Code sandbox minutes (Antigravity), real browser
+  layout/network test, repo-wide edit/PR review (Devin/Cursor),
+  per-version public deploy URL (Replit/v0), Neon quota cure is owner's.
