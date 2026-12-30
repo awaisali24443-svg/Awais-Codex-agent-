@@ -194,12 +194,14 @@ test("skills: evidence without matching skills_applied is rejected", async () =>
   assert.equal(validateEvidence({ ...base, skills_applied: [{ skill: "wrong-skill", how: "x" }] }, pack.skills).ok, false);
   assert.equal(validateEvidence({ ...base, skills_applied: pack.skills.map((x) => ({ skill: x.name, how: "" })) }, pack.skills).ok, false);
   assert.equal(validateEvidence({ ...base, skills_applied: pack.skills.map((x) => ({ skill: x.name, how: "used it" })) }, pack.skills).ok, true);
-  // Live-path: model reply missing skills_applied -> mission blocked, not done.
+  // Live-path (2026-12-30 speed cycle): missing skills_applied is coerced
+  // from the injected set with the omission recorded — no repair round
+  // burned on shape. validateEvidence itself still rejects (above).
   const c = engine.claimNext("w1");
   const fakeFetch = async () => ({ ok: true, json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(base) }] } }] }) });
   const r = await runMission(engine, c, { workerId: "w1", env: { GEMINI_API_KEY: "test-only" }, fetchImpl: fakeFetch });
-  assert.equal(r.ok, false); assert.equal(r.reason, "invalid_evidence");
-  assert.match(store.get("missions", mission.id).blockedReason, /skills_applied/);
+  assert.equal(r.ok, true);
+  assert.match(JSON.stringify(store.get("missions", mission.id).evidence.normalized || []), /skills_applied/);
   assert.equal(store.get("missions", mission.id).requestCount, 1, "the one request is still counted honestly");
 });
 
