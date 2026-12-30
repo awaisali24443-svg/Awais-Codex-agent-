@@ -1213,3 +1213,25 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
 - Honest remaining: whole-document store remains; fallback is per-instance
   /tmp and restart before recovery can lose recent changes; live Railway
   Phase-0 rerun still required after push/deploy.
+
+## Railway healthz liveness / readyz readiness (2026-12-31, local)
+- Live deploy deadlock: 477-test build failed Railway healthcheck —
+  cold process, Postgres unreachable, no verified fallback snapshot on
+  the new instance, `/healthz` awaited `store.ready()` and returned
+  503 for 5 minutes; previous build stayed active, fix never promoted.
+- Fix: `/healthz` is liveness only — always 200 once the process
+  answers, short grace wait (250ms default, `BEAST_HEALTH_PROBE_WAIT_MS`)
+  so healthy/quota-degraded states still report accurately, body
+  discloses `ready/degraded/storage/nextProbeAt/error` when not clean.
+  Healthy liveness payload unchanged/minimal.
+- `/readyz` is readiness: 200 only when state is servable (loaded or
+  degraded fallback), else 503 `ready:false`; bounded probe wait
+  (2.5s default, `BEAST_READINESS_PROBE_WAIT_MS`). Vercel rewrite added.
+- Startup never blocks on storage: background single-flight probe at
+  createApp, failure backoff 15s→60s; health/readiness/state polls and
+  supervisor ticks respect backoff instead of hammering Postgres.
+- State honest: `/api/state` + data API stay 503
+  `code:"storage_unavailable", ready:false, degraded:true` while
+  cold-unreachable (never fake empty state); served state carries
+  `server.storageReady/storageDegraded`. Shell/login still work.
+  Recovery clears degraded once a load/refresh lands after the failure.

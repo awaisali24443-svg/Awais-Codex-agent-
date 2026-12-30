@@ -113,7 +113,7 @@ are explicit (API/UI), not autonomous mid-mission; UI click-through not
 yet browser/phone verified.
 
 ## Deploy notes
-Any free Node host works (`npm start`, health `/healthz`). Render free tier
+Any free Node host works (`npm start`, platform healthcheck `/healthz` = liveness, always 200 with degraded storage disclosed; `/readyz` = readiness, 503 until state is servable). Render free tier
 was suspended for usage limits (2026-12-24); Koyeb wound down. Vercel is the
 next free host — the app is adapted for it (below) and local/Render mode is
 unchanged. Missions survive suspension: leases expire, checkpoints resume,
@@ -121,7 +121,7 @@ quota never double-spends.
 
 ### Vercel (serverless)
 `api/index.js` exports the same handler as `src/server.js`; `vercel.json`
-rewrites `/`, `/api/*`, `/healthz` and static assets (`/styles.css`,
+rewrites `/`, `/api/*`, `/healthz`, `/readyz` and static assets (`/styles.css`,
 `/app.js`, `/manifest.webmanifest`) to it, passing the original path as
 `?__path=`. `public/**` and `data/skills.json` are bundled via
 `includeFiles`. Function `maxDuration` is 60s (one mission = one model
@@ -273,8 +273,9 @@ are redacted. `/api/state` reports `server.storageDriver` (`pg`|`neon-http`).
   union by id, locally-changed records win — then retries, so missions are
   not silently lost. Same-record simultaneous edits: last writer wins.
   Mutating API responses wait for the write to land; a failed write is an
-  honest 500, an unreachable database an honest 503 (`ok:false` on
-  `/healthz`) — never a fake success.
+  honest 500, an unreachable database an honest 503 on `/readyz` and the
+  data API (`/healthz` stays 200 liveness with `ready:false, degraded:true`
+  so platform healthchecks cannot deadlock a deploy) — never fake state.
 - **Limits:** whole-document writes (voice-note audio included) — right for
   this scale, not a big-data design. Proper per-collection tables remain in
   `schema.sql` if/when state outgrows one jsonb row. Unset `DATABASE_URL`
