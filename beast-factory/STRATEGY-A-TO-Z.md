@@ -1172,3 +1172,8 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
   rerun clean). Workflow file must be pushed to REPO ROOT
   .github/workflows/browser-gate.yml; package-lock.json + test go under
   beast-factory/. CI green run is the proof, not claimed yet.
+
+## Phase 0 failure fix (2026-12-30 night, local, 451/451)
+- Live: preliminary chai 5/5 steps root running DONE 0, steps reset after reload; Task 1 2/6 Design child unclaimable 13m, menu blank.
+- Fixes: supervisor-exit lease expires immediately + nextResumeAt, unique supervisor owner; all-done/orch-done/claim-wait auto-resume; finalize claim bypasses cap, finalize error recorded -> verify (owner closes DONE); child claim ignores own root, claim-wait pending/attempt unspent; monotonic orchestration merge + lease heartbeat merge; objective-aware blank-menu QA gate + bounded gate-repair (cap 2); queued roots block on budget/no-progress; planner fallback wording honest.
+- Push list + rerun plan: docs/PHASE0-RERUN.md. Not pushed/deployed by this fix round; live rerun count from 0.
