@@ -4,6 +4,8 @@ Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
 Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory modules + team bus + Hydrogen UI overhaul adopted locally 148/148 — deploy parent ke paas; MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
 
+> **Step 1 login (2026-12-30, Awais order — 2026-12-28 access-key removal ulta):** Server har data request bina login refuse karta hai (state/projects read, download/bundle, preview/app, settings, GitHub push, agent poll — sirf mutations nahi). `BEAST_ACCESS_KEY` Vercel env (Production + Preview) mein lazmi hai; production mein unset = fail closed 503, kabhi silently open nahi. Session = HttpOnly HMAC cookie 7 din, key rotate = sab sessions khatam, login guessing 10/min/IP rate-limit. WhatsApp webhook session se exempt hai lekin apni HMAC signature + sender allowlist par fail-closed hai. Push se pehle Vercel mein nayi key set karna lazmi hai warna Awais khud lock ho jayega. 🔄 local code+tests, push/live verify baqi.
+
 ---
 
 ## A. Maqsad (Purpose)
@@ -1117,3 +1119,9 @@ Tests 357/357.
 - Honest remaining: live proof needs Supabase DATABASE_URL in Vercel +
   redeploy, then healthz ok (not degraded) + storageDriver:"pg".
   Old Neon history does not migrate by itself.
+
+## Repo-wide edit + PR review (2026-12-30, local)
+- Cursor/Devin gap ka pehla hissa: project ke recorded GitHub repo/branch par multi-file find/replace edit (occurrence proof, stale/ambiguous refuse, secret scan, blocked paths), preview pehle, approved apply = atomic commit + PR ensure. Caller arbitrary owner/repo/branch nahi chun sakta.
+- PR review deterministic: PR files/patch par secret/workflow/.env blocker, eval/exec blocker, XSS/TLS/large/no-test warnings, inline line comments; blocker ho to REQUEST_CHANGES, warna APPROVE. Preview pehle, post sirf approved.
+- UI: project card "Repo & PR review" button + static modal (poll re-render typed edit nahi urata).
+- Baqi sach: model-driven semantic review/refactor planning aur asal repo clone/test-run abhi nahi; ye deterministic edit+review layer hai.
