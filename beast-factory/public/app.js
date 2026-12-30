@@ -1100,7 +1100,7 @@ function maybeAutoResume() {
       || String(b.m.createdAt || "").localeCompare(String(a.m.createdAt || "")))[0]?.m; // fresh task first at every priority
   if (!stuckRoot) return false;
   window.__orchResuming = true; orchResumeAt.set(stuckRoot.id, Date.now());
-  api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: stuckRoot.id }) })
+  api("/api/run-next", { method: "POST", headers: { "x-wais-mission-id": stuckRoot.id }, body: JSON.stringify({ missionId: stuckRoot.id }) })
     .catch((e) => {
       // Browser gate unavailable is honest state on the card, not an
       // auto-resume failure toast.
