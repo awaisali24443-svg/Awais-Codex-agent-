@@ -522,7 +522,8 @@ function downloadArtifact(name, body) {
   a.href = URL.createObjectURL(blob); a.download = fileName;
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  toast(`Downloaded ${fileName} (${body.length} bytes).`);
+  toast(`✓ Downloaded ${fileName} (${body.length} bytes) — check your downloads.`);
+  document.querySelectorAll("[data-art-download],#previewDownload").forEach((b)=>{const o=b.textContent;b.textContent="✓ Downloaded";setTimeout(()=>{if(b.isConnected)b.textContent=o;},3000);});
 }
 let previewArtifact = null; // {id, name, body, versions} currently in the modal
 let previewOpener = null;
@@ -540,6 +541,11 @@ async function openPreview(name, body, id = null) {
   const sel = $("#previewVersion"), note = $("#previewNote"), dep = $("#previewDeployBox");
   if (dep) { dep.classList.add("hidden"); dep.innerHTML = ""; }
   if (sel) sel.innerHTML = "";
+  // Show modal IMMEDIATELY (was invisible until fetches finished)
+  if (modal.classList.contains("hidden")) previewOpener = document.activeElement;
+  modal.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  if (note) note.textContent = "Loading preview…";
   if (id) {
     try {
       const r = await api(`/api/artifacts/${encodeURIComponent(id)}`);
@@ -578,13 +584,11 @@ async function openPreview(name, body, id = null) {
   setBtn("#previewClose", true, "");
   const reasonEl = $("#previewReason");
   if (reasonEl) reasonEl.textContent = [...new Set(reasons)].join(" ");
-  if (modal.classList.contains("hidden")) previewOpener = document.activeElement;
-  modal.classList.remove("hidden");
   $("#previewClose")?.focus();
 }
 function closePreview() {
   const modal = $("#previewModal"); if (!modal) return;
-  modal.classList.add("hidden");
+  modal.classList.add("hidden"); document.body.style.overflow = "";
   const frame = $("#previewFrame"); if (frame) frame.removeAttribute("srcdoc");
   previewArtifact = null;
   if (previewOpener?.isConnected) previewOpener.focus(); previewOpener = null;
