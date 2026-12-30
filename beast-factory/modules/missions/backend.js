@@ -41,7 +41,7 @@ export function nextProviderRetryModel(lastModelId) {
   const i = PROVIDER_RETRY_MODELS.indexOf(lastModelId);
   return i < 0 ? PROVIDER_RETRY_MODELS[0] : PROVIDER_RETRY_MODELS[(i + 1) % PROVIDER_RETRY_MODELS.length];
 }
-const STRUCTURED_KINDS = ["503", "timeout", "429-short", "429"];
+const STRUCTURED_KINDS = ["503", "timeout", "429-short", "429", "429-perday", "input-limit"];
 export const isVerifyReject = (m) => Boolean(m?.verifyRejectedAt)
   || /^verification failed/i.test(String(m?.blockedReason || ""))
   || /^repair round:/i.test(String(m?.blockedReason || ""));
@@ -63,14 +63,17 @@ export function recoveryEligible(m, { now = Date.now() } = {}) {
   if (isVerifyReject(m)) return false;
   const pf = m.providerFailure;
   let structured = Boolean(pf && STRUCTURED_KINDS.includes(pf.kind));
-  if (structured && pf.kind === "429" && rc >= 3) structured = false; // only 429-short ladders
+  // Round-3: a 429/input-limit on one builder must rotate to a different
+  // fallback within the same bounded ladder; it is not a manual-Reclaim
+  // dead end at request 3. PerDay still never retries the SAME model:
+  // requeue/provider routing switches model, and the hard cap remains.
   const legacyReason = String(m.blockedReason || "");
   const legacy429 = /Gemini API 429\b/.test(legacyReason) && !/PerDay|per[- ]day/i.test(legacyReason);
   const legacyExactProvider = /^model request failed: Gemini API (503|429)\b/.test(legacyReason)
     && !/PerDay|per[- ]day/i.test(legacyReason);
   const legacy = legacyExactProvider || (rc < 3 && (isProviderFailure(legacyReason) || legacy429));
   if (!structured && !legacy) return false;
-  if (rc >= 3 && m.nextRetryAt && now < Date.parse(m.nextRetryAt)) return false; // in backoff
+  if (rc >= 2 && m.nextRetryAt && now < Date.parse(m.nextRetryAt)) return false; // visible queue/backoff
   return true;
 }
 // True when a structured provider block is simply waiting out its backoff
@@ -102,14 +105,19 @@ export function workerRepairEligible(m) {
 // 6/7). Running has no superseded edge: in-flight work is never cut.
 // Planning/lease resume helpers (audit P0-4): a mission still being planned
 // (submission.state=planning, no plan) must never be claimed/run unplanned;
-// stale planning (>90s: planner function died) is replanned by the server
+// stale planning (>65s: planner function died) is replanned by the server
 // before run. A running mission whose lease expired is reclaimable.
-export const PLANNING_STALE_MS = 90_000;
+export const PLANNING_STALE_MS = 65_000; // 55s planner window + 10s grace; 90s made 3 dead windows ~5min
 export const isPlanningMission = (m) => m?.submission?.state === "planning" && !m?.plan;
 export const isStalePlanning = (m, now = Date.now()) => isPlanningMission(m)
   && now - (Date.parse(m.submission?.at || "") || 0) >= PLANNING_STALE_MS;
-export const isLeaseExpired = (m, now = Date.now()) => m?.status === "running"
-  && (!m.lease || !(m.lease.expiresAt >= now));
+export const LEASE_HEARTBEAT_STALE_MS = 75_000;
+export const isLeaseLive = (m, now = Date.now()) => {
+  const heartbeatAt = Number(m?.lease?.heartbeatAt || m?.lease?.claimedAt || 0);
+  return Boolean(m?.status === "running" && m.lease && Number(m.lease.expiresAt) >= now
+    && (!heartbeatAt || heartbeatAt >= now - LEASE_HEARTBEAT_STALE_MS));
+};
+export const isLeaseExpired = (m, now = Date.now()) => m?.status === "running" && !isLeaseLive(m, now);
 // Supervisor roots coordinate; they spend no model call. Counting their
 // leases toward the worker parallel cap let old stuck roots starve a
 // fresh task's children (round-2 rerun). Actual worker/child missions
@@ -118,7 +126,7 @@ export const isCoordinationRoot = (m) => Boolean(m && !m.parentMissionId
   && (m.orchestration?.steps?.length || String(m.lease?.owner || "").startsWith("main-office:orchestrator")));
 export const runningWorkCount = (missions, now = Date.now(), excludeIds = new Set()) => missions.filter((m) =>
   !excludeIds.has(m.id) && !isCoordinationRoot(m)
-  && m.status === "running" && m.lease?.expiresAt >= now).length;
+  && isLeaseLive(m, now)).length;
 const TRANSITIONS = { queued: ["running", "blocked", "superseded"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed", "superseded"], blocked: ["queued", "superseded"], failed: ["queued", "superseded"], done: [], superseded: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
@@ -337,11 +345,16 @@ export class Engine {
       (!projectId || m.projectId === projectId) &&
       !this.inFlight.has(m.id) &&
       !isPlanningMission(m) && // never run unplanned; stale planning is replanned first (server)
-      (m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now))));
+      (m.status === "queued" || (m.status === "running" && !isLeaseLive(m, now))))
+      // Fresh-task isolation: newest queued work first; old stuck/expired
+      // cards cannot monopolize every auto-resume window.
+      .sort((a, b) => (a.status === b.status ? 0 : a.status === "queued" ? -1 : 1)
+        || Math.floor(Date.parse(b.createdAt || 0) / 300000) - Math.floor(Date.parse(a.createdAt || 0) / 300000)
+        || String(a.createdAt || "").localeCompare(String(b.createdAt || ""))); // fresh bucket first, FIFO inside it
     // Code Factory is sole writer: never two running code missions per project.
     for (const m of candidates) {
       if (m.factory === "code" && m.projectId) {
-        const other = this.store.all("missions", (x) => x.id !== m.id && x.factory === "code" && x.projectId === m.projectId && x.status === "running" && x.lease?.expiresAt >= now)[0];
+        const other = this.store.all("missions", (x) => x.id !== m.id && x.factory === "code" && x.projectId === m.projectId && isLeaseLive(x, now))[0];
         if (other) continue;
       }
       const resumed = m.status === "running";
@@ -369,9 +382,9 @@ export class Engine {
       new Set([m.id, m.parentMissionId, m.rootMissionId].filter(Boolean)));
     if (!ignoreParallelCap && runningOthers >= AUTONOMY_CAPS.maxParallel) return null;
     if (isPlanningMission(m)) return null; // plan-first, never unplanned
-    if (!(m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now)))) return null;
+    if (!(m.status === "queued" || (m.status === "running" && !isLeaseLive(m, now)))) return null;
     if (m.factory === "code" && m.projectId) {
-      const other = this.store.all("missions", (x) => x.id !== m.id && x.factory === "code" && x.projectId === m.projectId && x.status === "running" && x.lease?.expiresAt >= now)[0];
+      const other = this.store.all("missions", (x) => x.id !== m.id && x.factory === "code" && x.projectId === m.projectId && isLeaseLive(x, now))[0];
       if (other) return null;
     }
     const resumed = m.status === "running";
@@ -482,8 +495,10 @@ export class Engine {
     const rc = m.requestCount || 0;
     const pf = providerFailure && STRUCTURED_KINDS.includes(providerFailure.kind)
       ? { ...providerFailure, at: new Date(now).toISOString(), requestCount: rc } : null;
-    const nextRetryAt = pf && rc >= 3 && rc < PROVIDER_RETRY_CAP && pf.kind !== "429"
-      ? new Date(now + providerRetryDelayMs(Math.max(m.providerRetryCount || 1, 1), random)).toISOString() : null;
+    const retryDelayMs = pf?.retryDelaySec ? Math.min(900000, Math.max(5000, pf.retryDelaySec * 1000)) : null;
+    const nextRetryAt = pf && rc >= 2 && rc < PROVIDER_RETRY_CAP
+      && (rc >= 3 || ["429", "429-short", "429-perday", "input-limit"].includes(pf.kind))
+      ? new Date(now + (retryDelayMs || providerRetryDelayMs(Math.max(m.providerRetryCount || 1, 1), random))).toISOString() : null;
     return this.transition(m, "blocked", { blockedReason: reason, lease: null,
       providerFailure: pf, nextRetryAt, workerBlocked: workerBlocked || null,
       // A NEW provider/worker block supersedes an old verify-reject stamp:
