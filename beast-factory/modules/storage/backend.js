@@ -242,13 +242,59 @@ function mergeRecord(baseRec, localRec, remoteRec) {
         out[k] = clone(out.status === "running" ? (l || r) : null);
       } else if ((l.fence || 0) !== (r.fence || 0)) {
         out[k] = clone((l.fence || 0) > (r.fence || 0) ? l : r); // newer attempt fences older
+      } else if ((l.claimedAt || 0) !== (r.claimedAt || 0)) {
+        out[k] = clone((l.claimedAt || 0) < (r.claimedAt || 0) ? l : r); // same attempt: first claim wins
       } else {
-        out[k] = clone((l.claimedAt || l.heartbeatAt || 0) <= (r.claimedAt || r.heartbeatAt || 0) ? l : r); // same attempt: first claim wins
+        // Same claim: later heartbeat wins — including a deliberate
+        // pause-shortened lease (heartbeatAt=now, expiresAt=now+5s),
+        // which a stale 600s heartbeat must not resurrect.
+        out[k] = clone((l.heartbeatAt || 0) >= (r.heartbeatAt || 0) ? l : r);
       }
     }
+    else if (k === "orchestration" && l && r) out[k] = mergeOrchestration(l, r);
     else if (k === "updatedAt") out[k] = String(l) >= String(r) ? l : r;
     else out[k] = clone(String(localRec.updatedAt || "") >= String(remoteRec.updatedAt || "") ? l : r);
   }
+  return out;
+}
+
+// Orchestration is ONE object field: wholesale updatedAt-wins let a stale
+// supervisor window regress done steps to pending after reload (live
+// preliminary chai 5/5 -> steps reset). Merge monotonically instead:
+// done steps never regress, counters/rev take max, history unions,
+// artifact bodies union by name+size (longer body kept per name+step).
+const STEP_RANK = { pending: 0, running: 1, failed: 2, done: 3 };
+const ORCH_RANK = { running: 0, awaiting_approval: 1, blocked: 2, done: 3 };
+function mergeOrchestration(l, r) {
+  const newer = String(l.finishedAt || "") >= String(r.finishedAt || "") ? l : r;
+  const out = clone((l.rev || 0) >= (r.rev || 0) ? l : r);
+  out.rev = Math.max(l.rev || 0, r.rev || 0);
+  out.state = (ORCH_RANK[l.state] ?? 0) >= (ORCH_RANK[r.state] ?? 0) ? l.state : r.state;
+  for (const f of ["modelCalls", "repairs", "activeMs", "resumeCount", "gateRepairRounds"])
+    out[f] = Math.max(l[f] || 0, r[f] || 0);
+  out.history = unionArrays(r.history, l.history);
+  out.skillsLoaded = [...new Set([...(r.skillsLoaded || []), ...(l.skillsLoaded || [])])];
+  const byN = new Map();
+  for (const st of [...(r.steps || []), ...(l.steps || [])]) {
+    const prev = byN.get(st.n);
+    if (!prev) { byN.set(st.n, clone(st)); continue; }
+    const win = (STEP_RANK[st.status] ?? 0) > (STEP_RANK[prev.status] ?? 0) ? st
+      : (STEP_RANK[st.status] ?? 0) < (STEP_RANK[prev.status] ?? 0) ? prev
+      : (st.attempts || 0) >= (prev.attempts || 0) ? st : prev;
+    const merged = clone(win);
+    merged.attempts = Math.max(st.attempts || 0, prev.attempts || 0);
+    const bodies = new Map();
+    for (const b of [...(prev.artifactBodies || []), ...(st.artifactBodies || [])]) {
+      const key = `${b.name}:${b.step || ""}`;
+      if (!bodies.has(key) || String(b.content || "").length > String(bodies.get(key).content || "").length)
+        bodies.set(key, clone(b));
+    }
+    merged.artifactBodies = [...bodies.values()];
+    if (merged.status === "done") merged.error = null;
+    byN.set(st.n, merged);
+  }
+  out.steps = [...byN.values()].sort((a, b) => a.n - b.n);
+  if (out.state === "done") out.finishedAt = newer.finishedAt || out.finishedAt;
   return out;
 }
 function dedupeCollection(coll, rows) {
