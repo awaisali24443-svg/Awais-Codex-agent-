@@ -283,7 +283,7 @@ export const isQuotaDbError = (e) =>
 export class NeonStore extends Store {
   // per-table shadow (strangler): see per-table.js, flag BEAST_PER_TABLE=shadow
   constructor(databaseUrl, { fetchImpl = fetch, fallbackPath = null, now = () => Date.now(),
-    probeMs = 60000, refreshTtlMs = 1500, coalesceMs = 300 } = {}) {
+    probeMs = 60000, refreshTtlMs = 4000, coalesceMs = 800 } = {}) {
     super(null);
     this.kind = "postgres";
     this.databaseUrl = databaseUrl;
@@ -307,6 +307,8 @@ export class NeonStore extends Store {
     this.wroteSinceRefresh = false;
     this.saveTimer = null;
     this.lastFallbackWriteAt = 0;
+    this.shadowBase = null; // last snapshot the per-table shadow confirmed
+    this.shadowError = null; this.shadowResult = null;
     this.fallbackLoaded = false;
   }
 
@@ -481,7 +483,13 @@ export class NeonStore extends Store {
       if (rows.length) {
         if (process.env.BEAST_PER_TABLE === "shadow") {
           try { const { shadowSync } = await import("./per-table.js");
-            this.shadowResult = await shadowSync(this, this.base, snapshot);
+            // Diff against the last CONFIRMED shadow snapshot, not the
+            // document base: a failed shadow previously advanced base
+            // anyway, so those records were never re-sent and parity
+            // could never pass. Failure keeps shadowBase -> next
+            // persist retries the same diff (batched, quota-cheap).
+            this.shadowResult = await shadowSync(this, this.shadowBase ?? this.base, snapshot);
+            this.shadowBase = snapshot; this.shadowError = null;
           } catch (e) { this.shadowError = redactDbError(e, this.databaseUrl); } // shadow never breaks main write
         }
         this.version = Number(rows[0].version);
