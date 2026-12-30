@@ -304,7 +304,13 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       const child = s.childMissionId ? store.get("missions", s.childMissionId) : null;
       const childRunning = isLeaseLive(child, nowMs());
       if (!childRunning && !engine.inFlight?.has(child?.id)) {
-        s.status = "pending"; if (s.attempts > 0 && child?.status !== "blocked" && child?.status !== "failed") s.attempts--;
+        // Sandbox/queued/provider child is resumable: keep its identity so
+        // runStep polls/requeues THAT child instead of creating an orphan.
+        s.resumeChildId = child && ["queued", "running", "blocked", "failed"].includes(child.status)
+          && (child.antigravity?.interactionId || child.status === "queued" || recoveryEligible(child, { now: nowMs() }))
+          ? child.id : null;
+        s.status = "pending";
+        if (!s.resumeChildId && s.attempts > 0 && child?.status !== "blocked" && child?.status !== "failed") s.attempts--;
       }
     }
     const ready = readySteps(steps);
@@ -355,7 +361,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     }
     // One wave: ready steps in parallel, capped. Root lease counts toward
     // the studio cap, so children get maxParallel-1 slots when root runs.
-    const wave = selectWaveSingleWriter(ready.filter((s) => !s.requiresApproval || s.approved), Math.max(1, Math.min(ORCH_CAPS.maxParallel - 1, orch.effort?.maxParallel || 3))); // root lease + file locks
+    const wave = selectWaveSingleWriter(ready.filter((s) => !s.requiresApproval || s.approved), Math.max(1, Math.min(ORCH_CAPS.maxParallel, orch.effort?.maxParallel || 3))); // root is coordination, not a worker slot
     if (wave.length > 1) event("orchestration_wave", { steps: wave.map((s) => s.n).join(","), owners: wave.map((s) => s.owner).join(",") });
     const waveResults = await Promise.all(wave.map((step) => runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline, nowMs })));
     save();
@@ -514,7 +520,10 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
     const contract = validateDispatch(packet);
     if (!contract.ok) { step.status = "failed"; step.error = `dispatch contract invalid: ${contract.errors.join(", ")}`; save(); return; }
     step.dispatch = packet;
-    step.attempts++; step.status = "running"; step.startedAt = now(); save();
+    const resumeChild = step.resumeChildId ? store.get("missions", step.resumeChildId) : null;
+    const reusingChild = Boolean(resumeChild && ["queued", "running", "blocked", "failed"].includes(resumeChild.status));
+    if (!reusingChild) step.attempts++;
+    step.status = "running"; step.startedAt = step.startedAt || now(); save();
     const spanStart = Date.now();
     // Skill Loader per step: max 2 orchestration skills, logged, sanitized.
     let loaded = [];
@@ -524,26 +533,34 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
     const guidance = skillGuidanceBlock(loaded);
     const repairNote = step.attempts > 1
       ? `\n\nREPAIR ROUND ${step.attempts - 1}/${ORCH_CAPS.repairCap} — previous attempt failed: ${cap(step.error, 800)}\nFix exactly that; do not repeat the same failure.` : "";
-    const created = engine.createMission({
-      factory: step.owner, kind: "team-service",
-      title: `Step ${step.n}: ${step.title}`.slice(0, 200),
-      objective: `${step.title}. ${step.detail}`.slice(0, 4000),
-      context: (handoffContext(root, step, orch.steps) + repairNote + (guidance ? `\n\n${guidance}` : "")).slice(0, 20000),
-      parentMissionId: root.id, rootMissionId: root.id, teamDepth: 1,
-      teamService: `orchestration.step-${step.n}`,
-      idempotencyKey: `orch:${root.id}:step${step.n}:attempt${step.attempts}:provider${step.providerAttempts || 0}`,
-    });
-    const child = created.mission;
-    step.childMissionId = child.id; save();
-    event("orchestration_step_dispatched", { step: step.n, owner: step.owner, childMissionId: child.id,
-      attempt: step.attempts, skills: step.loadedSkills.join(",") });
+    let child = reusingChild ? resumeChild : null;
+    if (child && ["blocked", "failed"].includes(child.status) && recoveryEligible(child, { now: nowMs() })) {
+      try { child = engine.requeueMission(child.id, { now: nowMs() }); } catch {}
+    }
+    if (!child) {
+      const created = engine.createMission({
+        factory: step.owner, kind: "team-service",
+        title: `Step ${step.n}: ${step.title}`.slice(0, 200),
+        objective: `${step.title}. ${step.detail}`.slice(0, 4000),
+        context: (handoffContext(root, step, orch.steps) + repairNote + (guidance ? `\n\n${guidance}` : "")).slice(0, 20000),
+        parentMissionId: root.id, rootMissionId: root.id, teamDepth: 1,
+        teamService: `orchestration.step-${step.n}`,
+        idempotencyKey: `orch:${root.id}:step${step.n}:attempt${step.attempts}:provider${step.providerAttempts || 0}`,
+      });
+      child = created.mission;
+    }
+    step.childMissionId = child.id; step.resumeChildId = null; save();
+    event(reusingChild ? "orchestration_step_resumed_child" : "orchestration_step_dispatched",
+      { step: step.n, owner: step.owner, childMissionId: child.id,
+        attempt: step.attempts, skills: step.loadedSkills.join(",") });
     // Already-finished child (crash-window heal): adopt its evidence.
     let after = store.get("missions", child.id);
     if (!["verify", "done"].includes(after.status)) {
       const claimed = engine.claimMission(child.id, `main-office:orch-${step.n}`);
       if (!claimed) {
-        step.status = "pending"; step.attempts = Math.max(0, step.attempts - 1); // attempt not spent
-        step.error = "child mission could not be claimed yet (parallel cap or lease held) — auto-resume retries shortly";
+        step.status = "pending"; step.resumeChildId = child.id;
+        if (!reusingChild) step.attempts = Math.max(0, step.attempts - 1); // attempt not spent
+        step.error = "child mission could not be claimed yet (parallel cap or lease held) — server supervisor retries shortly";
         event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
         save(); return { waiting: true, reason: "claim_wait" };
       }
