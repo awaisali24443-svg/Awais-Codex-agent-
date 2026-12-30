@@ -989,3 +989,24 @@ Tests 357/357.
   sandbox repo-wide editing/PR review (Devin/Cursor), preview-per-run
   public deploy URL per version (Replit/v0; ours is shareable /preview
   on own domain), Code sandbox step itself still minutes (Antigravity).
+
+## Postgres 402 quota fallback 2026-12-30 (urgent, live outage)
+- Live: Neon free quota exceeded, every request 503 (healthz/api/state).
+  Burn cause: whole-document store — refresh() SELECTed the full doc on
+  EVERY request (incl. 1s UI polls), save() UPDATEed the full doc per
+  insert/update/log/thinking tick, ready() ran CREATE+INSERT+SELECT per
+  cold start.
+- Fix: degraded fallback on 402 — serve cache + /tmp JSON snapshot
+  (BEAST_FALLBACK_DATA override), writes keep landing there, Neon probed
+  with backoff 60s->10m cap (no hammering), recovery MERGES fallback
+  edits onto remote (snapshot is merge base; never clobbers). Health/
+  state/UI banner disclose postgres-degraded-fallback; non-quota DB
+  errors stay honest 503. Limit: fallback is per-instance; cold start
+  in outage may start empty/snapshot, peers don't see writes till merge.
+- Burn cuts: refresh = version-only SELECT, throttled 1.5s (write since
+  refresh forces real check for claim/quota arbitration), no flush on
+  poll; save bursts coalesce 300ms into one UPDATE (flush forces);
+  ready = 1 SELECT happy path, create/seed only if absent.
+- Real cure still owner's: Neon plan/quota reset or new DATABASE_URL;
+  fallback keeps app alive, it does not restore durable storage.
+- Tests 383/383.
