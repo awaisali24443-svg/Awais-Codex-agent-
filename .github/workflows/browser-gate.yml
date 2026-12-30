@@ -4,17 +4,27 @@
 # .github/workflows/browser-gate.yml at repo root; paths below assume that.
 name: WAIS Browser Gate
 on: [push, pull_request]
+concurrency:
+  group: browser-gate-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   browser-gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults: { run: { working-directory: beast-factory } }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 20 }
+      # Unit suite FIRST, before Playwright exists, and with the gate
+      # explicitly off: orchestration tests must not launch Chromium.
+      # (2026-12-30 run 52779078069 failed exactly here: playwright was
+      # installed first, then npm test went red while root CI was green.)
+      - name: Unit tests (browser gate off, deterministic)
+        run: npm test
+        env: { BEAST_BROWSER_GATE: "off" }
       - run: npm install --no-save playwright@^1.49.0
       - run: npx playwright install --with-deps chromium
-      - run: npm test
       - name: Browser-test a known-good page (dialog included)
         run: |
           cat > /tmp/good.html <<'HTML'
@@ -28,3 +38,17 @@ jobs:
           </body></html>
           HTML
           node scripts/browser-gate.mjs /tmp/good.html
+      - name: Browser-test a known-bad page (must be caught)
+        run: |
+          cat > /tmp/bad.html <<'HTML'
+          <!doctype html><html lang="en"><head><meta charset="utf-8">
+          <meta name="viewport" content="width=device-width,initial-scale=1">
+          <title>Bad</title></head>
+          <body><h1>Bad page with enough visible text to not be blank</h1>
+          <script>throw new Error("boom from bad page")</script>
+          </body></html>
+          HTML
+          if node scripts/browser-gate.mjs /tmp/bad.html; then
+            echo "ERROR: bad page passed the browser gate" >&2; exit 1
+          fi
+          echo "bad page correctly blocked"
