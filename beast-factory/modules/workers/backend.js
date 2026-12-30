@@ -111,6 +111,11 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   }
   // BF-01: cross-instance claim gate before spending anything.
   const confirmed = await engine.confirmClaim(mission.id, mission.lease?.token);
+  if (!confirmed && store.degraded) {
+    const cur = store.get("missions", mission.id);
+    if (cur?.status === "running") { try { engine.transition(cur, "queued", { lease: null }); } catch {} }
+    return { ok: false, reason: "storage_wait", detail: "Postgres is temporarily unavailable — claim was not durable, so no model call was made; server supervisor retries after the storage probe", mission: store.get("missions", mission.id) };
+  }
   if (!confirmed) return { ok: false, reason: "claim_lost", detail: "another instance won this mission claim — no model call made" };
   mission = confirmed;
   let selected = resolveModel(store, { factory: mission.factory, mission }, env);
@@ -187,7 +192,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   // call so even a failed call is counted honestly; no follow-up calls.
   engine.recordRequest(mission.id, { mock: false, model, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber });
   engine.dispatchQuota(mission); // reserved -> dispatched before the call goes out
-  const beat = setInterval(() => { try { engine.heartbeat(mission.id, workerId); } catch {} }, 30000);
+  const beat = setInterval(() => { try { engine.heartbeat(mission.id, workerId); } catch {} }, 20000); // coalesced save persists; no whole-doc flush per beat
   try {
     if (selected.engine === "antigravity") {
       let interaction;
