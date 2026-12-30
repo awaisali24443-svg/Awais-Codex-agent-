@@ -435,7 +435,7 @@ function liveThinkingHtml(m) {
 function missionTimeline(m) {
   const o = m.orchestration; if (!o?.steps?.length) return liveThinkingHtml(m);
   const icon = { done: "✓", running: "◐", pending: "○", failed: "✗", blocked: "⏸" };
-  const rows = o.steps.map((st) => `<li class="tl-step tl-${esc(st.status)}"><span class="tl-dot" aria-hidden="true">${icon[st.status] || "○"}</span><span class="tl-main"><strong>${esc(agentName(st.owner))}</strong> · ${esc(st.title)} <small>${esc(st.status)}${st.attempts ? ` · attempt ${st.attempts}` : ""}${st.requiresApproval && !st.approved ? " · approval needed" : ""}</small>${st.summary ? `<span class="tl-summary">${esc(String(st.summary).slice(0, 180))}${String(st.summary).length > 180 ? "…" : ""}</span>` : ""}${st.error ? `<span class="tl-error">${esc(String(st.error).slice(0, 180))}${String(st.error).length > 180 ? "…" : ""}</span>` : ""}</span></li>`).join("");
+  const rows = o.steps.map((st) => `<li class="tl-step tl-${esc(st.status)}"><span class="tl-dot" aria-hidden="true">${icon[st.status] || "○"}</span><span class="tl-main"><strong>${esc(agentName(st.owner))}</strong> · ${esc(st.title)} <small>${esc(st.status)}${st.attempts ? ` · attempt ${st.attempts}` : ""}${st.requiresApproval && !st.approved ? " · approval needed" : ""}</small>${st.progress ? `<span class="tl-summary">⏳ ${esc(st.progress.note || "working")} · polls ${st.progress.polls || 0}</span>` : ""}${st.summary ? `<span class="tl-summary">${esc(String(st.summary).slice(0, 180))}${String(st.summary).length > 180 ? "…" : ""}</span>` : ""}${st.error ? `<span class="tl-error">${esc(String(st.error).slice(0, 180))}${String(st.error).length > 180 ? "…" : ""}</span>` : ""}</span></li>`).join("");
   const stateLabel = { awaiting_approval: "⏸ Waiting for your approval", running: "◐ Team working", done: "✓ Team done", blocked: "✗ Blocked — reason on card" }[o.state] || o.state;
   const doneN = o.steps.filter((x) => x.status === "done").length;
   const started = o.startedAt ? Date.parse(o.startedAt) : null;
@@ -949,7 +949,13 @@ function maybeAutoResume() {
     if (!["running", "blocked"].includes(m.orchestration.state)) return false;
     if (!["running", "blocked", "queued"].includes(m.status)) return false;
     if (m.orchestration.steps.every((st) => st.status === "done")) return false;
-    if (Date.now() - (orchResumeAt.get(m.id) || 0) < 60000) return false;
+    const childPollDue = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
+      && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
+      && !(Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= Date.now()));
+    // Sandbox poll due: resume in ~10s, not after root lease expiry
+    // (~2min idle per 30s poll made a Code step take 25min wall).
+    if (Date.now() - (orchResumeAt.get(m.id) || 0) < (childPollDue ? 10000 : 60000)) return false;
+    if (childPollDue) return true;
     const childDone = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && ["verify", "done", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
     const liveChild = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
