@@ -561,7 +561,10 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           workerBlocker: classifyWorkerBlocker(store, m, env),
           nextRetryAt: m.nextRetryAt || null, providerRetryCount: m.providerRetryCount || 0,
           providerRetryCap: PROVIDER_RETRY_CAP,
-          effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) });
+          // Light poll drops per-mission effectiveModel: the clean front
+          // never reads it, yet it shipped a model descriptor (~15 fields)
+          // for each of up to 200 missions every 2s. Full state keeps it.
+          ...(light ? {} : { effectiveModel: resolveModel(store, { factory: m.factory, mission: m }, env) }) });
         const modelUse = {};
         if (!light) for (const q of store.all("quotaLedger", (x) => x.day === today() && x.status !== "released" && x.modelId)) modelUse[q.modelId] = (modelUse[q.modelId] || 0) + 1;
         return json(res, 200, {
