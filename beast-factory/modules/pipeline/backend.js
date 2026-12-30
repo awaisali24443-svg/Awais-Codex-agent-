@@ -265,7 +265,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
       }
       const planning = projectMissions().find((m) => m.factory === factory && m.status === "queued" && m.submission?.state === "planning" && !m.plan);
       if (planning) {
-        const stale = Date.now() - (Date.parse(planning.submission?.at || "") || 0) >= 90000;
+        const stale = Date.now() - (Date.parse(planning.submission?.at || "") || 0) >= 65000;
         report.steps.push(`waiting: ${factory} mission "${planning.title}" is ${stale ? "stale-planning (planner died) — replan needed, pipeline will not run it unplanned" : "still planning"}`);
         report.nextAction = stale
           ? `Replan [${factory}] "${planning.title}": resubmit the same task or tap Run on its card (plan-first), then Run pipeline again`
