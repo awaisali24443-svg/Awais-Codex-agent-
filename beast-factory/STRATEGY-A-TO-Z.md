@@ -1025,3 +1025,9 @@ Tests 357/357.
   poll 1s->2s (mobile data). Cutover still NOT done: shadow must prove
   parity on production first; whole-document remains source of truth.
 - Tests 386/386.
+
+## 2026-12-30 fallback/history/poll-lease fix (390 tests)
+- Fallback snapshot is MERGED, never replaced/overwritten by a stale cache: missions created before degradation and missions/history only in the snapshot file both survive (no "mission not found" after fallback).
+- Merge never propagates cap-trimming as deletion for append-only history (runLog, missionEvents, checkpoints, artifacts, deployments).
+- /api/state keeps every active mission even outside newest 200.
+- Code sandbox poll lease bounded by poll window + grace (was fixed 120s freeze if function killed mid-poll); UI board keeps loading while sandbox poll runs.
