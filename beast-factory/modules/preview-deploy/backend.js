@@ -65,8 +65,9 @@ export function artifactVersions(store, artifact) {
     deployment: (() => { const d = deploymentsOf(store, v.id).find((x) => x.liveUrl) || deploymentsOf(store, v.id)[0] || null;
       return d ? { status: d.status, liveUrl: d.liveUrl || null, stableUrl: d.stableUrl || null, createdAt: d.createdAt || null } : null; })(),
     isPublished: (() => { const ids = new Set(all.map((x) => x.id));
-      const latest = (store.data.deployments || []).filter((d) => ids.has(d.artifactId) && d.status === "live" && d.liveUrl)
-        .sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)))[0];
+      const latest = (store.data.deployments || []).map((d, i) => [d, i])
+        .filter(([d]) => ids.has(d.artifactId) && d.status === "live" && d.liveUrl)
+        .sort((x, y) => String(y[0].createdAt).localeCompare(String(x[0].createdAt)) || y[1] - x[1])[0]?.[0];
       return Boolean(latest && latest.artifactId === v.id); })(),
     createdAt: v.createdAt || null,
     diff: i === 0 ? "first version" : diffSummary(all[i - 1].content || "", v.content || ""),
@@ -164,8 +165,11 @@ export function exportBundle(store, { missionId = null, projectId = null, artifa
 // ---- deploy ----------------------------------------------------------------
 // Records live on store.data.deployments (array; whole-document store).
 export const deploymentsOf = (store, artifactId) =>
-  (store.data.deployments || []).filter((d) => d.artifactId === artifactId)
-    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  (store.data.deployments || []).map((d, i) => [d, i]).filter(([d]) => d.artifactId === artifactId)
+    // Same-millisecond deploys (CI) tie on createdAt: insertion order is
+    // the real sequence, later record wins.
+    .sort((a, b) => String(b[0].createdAt).localeCompare(String(a[0].createdAt)) || b[1] - a[1])
+    .map(([d]) => d);
 function recordDeploy(store, rec, artifact = null) {
   if (artifact) rec = { stablePath: stablePath(artifact), versionPath: versionPath(artifact), lineageKey: lineageKey(artifact), ...rec };
   if (!Array.isArray(store.data.deployments)) store.data.deployments = [];
