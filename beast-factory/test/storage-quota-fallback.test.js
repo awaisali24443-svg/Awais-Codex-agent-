@@ -144,7 +144,8 @@ test("server quota: healthz/state/mutation serve degraded fallback, disclosed, n
   assert.ok(!health.body.includes("s3cret-pw"));
   const created = await invoke(app, "/api/missions", { method: "POST", headers: { "x-access-key": "k" },
     body: { factory: "research", title: "quota mission", objective: "work during database quota outage" } });
-  assert.equal(created.status, 201);
+  assert.equal(created.status, 202); // saved in fallback; planning pauses before quota spend
+  assert.equal(JSON.parse(created.body).reason, "storage_wait");
   const state = await invoke(app, "/api/state", { headers: { "x-access-key": "k" } });
   assert.equal(state.status, 200);
   const s = JSON.parse(state.body);
