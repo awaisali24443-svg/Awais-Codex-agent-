@@ -28,6 +28,9 @@ export function previewAssert(artifacts=[]) {
     const links=[...body.matchAll(/<a\b[^>]*href=["']([^"']*)["']/gi)].map(m=>m[1]);
     check("link-targets",links.every(h=>h&&h!=="#"&&!/^javascript:/i.test(h)),"dead/unsafe link href (# or javascript:)");
     check("form-submit",!/<form\b/i.test(body)||/<(button|input)[^>]*type=["']submit["']|<button(?![^>]*type=)/i.test(body),"form with no submit control — user stuck");
+    const anchors=links.filter(h=>h.startsWith("#")&&h.length>1).map(h=>h.slice(1));
+    check("anchor-targets",anchors.every(id=>ids.includes(id)),"in-page link points to a missing section id — tap does nothing");
+    check("meta-description",/<meta[^>]+name=["']description["'][^>]+content=["'][^"']{10,}["']/i.test(body),"no meta description — search/share preview weak");
     check("no-placeholder",!/\blorem ipsum\b|TODO:|placeholder text/i.test(body),"placeholder/lorem text left in page");
   }
   return { ok:!findings.some(f=>f.severity==="blocker"), browserRun:false,
