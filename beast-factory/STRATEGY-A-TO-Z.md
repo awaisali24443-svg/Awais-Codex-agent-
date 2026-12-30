@@ -1177,3 +1177,8 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
 - Live: preliminary chai 5/5 steps root running DONE 0, steps reset after reload; Task 1 2/6 Design child unclaimable 13m, menu blank.
 - Fixes: supervisor-exit lease expires immediately + nextResumeAt, unique supervisor owner; all-done/orch-done/claim-wait auto-resume; finalize claim bypasses cap, finalize error recorded -> verify (owner closes DONE); child claim ignores own root, claim-wait pending/attempt unspent; monotonic orchestration merge + lease heartbeat merge; objective-aware blank-menu QA gate + bounded gate-repair (cap 2); queued roots block on budget/no-progress; planner fallback wording honest.
 - Push list + rerun plan: docs/PHASE0-RERUN.md. Not pushed/deployed by this fix round; live rerun count from 0.
+
+## Phase 0 rerun round-2 fix (2026-12-30 night, local, 457/457)
+- Planning died >90s manual Replan, old roots starved fresh task, Playwright executable toast, Gemini 503.
+- Fixes: stale-planning auto-replan priority freshest-first, bounded 3 windows then deterministic fallback, no manual Replan; parallel cap counts worker missions only (coordination roots excluded); browser-gate executable-missing = available:false no throw/toast; planner 503 bounded backoff+jitter + one fast retry; provider-blocked auto-recovery via run-next when due.
+- Push list + rerun: docs/PHASE0-RERUN.md round-2 section. Not pushed/deployed by this fix round.
