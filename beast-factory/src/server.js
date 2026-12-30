@@ -189,15 +189,24 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // for real provider attempts only (quota-cap/no-key throws are not
   // provider failures). 400/401/403 stop the ladder (planner module).
   const planningInFlight = new Set();
-  const MAX_PLANNING_ATTEMPTS = 3; // killed planning windows auto-replan, bounded
+  const MAX_PLANNING_ATTEMPTS = 2; // full ladder once, fast-only retry once, then deterministic (round-3: 3 dead windows took ~5min)
   async function planMission(mission, { requestedFactory = "main-office", objective, context = "" } = {}) {
     if (planningInFlight.has(mission.id)) return { mission: store.get("missions", mission.id) || mission, plan: mission.plan || null, replanned: false, inFlight: true };
     planningInFlight.add(mission.id);
-    const planningAttempt = (mission.submission?.attempt || 0) + 1;
+    // Attempt counting is monotonic against the FRESHEST stored card:
+    // a stale caller/merge must never reset 2/2 back to 1/3 and loop.
+    const storedMission = store.get("missions", mission.id) || mission;
+    if (storedMission.plan?.steps?.length && storedMission.submission?.state === "planned") {
+      planningInFlight.delete(mission.id);
+      return { mission: storedMission, plan: storedMission.plan, replanned: false, inFlight: false };
+    }
+    mission = storedMission;
+    const planningAttempt = Math.max(mission.submission?.attempt || 0, storedMission.submission?.attempt || 0) + 1;
+    const firstPlanningAt = mission.submission?.firstAt || mission.submission?.at || new Date().toISOString();
     try {
-      mission = store.update("missions", mission.id, { submission: { state: "planning", at: new Date().toISOString(),
+      mission = store.update("missions", mission.id, { submission: { state: "planning", at: new Date().toISOString(), firstAt: firstPlanningAt,
         attempt: planningAttempt, maxAttempts: MAX_PLANNING_ATTEMPTS,
-        autoReplan: planningAttempt > 1 } }) || mission;
+        autoReplan: planningAttempt > 1, fastRetry: planningAttempt === MAX_PLANNING_ATTEMPTS } }) || mission;
       try { await store.flush(); } catch {}
       broadcast("mission", mission);
       const planSkills = selectSkills(store, "main-office", objective);
@@ -220,12 +229,14 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           plan = deterministicPlan({ objective, factories: FACTORIES, skills: planSkills, used: "mock", requestedFactory });
         } else if (!key) {
           plan = await planTask({ objective, context, factories: FACTORIES, skills: planSkills, requestedFactory, onAttempt,
-            maxModelCalls: AUTONOMY_CAPS.maxModelCalls,
+            maxModelCalls: planningAttempt > 1 ? 1 : AUTONOMY_CAPS.maxModelCalls,
+            ladder: planningAttempt > 1 ? ["flash-lite-3-5"] : null,
             callModel: async () => { throw new Error("key not configured: set GEMINI_API_KEY on the server (one global key for all factories)"); } });
         } else {
           const startedAt = Date.now();
           plan = await planTask({ objective, context, factories: FACTORIES, skills: planSkills, requestedFactory, onAttempt,
-            maxModelCalls: AUTONOMY_CAPS.maxModelCalls,
+            maxModelCalls: planningAttempt > 1 ? 1 : AUTONOMY_CAPS.maxModelCalls,
+            ladder: planningAttempt > 1 ? ["flash-lite-3-5"] : null,
             callModel: async (modelId, prompt) => {
               const entry = modelById(modelId);
               // Breaker-open planner model: skip instantly (no quota, no
@@ -296,7 +307,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       const nextContext = baseContext ? `${baseContext}\n\n${planNote}`.slice(0, 20000) : planNote.slice(0, 20000);
       const freshMission = store.get("missions", mission.id);
       mission = store.update("missions", mission.id, {
-        plan, submission: { state: "planned", at: new Date().toISOString(), plannerUsed: plan.planner.used,
+        plan, submission: { state: "planned", at: new Date().toISOString(), firstAt: firstPlanningAt, plannerUsed: plan.planner.used,
           attempt: planningAttempt, maxAttempts: MAX_PLANNING_ATTEMPTS, autoReplanned: planningAttempt > 1 },
         ...(freshMission.status === "queued"
           ? { factory: leadFactory, lane: factoryBySlug(leadFactory).lane, context: nextContext } : {}),
@@ -851,7 +862,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           return json(res, 200, { mission: publicMission(existing), deduplicated: true, plan: existing.plan || null });
         }
         let mission = store.update("missions", created.mission.id,
-          { submission: { state: "planning", at: new Date().toISOString(), attempt: 0, maxAttempts: 3 } });
+          { submission: { state: "planning", at: new Date().toISOString(), firstAt: new Date().toISOString(), attempt: 0, maxAttempts: MAX_PLANNING_ATTEMPTS } });
         try { await store.flush(); }
         catch (e) {
           return json(res, 503, { error: `task saved locally but storage write failed: ${redactDbError(e, env.DATABASE_URL)} — retry with the same submission; it will find this task instead of duplicating`,
@@ -868,7 +879,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         if (typeof b.missionId === "string" && b.missionId) {
           let existing = store.get("missions", b.missionId);
           if (existing && isPlanningMission(existing) && !isStalePlanning(existing)) {
-            const detail = "Task is still being planned by Hydrogen — the card is saved. It runs automatically when planning finishes; if planning died, auto-replan starts after 90 seconds with bounded attempts, then deterministic fallback. No manual Replan tap is needed and it never runs unplanned.";
+            const detail = "Task is still being planned by Hydrogen — the card is saved. It runs automatically when planning finishes; if planning died, auto-replan starts after 65 seconds with bounded attempts, then deterministic fallback. No manual Replan tap is needed and it never runs unplanned.";
             return json(res, 409, { ok: false, reason: "planning_in_progress", code: "planning_in_progress", error: detail, detail, mission: publicMission(existing) });
           }
           if (existing && existing.status === "queued" && isStalePlanning(existing) && !planningInFlight.has(existing.id)) {
