@@ -6,49 +6,41 @@ import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP, isPlanningMission,
 import { createAntigravityInteraction, pollAntigravityInteraction, summarizeSteps, interactionOutputText, interactionState, ANTIGRAVITY_AGENT_ID } from "../antigravity/backend.js";
 export { encryptSecret, decryptSecret, resolveApiKey } from "../auth-vault/backend.js";
 import { redactSecrets } from "../security/backend.js";
+import { streamGemini } from "../thinking/backend.js";
 import { createServiceRequest } from "../team-bus/backend.js";
 import { circuitState, recordProviderOutcome, appendMissionEvent } from "../reliability/backend.js";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export { buildPrompt, UPSTREAM_DEPENDENCIES, buildUpstreamArtifacts, formatUpstreamContext, buildContextPack, validateEvidence, parseEvidence, rawReplySnippet } from "../evidence/backend.js";
 export { ANTIGRAVITY_AGENT_ID, summarizeSteps, interactionOutputText, interactionState, createAntigravityInteraction, pollAntigravityInteraction, ANTIGRAVITY_FILES_VARIANTS, downloadAntigravityFiles } from "../antigravity/backend.js";
 // ---- model call ------------------------------------------------------------
-export async function callGemini({ apiKey, model, pack, fetchImpl = fetch, timeoutMs = 40000 }) {
+export async function callGemini({ apiKey, model, pack, fetchImpl = fetch, timeoutMs = 45000, onThought = null }) {
   const prompt = buildPrompt(pack);
-  const res = await fetchImpl(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-goog-api-key": apiKey },
-    // Structured JSON output (fix round 4: Study blocked live 2026-12-25 on
-    // a non-JSON reply). responseMimeType only, no responseSchema: schema
-    // support varies across the catalogue (Gemma / new Helium-Hydrogen), and
-    // a schema rejection would burn the mission's one request. The prompt
-    // contract + parseEvidence + validateEvidence carry the shape instead.
-    body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { temperature: 0.4, responseMimeType: "application/json" } }),
-    // Fail honestly inside the 60s serverless window instead of hanging
-    // until the function is killed with the mission stuck in "running".
-    signal: AbortSignal.timeout(Math.max(1000, Math.min(50000, timeoutMs))), // budget: first call + recovery must fit 60s window
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    const e = new Error(`Gemini API ${res.status}: ${text.slice(0, 300)}`);
-    e.status = res.status;
-    // Structured retry metadata (Google troubleshooting: backoff+jitter,
-    // transient only): Retry-After header, retryDelay + quotaId in body.
-    const headerRetry = Number(res.headers?.get?.("retry-after"));
-    const bodyRetry = text.match(/retryDelay"?\s*[:=]\s*"?([0-9.]+)s/i)?.[1];
-    e.retryAfterSec = Number.isFinite(headerRetry) && headerRetry > 0 ? headerRetry : null;
-    e.retryDelaySec = bodyRetry ? Number(bodyRetry) : e.retryAfterSec;
-    e.quotaId = text.match(/quotaId"?\s*[:=]\s*"?([A-Za-z0-9_.-]+)/i)?.[1] || null;
-    e.perDayQuota = /PerDay|per[- ]day/i.test(text) || /PerDay/i.test(e.quotaId || "");
-    throw e;
-  }
-  const json = await res.json();
-  const text = json.candidates?.[0]?.content?.parts?.map((p) => p.text).join("") || "";
-  // Usage metadata when provider sends it (ledger honesty; never invented).
-  if (json.usageMetadata) callGemini.lastUsage = { promptTokens: json.usageMetadata.promptTokenCount || null, outputTokens: json.usageMetadata.candidatesTokenCount || null, totalTokens: json.usageMetadata.totalTokenCount || null };
+  // Streaming + HIGH thinking for Helium/Hydrogen (owner order: never
+  // lower thinking; show thought summaries live instead). Idle timeout
+  // resets per chunk inside streamGemini.
+  const { text, usage } = await streamGemini({ apiKey, model, prompt, fetchImpl,
+    timeoutMs: Math.max(1000, Math.min(50000, timeoutMs)), onThought,
+    generationConfig: { responseMimeType: "application/json" } });
+  if (usage) callGemini.lastUsage = { promptTokens: usage.promptTokenCount || null, outputTokens: usage.candidatesTokenCount || null, totalTokens: usage.totalTokenCount || null };
   return text;
 }
 
 
+// Persist thought summaries on the mission (throttled flush) so the
+// card timeline shows live thinking via the normal state poll.
+export function liveThinkingWriter(engine, missionId, model) {
+  let last = 0;
+  return (thought) => {
+    const now = Date.now();
+    if (now - last < 1500) return;
+    last = now;
+    try {
+      engine.store.update("missions", missionId, { liveThinking: {
+        model, text: String(thought).slice(-4000), at: new Date().toISOString(), live: true } });
+      engine.store.flush?.().catch(() => {});
+    } catch {}
+  };
+}
 export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always labelled
   return {
     status: "done", mock: true,
@@ -167,7 +159,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       return await pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, firstInteraction: interaction });
     }
     let text;
-    try { text = await callGemini({ apiKey: key, model, pack, fetchImpl, timeoutMs: Math.min(40000, deadline - Date.now() - 15000) }); }
+    try { text = await callGemini({ apiKey: key, model, pack, fetchImpl, timeoutMs: Math.min(45000, deadline - Date.now() - 8000), onThought: liveThinkingWriter(engine, mission.id, model) }); }
     catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model", env, deadline, sleepImpl, random, now }); }
     const evidence = parseEvidence(text);
     if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, `model reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
@@ -251,7 +243,7 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   store.log("mission.autoRecovery", { missionId: mission.id, ...autoRecovery });
   engine.checkpoint(mission.id, "auto-recovery", autoRecovery);
   let text;
-  try { text = await callGemini({ apiKey: key, model: fallback.apiModel, pack, fetchImpl, timeoutMs: deadline - Date.now() - 5000 }); }
+  try { text = await callGemini({ apiKey: key, model: fallback.apiModel, pack, fetchImpl, timeoutMs: deadline - Date.now() - 5000, onThought: liveThinkingWriter(engine, mission.id, fallback.apiModel) }); }
   catch (e2) {
     if (classifyProviderError(e2)) recordProviderOutcome(store, fallback.modelId, false, now()); // breaker sees fallback failure
     engine.spendQuota(mission);
