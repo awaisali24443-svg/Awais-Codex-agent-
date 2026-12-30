@@ -124,9 +124,18 @@ export const isLeaseExpired = (m, now = Date.now()) => m?.status === "running" &
 // still count, so the studio cap remains a real model-work cap.
 export const isCoordinationRoot = (m) => Boolean(m && !m.parentMissionId
   && (m.orchestration?.steps?.length || String(m.lease?.owner || "").startsWith("main-office:orchestrator")));
-export const runningWorkCount = (missions, now = Date.now(), excludeIds = new Set()) => missions.filter((m) =>
-  !excludeIds.has(m.id) && !isCoordinationRoot(m)
-  && isLeaseLive(m, now)).length;
+export const runningWorkCount = (missions, now = Date.now(), excludeIds = new Set()) => {
+  const archivedRoots = new Set(missions.filter((m) => m.archivedAt).map((m) => m.id));
+  return missions.filter((m) => {
+    if (excludeIds.has(m.id) || isCoordinationRoot(m) || m.archivedAt) return false;
+    if (archivedRoots.has(m.rootMissionId) || archivedRoots.has(m.parentMissionId)) return false;
+    // A sandbox child nobody has polled for 90s is resumable work, not a
+    // live parallel worker: counting it starved the fresh child on Railway.
+    const lastPoll = Date.parse(m.antigravity?.lastPolledAt || "") || 0;
+    if (m.antigravity?.interactionId && lastPoll && now - lastPoll >= 90000) return false;
+    return isLeaseLive(m, now);
+  }).length;
+};
 const TRANSITIONS = { queued: ["running", "blocked", "superseded"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed", "superseded"], blocked: ["queued", "superseded"], failed: ["queued", "superseded"], done: [], superseded: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
