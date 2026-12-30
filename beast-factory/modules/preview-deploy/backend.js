@@ -33,6 +33,25 @@ export function exportFilename(a) {
 export const sameLineage = (x, artifact) => x.name === artifact.name
   && (artifact.missionId ? x.missionId === artifact.missionId
     : !x.missionId && (x.projectId || null) === (artifact.projectId || null));
+// Stable lineage identity: same mission/project + name across versions.
+// Gives Replit-style URLs: /app/<key> = latest deployed-or-newest body,
+// /app/<key>/v/<n> = immutable exact version. Key is a hash, never raw ids.
+export const lineageKey = (a) => createHash("sha256")
+  .update(`${a?.missionId || a?.projectId || "solo"}|${a?.name || ""}`).digest("hex").slice(0, 16);
+export const stablePath = (a) => `/app/${lineageKey(a)}`;
+export const versionPath = (a) => `/app/${lineageKey(a)}/v/${a?.version || 1}`;
+export function resolveLineage(store, key, version = null) {
+  const all = store.all("artifacts", (x) => lineageKey(x) === key && hasBody(x))
+    .sort((x, y) => (y.version || 1) - (x.version || 1)
+      || String(y.createdAt || "").localeCompare(String(x.createdAt || "")));
+  if (!all.length) return null;
+  if (version != null) return all.find((x) => (x.version || 1) === Number(version)) || null;
+  // Stable URL serves latest DEPLOYED version when one exists (deploy is
+  // the publish act); otherwise newest body, labelled by caller header.
+  const deployedIds = new Set((store.data.deployments || [])
+    .filter((d) => d.status === "live" && d.liveUrl).map((d) => d.artifactId));
+  return all.find((x) => deployedIds.has(x.id)) || all[0];
+}
 export function artifactVersions(store, artifact) {
   const all = store.all("artifacts", (x) => sameLineage(x, artifact))
     .sort((x, y) => (x.version || 1) - (y.version || 1)
@@ -41,6 +60,14 @@ export function artifactVersions(store, artifact) {
     id: v.id, version: v.version || i + 1, bytes: v.bytes ?? Buffer.byteLength(v.content || ""),
     size: formatBytes(v.bytes ?? Buffer.byteLength(v.content || "")),
     summary: v.summary || "", summaryOnly: !hasBody(v), sha256: v.sha256,
+    previewPath: hasBody(v) ? `/preview/${v.id}` : null,
+    stablePath: stablePath(v), versionPath: hasBody(v) ? versionPath(v) : null,
+    deployment: (() => { const d = deploymentsOf(store, v.id).find((x) => x.liveUrl) || deploymentsOf(store, v.id)[0] || null;
+      return d ? { status: d.status, liveUrl: d.liveUrl || null, stableUrl: d.stableUrl || null, createdAt: d.createdAt || null } : null; })(),
+    isPublished: (() => { const ids = new Set(all.map((x) => x.id));
+      const latest = (store.data.deployments || []).filter((d) => ids.has(d.artifactId) && d.status === "live" && d.liveUrl)
+        .sort((x, y) => String(y.createdAt).localeCompare(String(x.createdAt)))[0];
+      return Boolean(latest && latest.artifactId === v.id); })(),
     createdAt: v.createdAt || null,
     diff: i === 0 ? "first version" : diffSummary(all[i - 1].content || "", v.content || ""),
   }));
@@ -139,7 +166,8 @@ export function exportBundle(store, { missionId = null, projectId = null, artifa
 export const deploymentsOf = (store, artifactId) =>
   (store.data.deployments || []).filter((d) => d.artifactId === artifactId)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-function recordDeploy(store, rec) {
+function recordDeploy(store, rec, artifact = null) {
+  if (artifact) rec = { stablePath: stablePath(artifact), versionPath: versionPath(artifact), lineageKey: lineageKey(artifact), ...rec };
   if (!Array.isArray(store.data.deployments)) store.data.deployments = [];
   const full = { liveUrl: null, logs: [], ...rec };
   // deployments is a real collection now: store.insert gives id/createdAt
@@ -156,8 +184,8 @@ function recordDeploy(store, rec) {
 // wais-preview-index and overwrite each other) + ownership marker in the
 // repo description, checked before any reuse.
 export const previewRepoName = (artifact) =>
-  `wais-preview-${String(artifact.name).replace(/\.[a-z0-9]+$/i, "").replace(/[^\w-]+/g, "-").toLowerCase().slice(0, 40) || "artifact"}-${String(artifact.id).replace(/[^a-z0-9]/gi, "").toLowerCase().slice(0, 12)}`;
-export const previewRepoMarker = (artifact) => `WAIS Studio preview deploy: artifact ${artifact.id}`;
+  `wais-app-${String(artifact.name).replace(/\.[a-z0-9]+$/i, "").replace(/[^\w-]+/g, "-").toLowerCase().slice(0, 40) || "artifact"}-${lineageKey(artifact)}`;
+export const previewRepoMarker = (artifact) => `WAIS Studio app deploy: lineage ${lineageKey(artifact)}`;
 // approval MUST be explicit (approved === true) — the UI approval step.
 // github: injected client (createRepo/getRepo/upsertFile/enablePages) or
 // null when GITHUB_TOKEN is not configured.
@@ -177,7 +205,7 @@ export async function deployArtifact(store, artifact, { approved = false, github
     return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
       status: "deploy-ready", target: "github-pages", liveUrl: null, logs,
       bundle: { files: bundle.files, bytes: bundle.bytes, warnings: bundle.warnings },
-      note: "Set GITHUB_TOKEN on the server, then Deploy again for a real live URL. No URL is claimed until Pages confirms." });
+      note: "Set GITHUB_TOKEN on the server, then Deploy again for a real live URL. No URL is claimed until Pages confirms." }, artifact);
   }
   const repoName = previewRepoName(artifact);
   const marker = previewRepoMarker(artifact);
@@ -190,7 +218,7 @@ export async function deployArtifact(store, artifact, { approved = false, github
         logs.push(`repo ${owner}/${repoName} exists but ownership marker mismatch (description is not "${marker}") — refusing to overwrite`);
         return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
           status: "failed", target: "github-pages", repo: `${owner}/${repoName}`, liveUrl: null, logs,
-          error: `repo ownership check failed for ${owner}/${repoName}: existing repo was not created for this artifact — nothing was overwritten` });
+          error: `repo ownership check failed for ${owner}/${repoName}: existing repo was not created for this artifact — nothing was overwritten` }, artifact);
       }
       logs.push(`repo ${owner}/${repoName} exists (ownership marker verified)`);
     } catch (e) {
@@ -198,12 +226,22 @@ export async function deployArtifact(store, artifact, { approved = false, github
       repo = await github.createRepo({ name: repoName, description: marker, private: false, autoInit: true });
       logs.push(`created public repo ${owner}/${repoName} (Pages needs public on free plan)`);
     }
-    const path = isHtmlName(artifact.name) ? "index.html" : exportFilename(artifact);
-    const up = await github.upsertFile(owner, repoName, { path, content: artifact.content,
-      message: `WAIS Studio deploy ${artifact.name} v${artifact.version || 1}`, branch: repo.defaultBranch || "main" });
-    logs.push(`pushed ${path} commit ${up.commitSha || "?"}`);
+    const file = isHtmlName(artifact.name) ? "index.html" : exportFilename(artifact);
+    const vPath = `v/${artifact.version || 1}/${file}`;
+    const branch = repo.defaultBranch || "main";
+    const msg = `WAIS Studio deploy ${artifact.name} v${artifact.version || 1}`;
+    // Immutable per-version copy first, then stable root = this version.
+    // Older v/<n>/ paths are never touched, so old version URLs keep
+    // serving their exact body after newer deploys (rollback = redeploy
+    // old version to root; its v/<n>/ URL already exists).
+    await github.upsertFile(owner, repoName, { path: ".nojekyll", content: "", message: msg, branch }).catch(() => {});
+    const upV = await github.upsertFile(owner, repoName, { path: vPath, content: artifact.content, message: msg, branch });
+    const up = await github.upsertFile(owner, repoName, { path: file, content: artifact.content, message: msg, branch });
+    logs.push(`pushed ${vPath} commit ${upV.commitSha || "?"} and stable ${file} commit ${up.commitSha || "?"}`);
     const pages = await github.enablePages(owner, repoName, { branch: repo.defaultBranch || "main", path: "/" });
-    const liveUrl = typeof pages?.htmlUrl === "string" && /^https:\/\//i.test(pages.htmlUrl) ? pages.htmlUrl : null;
+    const stableUrl = typeof pages?.htmlUrl === "string" && /^https:\/\//i.test(pages.htmlUrl)
+      ? pages.htmlUrl.replace(/\/?$/, "/") : null;
+    const liveUrl = stableUrl ? `${stableUrl}v/${artifact.version || 1}/` : null;
     if (!liveUrl) {
       // Pages did not confirm a URL: pushed, but NOT live and no invented
       // github.io URL is claimed.
@@ -211,16 +249,16 @@ export async function deployArtifact(store, artifact, { approved = false, github
       return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
         status: "pages-pending", target: "github-pages", repo: `${owner}/${repoName}`,
         commitSha: up.commitSha || null, liveUrl: null, logs,
-        note: "Files pushed to the preview repo, but GitHub Pages has not confirmed a live URL yet. No URL is claimed until Pages confirms." });
+        note: "Files pushed to the preview repo, but GitHub Pages has not confirmed a live URL yet. No URL is claimed until Pages confirms." }, artifact);
     }
-    logs.push(`GitHub Pages confirmed: ${liveUrl} (first build can take a minute)`);
+    logs.push(`GitHub Pages confirmed: stable ${stableUrl} version ${liveUrl} (first build can take a minute)`);
     return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
       status: "live", target: "github-pages", repo: `${owner}/${repoName}`,
-      commitSha: up.commitSha || null, liveUrl, logs });
+      commitSha: up.commitSha || null, liveUrl, stableUrl, logs }, artifact);
   } catch (e) {
     logs.push(`deploy failed: ${e.message}`);
     return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
-      status: "failed", target: "github-pages", liveUrl: null, logs, error: e.message });
+      status: "failed", target: "github-pages", liveUrl: null, logs, error: e.message }, artifact);
   }
 }
 // Rollback = deploy the previous version's body again (same approval rule).
