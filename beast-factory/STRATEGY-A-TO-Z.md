@@ -960,3 +960,5 @@ Planner windows: Hydrogen 30s cap (29s at 55s budget), Helium 12s,
 Flash-Lite 10s reserve. Push route: browser GitHub UI upload to avoid
 connector Allow cards — see docs/BROWSER-PUSH.md (limits documented).
 Tests 357/357.
+
+- 2026-12-30 orchestrated artifacts fix: aggregate evidence now registerEvidenceArtifacts under root (was {name,content} objects -> "[object Object]", no preview/download); UI heals legacy object entries + child registry; Full result details keyed not index; auto-resume on first load + poll with 60s guard. Tests 361/361.
