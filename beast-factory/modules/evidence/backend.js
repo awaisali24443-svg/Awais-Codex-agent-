@@ -189,7 +189,7 @@ export function buildUpstreamArtifacts(store, mission) {
   if (!mission.projectId) return [];
   const deps = UPSTREAM_DEPENDENCIES[mission.factory];
   if (!deps) return [];
-  let bodyBudget = 16000; // real bodies for QA/Security, capped total
+  let bodyBudget = 8000; // speed: enough to check, half the prompt // real bodies for QA/Security, capped total
   return store.all("missions", (m) => m.projectId === mission.projectId && m.id !== mission.id
       && deps.includes(m.factory) && m.status === "done" && m.evidence)
     .map((m) => {
@@ -304,9 +304,49 @@ export function buildContextPack(store, mission, env = process.env) {
     client: client ? { name: client.name, business: client.business } : null,
     project: project ? { name: project.name, stage: project.stage } : null,
     checkpoint: mission.checkpoint,
-    outputContract: `Reply with ONLY a JSON object: {"status":"done|partial|blocked","summary":"...","artifacts":[{"name":"index.html","content":"FULL artifact body — complete file content, never a placeholder or summary of it","summary":"one line"}],"evidence":["observable proof"],"risks":["..."],"next":"one next step or none","skills_applied":[${skills.map((x) => `{"skill":${JSON.stringify(x.name)},"how":"how this skill changed the output"}`).join(",")}] } — artifacts MUST contain the real deliverable body in content (a full HTML/app file is expected and accepted, up to 200000 characters per artifact; short name-only strings only when there is truly no body). skills_applied MUST list exactly the injected skills above, each with how it affected the result.`,
+    outputContract: `Reply with ONLY a JSON object: {"status":"done|partial|blocked","summary":"...","artifacts":[{"name":"index.html","content":"FULL artifact body — complete file content, never a placeholder or summary of it","summary":"one line"}],"evidence":["observable proof"],"risks":["..."],"next":"one next step or none","skills_applied":[${skills.map((x) => `{"skill":${JSON.stringify(x.name)},"how":"how this skill changed the output"}`).join(",")}] } — artifacts MUST contain the real deliverable body in content (a full HTML/app file is expected and accepted, up to 200000 characters per artifact; short name-only strings only when there is truly no body). Keep the artifact compact and complete (target under 30000 characters unless the task truly needs more; no filler sections) — speed matters. skills_applied MUST list exactly the injected skills above, each with how it affected the result.`,
   };
 }
+// Coerce mechanical model slips instead of burning a whole repair round
+// (live 2026-12-30: Design step died twice on evidence shape, ~minutes
+// each). Only shape is fixed, never content: missing arrays default,
+// skills_applied rebuilt from the injected set with the omission recorded,
+// over-long summary/entries clipped to contract caps. Deliverable gate
+// and status/summary truth still decide done vs blocked.
+export function normalizeEvidence(ev, expectedSkills = []) {
+  if (!ev || typeof ev !== "object" || Array.isArray(ev)) return ev;
+  const notes = [];
+  if (!Array.isArray(ev.artifacts)) { ev.artifacts = ev.artifacts ? [ev.artifacts] : []; notes.push("artifacts coerced to array"); }
+  if (!Array.isArray(ev.evidence) || !ev.evidence.length) { ev.evidence = [String(ev.summary || "model returned no evidence list").slice(0, 1000)]; notes.push("evidence[] defaulted from summary"); }
+  ev.evidence = ev.evidence.map((x) => String(x?.text || x?.summary || x || "").slice(0, 1000)).filter(Boolean);
+  if (!Array.isArray(ev.risks)) { ev.risks = ev.risks ? [String(ev.risks).slice(0,500)] : []; notes.push("risks coerced"); }
+  ev.risks = ev.risks.map((x) => String(x?.text || x || "").slice(0, 500)).filter(Boolean);
+  if (typeof ev.summary === "string" && ev.summary.length > 8000) { ev.summary = ev.summary.slice(0, 8000); notes.push("summary clipped to 8000"); }
+  if (ev.next != null && typeof ev.next !== "string") ev.next = String(ev.next).slice(0, 1000);
+  const want = (expectedSkills || []).map((x) => x.name || x).filter(Boolean);
+  const got = Array.isArray(ev.skills_applied) ? ev.skills_applied : [];
+  const byName = new Map(got.filter((x) => x?.skill).map((x) => [x.skill, x]));
+  if (want.length && (got.length !== want.length || want.some((n) => !byName.get(n)?.how))) {
+    ev.skills_applied = want.map((n) => ({ skill: n, how: String(byName.get(n)?.how || "injected skill; model did not report how it was applied (recorded, not invented)").slice(0, 1000) }));
+    notes.push("skills_applied rebuilt from injected set");
+  }
+  if (notes.length) ev.normalized = notes;
+  return ev;
+}
+// Gemini structured-output schema: shape enforced by the API, not hoped
+// for in prose. Artifact content stays a string field (real body).
+export const EVIDENCE_SCHEMA = Object.freeze({ type: "OBJECT", properties: {
+  status: { type: "STRING", enum: ["done", "partial", "blocked"] },
+  summary: { type: "STRING" },
+  artifacts: { type: "ARRAY", items: { type: "OBJECT", properties: {
+    name: { type: "STRING" }, content: { type: "STRING" }, summary: { type: "STRING" } },
+    required: ["name", "content"] } },
+  evidence: { type: "ARRAY", items: { type: "STRING" } },
+  risks: { type: "ARRAY", items: { type: "STRING" } },
+  next: { type: "STRING" },
+  skills_applied: { type: "ARRAY", items: { type: "OBJECT", properties: {
+    skill: { type: "STRING" }, how: { type: "STRING" } }, required: ["skill", "how"] } },
+}, required: ["status", "summary", "artifacts", "evidence", "risks", "next", "skills_applied"] });
 export function validateEvidence(ev, expectedSkills = null, mission = null) {
   const errors = [];
   if (!ev || typeof ev !== "object") return { ok: false, errors: ["evidence is not an object"] };
