@@ -1,7 +1,7 @@
 // M6a Workers / execution providers (Gemini + mission runner)
 import { resolveModel, autoRecoveryFallback } from "../models/backend.js";
 import { resolveApiKey } from "../auth-vault/backend.js";
-import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, buildPrompt, registerEvidenceArtifacts, salvageArtifactBodies } from "../evidence/backend.js";
+import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, buildPrompt, registerEvidenceArtifacts, salvageArtifactBodies, normalizeEvidence, EVIDENCE_SCHEMA, extractHtmlBody } from "../evidence/backend.js";
 import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP, isPlanningMission, isLeaseExpired } from "../missions/backend.js";
 import { createAntigravityInteraction, pollAntigravityInteraction, summarizeSteps, interactionOutputText, interactionState, ANTIGRAVITY_AGENT_ID } from "../antigravity/backend.js";
 export { encryptSecret, decryptSecret, resolveApiKey } from "../auth-vault/backend.js";
@@ -20,7 +20,7 @@ export async function callGemini({ apiKey, model, pack, fetchImpl = fetch, timeo
   // resets per chunk inside streamGemini.
   const { text, usage } = await streamGemini({ apiKey, model, prompt, fetchImpl,
     timeoutMs: Math.max(1000, Math.min(50000, timeoutMs)), onThought,
-    generationConfig: { responseMimeType: "application/json" } });
+    generationConfig: { responseMimeType: "application/json" } }); // no responseSchema: catalogue support varies, a 400 burns the one request
   if (usage) callGemini.lastUsage = { promptTokens: usage.promptTokenCount || null, outputTokens: usage.candidatesTokenCount || null, totalTokens: usage.totalTokenCount || null };
   return text;
 }
@@ -35,8 +35,11 @@ export function liveThinkingWriter(engine, missionId, model) {
     if (now - last < 1500) return;
     last = now;
     try {
-      engine.store.update("missions", missionId, { liveThinking: {
-        model, text: String(thought).slice(-4000), at: new Date().toISOString(), live: true } });
+      const lt = { model, text: String(thought).slice(-4000), at: new Date().toISOString(), live: true };
+      engine.store.update("missions", missionId, { liveThinking: lt });
+      const m = engine.store.get("missions", missionId);
+      if (m?.rootMissionId && m.rootMissionId !== missionId)
+        engine.store.update("missions", m.rootMissionId, { liveThinking: { ...lt, fromFactory: m.factory } });
       engine.store.flush?.().catch(() => {});
     } catch {}
   };
@@ -65,7 +68,7 @@ export async function runMission(engine, mission, { workerId = null, env = proce
   try { return await runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs, pollIntervalMs, sleepImpl, random, now }); }
   finally { engine.inFlight.delete(mission.id); }
 }
-async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs = 40000, pollIntervalMs = 5000, sleepImpl = sleep, random = Math.random, now = Date.now }) {
+async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simulateCrashAfterCheckpoint, pollWindowMs = 40000, pollIntervalMs = 2500, sleepImpl = sleep, random = Math.random, now = Date.now }) {
   // Autonomy deadline enforced: mission budget deadlineMs (default 55s)
   // bounds the whole run incl. recovery, inside the 60s serverless cap.
   const deadlineMs = Math.min(55000, Math.max(5000, mission.budget?.deadlineMs || 55000));
@@ -161,7 +164,9 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     let text;
     try { text = await callGemini({ apiKey: key, model, pack, fetchImpl, timeoutMs: Math.min(45000, deadline - Date.now() - 8000), onThought: liveThinkingWriter(engine, mission.id, model) }); }
     catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model", env, deadline, sleepImpl, random, now }); }
-    const evidence = parseEvidence(text);
+    let evidence = parseEvidence(text);
+    if (!evidence && extractHtmlBody(text)) // real body, broken wrapper: salvage, don't burn a repair round
+      evidence = { status: "done", summary: "Model returned a complete HTML file outside valid evidence JSON; body salvaged verbatim.", artifacts: [{ name: "index.html", content: extractHtmlBody(text), summary: "salvaged HTML body" }], evidence: ["complete HTML document extracted from raw reply"], risks: ["evidence wrapper was invalid JSON; QA must check the salvaged body"], next: "none", skills_applied: [], salvagedWrapper: true };
     if (!evidence) { engine.spendQuota(mission); engine.blockMission(mission.id, `model reply was not valid evidence JSON — raw reply start: ${rawReplySnippet(text, key)}`); return { ok: false, reason: "invalid_evidence" }; }
     evidence.model = model; evidence.modelId = selected.modelId;
     return finishEvidence(engine, mission, { workerId, pack, evidence, rawText: text, key, mock });
@@ -281,7 +286,7 @@ function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, ke
   engine.spendQuota(mission);
   // Real body first: salvage complete HTML emitted outside content, then
   // the build gate refuses done-with-summary-only (blocked + repair).
-  salvageArtifactBodies(evidence, rawText);
+  normalizeEvidence(evidence, pack.skills); salvageArtifactBodies(evidence, rawText);
   const v = validateEvidence(evidence, pack.skills, mission);
   if (!v.ok) {
     engine.blockMission(mission.id, `evidence validation failed: ${v.errors.join("; ")}${rawText !== null ? ` — raw reply start: ${rawReplySnippet(rawText, key)}` : ""}`);
@@ -332,7 +337,7 @@ function finishEvidence(engine, mission, { workerId, pack, evidence, rawText, ke
 // Poll an existing Antigravity interaction until it completes, fails, or
 // the poll window ends (mission stays running, resumable). Polling never
 // reserves quota and never increments requestCount.
-export async function pollAntigravityMission(engine, missionId, { workerId = null, env = process.env, fetchImpl = fetch, pollWindowMs = 50000, pollIntervalMs = 5000, pack = null, firstInteraction = null, internal = false } = {}) {
+export async function pollAntigravityMission(engine, missionId, { workerId = null, env = process.env, fetchImpl = fetch, pollWindowMs = 50000, pollIntervalMs = 2500, pack = null, firstInteraction = null, internal = false } = {}) {
   const store = engine.store;
   // Never steal the lease from a runner active in this process (Helium
   // defect: poll overwrote lease without an inFlight check). The creating
