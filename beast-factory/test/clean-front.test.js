@@ -236,7 +236,7 @@ test("clean-front planner HTTP: real Hydrogen call first, one quota-ledger row p
     assert.equal(r.status, 201);
     const { mission, plan } = await r.json();
     assert.equal(urls.length, 1, "exactly one planner call when Hydrogen answers");
-    assert.match(urls[0], /gemini-4-hydrogen:generateContent/, "Hydrogen API model called first");
+    assert.match(urls[0], /gemini-4-hydrogen:streamGenerateContent/, "Hydrogen API model called first");
     assert.equal(plan.planner.used, "hydrogen");
     assert.equal(mission.factory, "code");
     const rows = app.store.all("quotaLedger", (q) => q.kind === "planner");

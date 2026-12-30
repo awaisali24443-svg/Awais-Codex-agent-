@@ -33,7 +33,7 @@ function fakeGemini(script) {
       return jsonRes(200, { id: "int-1", environment_id: "env-1", status: "completed",
         steps: [{ type: "model_output" }], output_text: evidenceText(prompt) });
     }
-    const model = decodeURIComponent(u.match(/models\/([^:]+):generateContent/)[1]);
+    const model = decodeURIComponent(u.match(/models\/([^:]+):(?:stream)?[gG]enerateContent/)[1]);
     const o = script[model] ?? "ok";
     if (o === "timeout") { const e = new Error("timed out"); e.name = "TimeoutError"; throw e; }
     if (o !== "ok") return jsonRes(o, { error: { message: o === 503 ? "This model is experiencing high demand" : "invalid argument" } });
