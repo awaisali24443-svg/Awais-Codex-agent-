@@ -1,4 +1,4 @@
-// M0 Storage — JSON store + Neon Postgres whole-document store
+// M0 Storage — JSON store + Postgres whole-document store (Neon HTTP / Supabase pg)
 // Phase 0 — data layer. JSON file store locally (atomic writes), same
 // collections as schema.sql for Postgres. run_log is append-only.
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, statSync } from "node:fs";
@@ -6,6 +6,9 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, statSyn
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { redactSecrets } from "../security/backend.js";
+// Static import (not dynamic) so Vercel's function bundler always traces
+// and ships pg; a dynamic import that nft misses would only fail live.
+import pg from "pg";
 
 export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe", "missionEvents", "idempotencyKeys", "deployments"];
 // Growth caps (BF-14/audit): bounded collections trim oldest; missions/
@@ -91,7 +94,10 @@ export class Store {
 // Karachi-midnight accounting let Beast spend past Google's real reset.
 export const today = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 
-// Postgres-backed store via Neon's serverless HTTP API — zero npm deps.
+// Postgres-backed store. Neon hosts use Neon's serverless HTTP API;
+// every other Postgres host (Supabase pooler/direct included) uses the
+// real `pg` wire driver — the Neon /sql endpoint does not exist there,
+// so a Supabase DATABASE_URL through fetch could never connect.
 // One row holds the whole state document as jsonb:
 //   beast_store(key text PK, value jsonb, version bigint, updated_at)
 // The engine/store API stays synchronous (in-memory cache); save() queues an
@@ -114,6 +120,46 @@ export function neonEndpoint(databaseUrl) {
   const u = new URL(databaseUrl); // throws on garbage — caller surfaces it
   if (!/^postgres(ql)?:$/.test(u.protocol)) throw new Error("DATABASE_URL must be a postgres:// connection string");
   return `https://${u.host}/sql`;
+}
+
+export function parseDatabaseUrl(databaseUrl) {
+  const u = new URL(databaseUrl); // throws on garbage — caller surfaces it
+  if (!/^postgres(ql)?:$/.test(u.protocol)) throw new Error("DATABASE_URL must be a postgres:// connection string");
+  return u;
+}
+// Driver pick is by host, never by guessing: only *.neon.tech speaks the
+// Neon HTTP /sql protocol. Supabase (*.pooler.supabase.com:6543,
+// db.*.supabase.co:5432) and any other Postgres need the pg driver.
+export function databaseDriver(databaseUrl) {
+  const host = parseDatabaseUrl(databaseUrl).hostname.toLowerCase();
+  return host === "neon.tech" || host.endsWith(".neon.tech") ? "neon-http" : "pg";
+}
+// pg Pool config for non-Neon Postgres. Supabase requires TLS but its
+// chain is not in Node's default trust store for direct hosts, so
+// encryption is on with rejectUnauthorized:false (Supabase's own
+// node-postgres guidance) unless the URL explicitly asks verify-full /
+// verify-ca (honoured) or sslmode=disable (honoured). Prisma-only query
+// params (pgbouncer=, connection_limit=) are stripped — pg would pass
+// them to the server as unknown startup parameters and fail to connect.
+export function pgPoolConfig(databaseUrl) {
+  const u = parseDatabaseUrl(databaseUrl);
+  const sslmode = (u.searchParams.get("sslmode") || "").toLowerCase();
+  for (const k of ["sslmode", "pgbouncer", "connection_limit", "pool_timeout", "prepare_threshold", "uselibpqcompat"])
+    u.searchParams.delete(k);
+  const local = ["localhost", "127.0.0.1", "::1"].includes(u.hostname.toLowerCase());
+  const ssl = sslmode === "disable" ? false
+    : sslmode === "verify-full" || sslmode === "verify-ca" ? { rejectUnauthorized: true }
+    : local && !sslmode ? false
+    : { rejectUnauthorized: false };
+  return {
+    connectionString: u.toString(),
+    ssl,
+    max: 2, // per serverless instance; Supabase pooler does the real pooling
+    idleTimeoutMillis: 10000,
+    connectionTimeoutMillis: 8000,
+    query_timeout: 15000,
+    allowExitOnIdle: true,
+  };
 }
 
 // Never let the connection string (or its password) reach logs/responses.
@@ -277,7 +323,7 @@ export function mergeStates(base, local, remote) {
 // must not take the whole app down with 503 on every request. Degraded
 // fallback: serve the in-memory cache (or the /tmp JSON snapshot on a
 // cold instance), keep accepting writes into cache + fallback file, stop
-// hammering Neon (probe with backoff 60s -> 10m cap), and when quota
+// hammering the database (probe with backoff 60s -> 10m cap), and when quota
 // returns MERGE fallback edits onto the remote document — never clobber
 // it with the fallback state. Honest limit: fallback data lives on one
 // serverless instance; a cold start during the outage starts from the
@@ -286,15 +332,20 @@ export function mergeStates(base, local, remote) {
 export const isQuotaDbError = (e) =>
   e?.status === 402 || /Postgres error 402|exceeded the quota|quota.*exceeded/i.test(String(e?.message || e || ""));
 
-export class NeonStore extends Store {
+export class PostgresStore extends Store {
   // per-table shadow (strangler): see per-table.js, flag BEAST_PER_TABLE=shadow
   constructor(databaseUrl, { fetchImpl = fetch, fallbackPath = null, now = () => Date.now(),
-    probeMs = 60000, refreshTtlMs = 4000, coalesceMs = 800 } = {}) {
+    probeMs = 60000, refreshTtlMs = 4000, coalesceMs = 800,
+    driver = null, pgPoolFactory = null, pgQueryImpl = null } = {}) {
     super(null);
     this.kind = "postgres";
     this.databaseUrl = databaseUrl;
-    this.endpoint = neonEndpoint(databaseUrl);
+    this.driver = driver || databaseDriver(databaseUrl); // validates URL
+    this.endpoint = this.driver === "neon-http" ? neonEndpoint(databaseUrl) : null;
     this.fetchImpl = fetchImpl;
+    this.pgPoolFactory = pgPoolFactory; // tests inject a fake pool
+    this.pgQueryImpl = pgQueryImpl;     // tests inject (sql, params) => rows
+    this.pgPool = null; this.pgPoolPromise = null;
     this.path = fallbackPath; // JSON fallback/snapshot file (Store.save)
     this.now = now;
     this.probeMs = probeMs; this.refreshTtlMs = refreshTtlMs; this.coalesceMs = coalesceMs;
@@ -319,7 +370,7 @@ export class NeonStore extends Store {
   }
 
   status() {
-    return { kind: this.kind, degraded: this.degraded,
+    return { kind: this.kind, driver: this.driver, degraded: this.degraded,
       reason: this.degraded ? this.degradedReason : null,
       nextProbeAt: this.degraded ? new Date(this.nextProbeAt).toISOString() : null };
   }
@@ -373,7 +424,47 @@ export class NeonStore extends Store {
     } catch (e) { this.lastError = e; }
   }
 
+  async pgPoolOnce() {
+    if (this.pgPool) return this.pgPool;
+    if (!this.pgPoolPromise) {
+      this.pgPoolPromise = (async () => {
+        let pool;
+        if (this.pgPoolFactory) pool = await this.pgPoolFactory(pgPoolConfig(this.databaseUrl));
+        else pool = new pg.Pool(pgPoolConfig(this.databaseUrl));
+        // Idle-client errors must never crash the function instance.
+        pool.on?.("error", (e) => { this.lastError = e; });
+        this.pgPool = pool;
+        return pool;
+      })().catch((e) => { this.pgPoolPromise = null; throw e; });
+    }
+    return this.pgPoolPromise;
+  }
+
+  async close() {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    const pool = this.pgPool; this.pgPool = null; this.pgPoolPromise = null;
+    try { await pool?.end?.(); } catch {}
+  }
+
   async query(sql, params = []) {
+    if (this.driver === "pg") {
+      try {
+        if (this.pgQueryImpl) {
+          const r = await this.pgQueryImpl(sql, params);
+          return Array.isArray(r) ? r : (r?.rows || []);
+        }
+        const pool = await this.pgPoolOnce();
+        const r = await pool.query(sql, params);
+        return r?.rows || [];
+      } catch (e) {
+        const unreachable = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNRESET"].includes(e?.code)
+          || /timeout|unreachable|getaddrinfo|SSL connection|certificate/i.test(String(e?.message || ""));
+        const err = new Error(`${unreachable ? "Postgres unreachable" : "Postgres error"}: ${redactDbError(e, this.databaseUrl)}`);
+        err.code = e?.code; err.status = e?.status;
+        if (isQuotaDbError(err) || isQuotaDbError(e)) this.enterDegraded(err);
+        throw err;
+      }
+    }
     let res;
     try {
       res = await this.fetchImpl(this.endpoint, {
@@ -551,3 +642,6 @@ export class NeonStore extends Store {
     this.lastError = null;
   }
 }
+
+// Back-compat name: existing imports/tests use NeonStore for any Postgres.
+export const NeonStore = PostgresStore;
