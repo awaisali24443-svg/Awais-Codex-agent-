@@ -121,6 +121,14 @@ export function executableChecks(artifacts = []) {
     if (/\.html?$/i.test(name) || /<html[\s>]/i.test(body.slice(0, 2000))) {
       if (!/<\/html>/i.test(body)) findings.push({ severity: "blocker", check: "html-structure", detail: `${name}: missing </html>` });
       if (!/<h1[\s>]/i.test(body)) findings.push({ severity: "warning", check: "html-structure", detail: `${name}: no <h1>` });
+      for (const sc of body.matchAll(/<script\b(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)) {
+        if (!sc[1].trim()) continue;
+        try { new Function(sc[1].replace(/^\s*(import|export)\s.*$/gm, "")); }
+        catch (e) { findings.push({ severity: "blocker", check: "inline-js-syntax", detail: `${name}: inline script will not run — ${cap(e.message, 140)}` }); }
+      }
+      const css = [...body.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join("");
+      if (css && (css.split("{").length !== css.split("}").length))
+        findings.push({ severity: "warning", check: "css-braces", detail: `${name}: unbalanced CSS braces — styling may break` });
       if (/\bundefined\b|\[object Object\]/.test(body)) findings.push({ severity: "warning", check: "render-smoke", detail: `${name}: undefined/[object Object] rendered` });
     }
     if (/\.m?js$/i.test(name)) {
