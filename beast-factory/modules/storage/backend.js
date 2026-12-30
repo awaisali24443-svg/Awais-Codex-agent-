@@ -114,7 +114,7 @@ export const today = (d = new Date()) => new Intl.DateTimeFormat("en-CA", { time
 // (voice-note audio included), fine at this scale, not a big-data design.
 
 const STATE_KEY = "state";
-const MAX_CONFLICT_RETRIES = 5;
+const MAX_CONFLICT_RETRIES = 10;
 
 export function neonEndpoint(databaseUrl) {
   const u = new URL(databaseUrl); // throws on garbage — caller surfaces it
@@ -206,6 +206,17 @@ function unionArrays(a, b) {
   }
   return out;
 }
+function mergeSubmission(l, r) {
+  if (!l || !r) return clone(l || r || null);
+  const rank = { planning: 0, planned: 1 };
+  const winner = (rank[l.state] ?? 0) !== (rank[r.state] ?? 0)
+    ? ((rank[l.state] ?? 0) > (rank[r.state] ?? 0) ? l : r)
+    : (l.attempt || 0) !== (r.attempt || 0) ? ((l.attempt || 0) > (r.attempt || 0) ? l : r)
+    : String(l.at || "") >= String(r.at || "") ? l : r;
+  return { ...clone(winner), attempt: Math.max(l.attempt || 0, r.attempt || 0),
+    maxAttempts: winner.maxAttempts || Math.max(l.maxAttempts || 0, r.maxAttempts || 0),
+    firstAt: [l.firstAt, r.firstAt, l.at, r.at].filter(Boolean).sort()[0] || winner.at };
+}
 function mergeRecord(baseRec, localRec, remoteRec) {
   if (!baseRec) return clone(localRec);
   const out = clone(remoteRec);
@@ -233,7 +244,10 @@ function mergeRecord(baseRec, localRec, remoteRec) {
         out[k] = lt === rt ? ((STATUS_RANK[l] ?? 0) >= (STATUS_RANK[r] ?? 0) ? l : r) : (lt > rt ? l : r);
       }
     }
-    else if (["requestCount", "attempts"].includes(k)) out[k] = Math.max(l || 0, r || 0);
+    else if (["requestCount", "attempts", "providerRetryCount", "workerRepairCount", "evaluatorIters"].includes(k)) out[k] = Math.max(l || 0, r || 0);
+    else if (k === "submission") out[k] = mergeSubmission(l, r);
+    else if (k === "nextRetryAt") out[k] = [l, r].filter(Boolean).sort().at(-1) || null;
+    else if (k === "providerFailure" || k === "lastProviderFailure") out[k] = clone(String(l?.at || "") >= String(r?.at || "") ? l : r);
     else if (k === "checkpoint") out[k] = clone(String(l?.at || "") >= String(r?.at || "") ? l : r);
     else if (k === "lease") {
       if (!l || !r) {
@@ -270,7 +284,8 @@ function mergeOrchestration(l, r) {
   const out = clone((l.rev || 0) >= (r.rev || 0) ? l : r);
   out.rev = Math.max(l.rev || 0, r.rev || 0);
   out.state = (ORCH_RANK[l.state] ?? 0) >= (ORCH_RANK[r.state] ?? 0) ? l.state : r.state;
-  for (const f of ["modelCalls", "repairs", "activeMs", "resumeCount", "gateRepairRounds"])
+  out.nextResumeAt = [l.nextResumeAt, r.nextResumeAt].filter(Boolean).sort().at(-1) || out.nextResumeAt || null;
+  for (const f of ["modelCalls", "repairs", "activeMs", "resumeCount", "gateRepairRounds", "providerWaits"])
     out[f] = Math.max(l[f] || 0, r[f] || 0);
   out.history = unionArrays(r.history, l.history);
   out.skillsLoaded = [...new Set([...(r.skillsLoaded || []), ...(l.skillsLoaded || [])])];
@@ -283,6 +298,7 @@ function mergeOrchestration(l, r) {
       : (st.attempts || 0) >= (prev.attempts || 0) ? st : prev;
     const merged = clone(win);
     merged.attempts = Math.max(st.attempts || 0, prev.attempts || 0);
+    merged.providerAttempts = Math.max(st.providerAttempts || 0, prev.providerAttempts || 0);
     const bodies = new Map();
     for (const b of [...(prev.artifactBodies || []), ...(st.artifactBodies || [])]) {
       const key = `${b.name}:${b.step || ""}`;
@@ -381,7 +397,7 @@ export const isQuotaDbError = (e) =>
 export class PostgresStore extends Store {
   // per-table shadow (strangler): see per-table.js, flag BEAST_PER_TABLE=shadow
   constructor(databaseUrl, { fetchImpl = fetch, fallbackPath = null, now = () => Date.now(),
-    probeMs = 60000, refreshTtlMs = 4000, coalesceMs = 800,
+    probeMs = 60000, refreshTtlMs = 4000, coalesceMs = 800, sleepImpl = null, random = Math.random,
     driver = null, pgPoolFactory = null, pgQueryImpl = null } = {}) {
     super(null);
     this.kind = "postgres";
@@ -394,7 +410,7 @@ export class PostgresStore extends Store {
     this.pgPool = null; this.pgPoolPromise = null;
     this.path = fallbackPath; // JSON fallback/snapshot file (Store.save)
     this.now = now;
-    this.probeMs = probeMs; this.refreshTtlMs = refreshTtlMs; this.coalesceMs = coalesceMs;
+    this.probeMs = probeMs; this.refreshTtlMs = refreshTtlMs; this.coalesceMs = coalesceMs; this.sleepImpl = sleepImpl; this.random = random; this.conflictCount = 0; this.lastConflictAt = null;
     this.version = null;      // row version our cache is based on
     this.base = emptyState(); // state as loaded/last persisted (merge base)
     this.dirty = false;       // local edits not yet landed in Postgres
@@ -662,7 +678,12 @@ export class PostgresStore extends Store {
         if (!this.dirty) return;
         continue;
       }
-      // Version conflict: another instance wrote first. Reload + merge + retry.
+      // Version conflict: another instance wrote first. Reload + merge +
+      // retry with jittered backoff. Immediate retries under poll/auto-
+      // resume pressure exhausted 5 attempts live (round-3); bounded
+      // backoff lets writers drain while merge stays monotonic.
+      this.conflictCount = (this.conflictCount || 0) + 1;
+      this.lastConflictAt = new Date(this.now()).toISOString();
       if (attempt >= MAX_CONFLICT_RETRIES)
         throw new Error("Postgres write conflict: state kept changing under us; retry the action");
       const fresh = await this.query(`SELECT value, version FROM beast_store WHERE key = $1`, [STATE_KEY]);
@@ -670,6 +691,9 @@ export class PostgresStore extends Store {
       this.data = mergeStates(this.base, this.data, fresh[0].value);
       this.version = Number(fresh[0].version);
       this.base = normalizeState(fresh[0].value);
+      const delayMs = Math.min(500, 25 * (2 ** attempt)) + Math.floor((this.random?.() || 0) * 50);
+      if (this.sleepImpl) await this.sleepImpl(delayMs);
+      else await new Promise((resolve) => setTimeout(resolve, delayMs));
     }
   }
 
