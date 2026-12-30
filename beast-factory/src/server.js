@@ -29,6 +29,7 @@ import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEv
 import { registerArtifact, publicArtifact, ARTIFACT_CONTENT_CAP } from "../modules/evidence/backend.js";
 import { registryStatus } from "../modules/skill-loader/backend.js";
 import { runOrchestration, orchestrationView, approveOrchestrationStep } from "../modules/orchestration/backend.js";
+import { archiveStaleRoots, selectSupervisorCandidate } from "../modules/supervisor/backend.js";
 import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf, stablePath, versionPath, resolveLineage } from "../modules/preview-deploy/backend.js";
 import { runTrace, evalChecklist, finalReportMarkdown } from "../modules/evals/backend.js";
 import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent, recordProviderOutcome, circuitState, estimateCostUsd, AUTONOMY_CAPS } from "../modules/reliability/backend.js";
@@ -323,6 +324,55 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       return { mission, plan, plannerAttempts, replanned: true };
     } finally { planningInFlight.delete(mission.id); }
   }
+  // Server-side supervisor tick (Railway long-lived process): planning,
+  // orchestration resume and stale sandbox polling continue with NO open
+  // tab. One window at a time; fresh roots first; stale roots archived
+  // (superseded, data preserved) so old work cannot fill the claim cap.
+  let supervisorTimer = null, supervisorTickInFlight = null;
+  async function executeMissionWindow(missionId) {
+    let mission = store.get("missions", missionId);
+    if (!mission) return { ok: false, reason: "mission_not_found" };
+    if (isPlanningMission(mission)) {
+      if (!isStalePlanning(mission) && planningInFlight.has(mission.id))
+        return { ok: true, reason: "planning_in_progress", mission };
+      const planned = await planMission(mission, { requestedFactory: mission.factory,
+        objective: mission.objective, context: mission.context || "" });
+      mission = planned.mission;
+    }
+    if (mission.plan?.steps?.length >= 3 && !mission.projectId
+      && mission.orchestration?.state !== "done"
+      && ["queued", "running", "blocked"].includes(mission.status))
+      return runOrchestration(engine, mission.id, { runMission, env, fetchImpl });
+    if (["blocked", "failed"].includes(mission.status) && recoveryEligible(mission))
+      mission = engine.requeueMission(mission.id, {});
+    if (mission.status === "queued" || isLeaseExpired(mission))
+      return runNext(engine, { missionId: mission.id, env, fetchImpl });
+    return { ok: true, reason: "nothing_due", mission };
+  }
+  async function supervisorTick({ now = Date.now() } = {}) {
+    if (supervisorTickInFlight) return supervisorTickInFlight;
+    supervisorTickInFlight = (async () => {
+      await store.refresh?.().catch(() => {});
+      const archived = archiveStaleRoots(store, { now, inFlight: engine.inFlight });
+      const candidate = selectSupervisorCandidate(store.all("missions"), { now, inFlight: engine.inFlight });
+      if (!candidate) { if (archived.length) await store.flush?.().catch(() => {}); return { ok: true, archived, candidate: null }; }
+      const result = await executeMissionWindow(candidate.mission.id);
+      await store.flush?.().catch(() => {});
+      broadcast("supervisor", { missionId: candidate.mission.id, reason: candidate.reason, archived });
+      return { ok: result?.ok !== false, archived, candidate: { id: candidate.mission.id, reason: candidate.reason }, result };
+    })();
+    try { return await supervisorTickInFlight; }
+    finally { supervisorTickInFlight = null; }
+  }
+  function startSupervisor() {
+    if (supervisorTimer || isServerless(env) || env.BEAST_SUPERVISOR === "off") return null;
+    const everyMs = Math.max(1000, Math.floor(Number(env.BEAST_SUPERVISOR_TICK_MS) || 5000));
+    supervisorTimer = setInterval(() => { supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(e.message))); }, everyMs);
+    supervisorTimer.unref?.();
+    supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(e.message)));
+    return supervisorTimer;
+  }
+  function stopSupervisor() { if (supervisorTimer) clearInterval(supervisorTimer); supervisorTimer = null; }
   // Per-agent API keys (2026-12-28): ORGANIZATION-ONLY. A key can be saved
   // per factory (encrypted, hint shown) so Awais can keep his keys sorted,
   // but resolveApiKey is UNCHANGED — one global/env key runs everything,
@@ -868,6 +918,16 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           return json(res, 503, { error: `task saved locally but storage write failed: ${redactDbError(e, env.DATABASE_URL)} — retry with the same submission; it will find this task instead of duplicating`,
             code: "storage_write_failed", mission: publicMission(mission) });
         }
+        // Railway/long-lived: ack the durable card immediately and let the
+        // server supervisor plan+run. Holding POST through planning caused
+        // the false 65s "submission failed" card while work continued.
+        const asyncSubmit = !isServerless(env) && (env.BEAST_ASYNC_SUBMIT === "1"
+          || env.RAILWAY_ENVIRONMENT || env.RAILWAY_PROJECT_ID || env.NODE_ENV === "production");
+        if (asyncSubmit) {
+          supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(e.message)));
+          return json(res, 202, { mission: publicMission(mission), deduplicated: false, plan: null,
+            accepted: true, detail: "Task saved. Server supervisor is planning and running it; no open tab or Retry tap is needed." });
+        }
         const planned = await planMission(mission, { requestedFactory, objective: b.objective, context: b.context || "" });
         return json(res, 201, { mission: publicMission(planned.mission), deduplicated: false, plan: planned.plan });
       }
@@ -1264,11 +1324,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     }
   });
   const server = createServer(handler);
-  return { server, handler, store, engine };
+  return { server, handler, store, engine, supervisorTick, startSupervisor, stopSupervisor };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.env.PORT || 4173);
-  const { server } = createApp();
-  server.listen(port, () => console.log(`WAIS Studio listening on :${port} (mock=${process.env.BEAST_MOCK === "1"})`));
+  const { server, startSupervisor } = createApp();
+  server.listen(port, () => { startSupervisor();
+    console.log(`WAIS Studio listening on :${port} (mock=${process.env.BEAST_MOCK === "1"})`); });
 }
