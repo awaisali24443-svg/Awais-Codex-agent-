@@ -1044,7 +1044,10 @@ function maybeAutoResume() {
         && Date.now() - (orchResumeAt.get(m.id) || 0) >= 15000;
     if (!["running", "blocked"].includes(m.orchestration.state)) return false;
     if (!["running", "blocked", "queued"].includes(m.status)) return false;
-    if (m.orchestration.steps.every((st) => st.status === "done")) return false;
+    // All steps done but team blocked/queued = QA-gate block; resume reruns
+    // the gate (live dental task sat QUEUED forever behind this guard).
+    if (m.orchestration.steps.every((st) => st.status === "done")
+        && m.orchestration.state !== "blocked" && m.status !== "queued") return false;
     const childPollDue = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
       && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
       && !(Number(state.missions.find((x) => x.id === st.childMissionId)?.lease?.expiresAt) >= Date.now()));
