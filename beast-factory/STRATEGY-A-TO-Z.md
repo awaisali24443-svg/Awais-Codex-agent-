@@ -1188,3 +1188,28 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
 - Railway/production async submit returns 202 after the card is durably saved; supervisor plans+runs in background. UI timeout reconciles by mission/idempotency/objective and removes false submission-failed Retry cards.
 - Stale sandbox children are reused by interaction identity instead of orphaned; stale sandbox polls and archived-root children do not consume claim cap; coordination root is not a worker slot.
 - Older roots inactive 25 minutes are archived/superseded without deleting data; newest active root is always protected; fresh/stale-planning work has supervisor priority.
+
+## Railway Postgres circuit breaker (2026-12-31, local)
+- Live failure: fresh task accepted/planned, child claim waited, then
+  Postgres query/connect timeouts made state/reload 503 and lease expire.
+  Root causes: Railway had no fallback snapshot (serverless-only), only
+  quota errors degraded, concurrent refresh/persist raced a 2-client pool,
+  supervisor stale-sandbox selection bypassed nextResumeAt, heartbeat
+  flush forced whole-document writes.
+- Fix: fallback snapshot on every Postgres deployment (identity-checked
+  sidecar, BEAST_FALLBACK_DATA=off disables); transient timeout/pool/
+  connection errors open circuit breaker when cache/verified snapshot
+  exists (quota cold fallback retained; bad cold URL still honest 503;
+  auth errors never degrade). Probe 15s transient/60s quota, exponential
+  backoff, concurrent failures do not extend probe or hammer DB.
+- Refresh/load/persist single-flight; version-check cache cannot be
+  bypassed by writes; pool max 2 with connect/query/statement/lock
+  timeouts + keepalive. Supervisor adaptive tick pauses on storage_wait;
+  candidate selection respects nextResumeAt/nextRetryAt.
+- Claim/quota/planner gates: degraded storage pauses before child claim,
+  planner/model quota spend; run-next/submit return 202 storage_wait,
+  health/state serve disclosed degraded 200, UI auto-resume/sandbox poll
+  pause while server supervisor probes. Recovery merges fallback edits.
+- Honest remaining: whole-document store remains; fallback is per-instance
+  /tmp and restart before recovery can lose recent changes; live Railway
+  Phase-0 rerun still required after push/deploy.
