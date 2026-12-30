@@ -2,7 +2,7 @@
 import { resolveModel, autoRecoveryFallback } from "../models/backend.js";
 import { resolveApiKey } from "../auth-vault/backend.js";
 import { buildContextPack, validateEvidence, parseEvidence, rawReplySnippet, buildPrompt, registerEvidenceArtifacts, salvageArtifactBodies, normalizeEvidence, EVIDENCE_SCHEMA, extractHtmlBody } from "../evidence/backend.js";
-import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP, isPlanningMission, isLeaseExpired } from "../missions/backend.js";
+import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP, isPlanningMission, isLeaseExpired, recoveryEligible } from "../missions/backend.js";
 import { createAntigravityInteraction, pollAntigravityInteraction, summarizeSteps, interactionOutputText, interactionState, ANTIGRAVITY_AGENT_ID } from "../antigravity/backend.js";
 export { encryptSecret, decryptSecret, resolveApiKey } from "../auth-vault/backend.js";
 import { redactSecrets } from "../security/backend.js";
@@ -44,6 +44,25 @@ export function liveThinkingWriter(engine, missionId, model) {
       // (~2.5/s at 400ms — quota burn). Coalesced save (800ms) carries it.
     } catch {}
   };
+}
+export const ANTIGRAVITY_INPUT_CHAR_CAP = 48000;
+export function compactPack(pack, capChars = 24000) {
+  const clip = (v, n) => String(v || "").slice(0, n);
+  const compact = { skills: [], loadedSkills: [], rules: [], ...pack,
+    objective: clip(pack.objective, 4000), context: clip(pack.context, 6000),
+    checkTarget: clip(pack.checkTarget, 6000), planText: clip(pack.planText, 5000),
+    upstreamContext: "", teamContext: "", upstreamArtifacts: [], teamResponses: [],
+    skillsGuidance: clip(pack.skillsGuidance, 3000),
+    outputContract: clip(pack.outputContract, 2500), compactedForInputLimit: true };
+  // Deterministic shrink until the rendered prompt fits; never truncate
+  // the objective first (it is the task), shrink context/check/plan.
+  const promptLength = () => { try { return buildPrompt(compact).length; }
+    catch { return [compact.objective, compact.context, compact.checkTarget, compact.planText, compact.skillsGuidance, compact.outputContract].join("").length; } };
+  for (const field of ["context", "checkTarget", "planText", "skillsGuidance"]) {
+    while (promptLength() > capChars && compact[field].length > 500)
+      compact[field] = compact[field].slice(0, Math.floor(compact[field].length / 2));
+  }
+  return compact;
 }
 export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always labelled
   return {
@@ -101,13 +120,40 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
     const fb = autoRecoveryFallback(selected, env);
     if (fb) { appendMissionEvent(store, mission.id, "circuit_open_skip", { from: selected.modelId, to: fb.modelId }); selected = fb; }
   }
-  const pack = buildContextPack(store, mission, env);
+  let pack = buildContextPack(store, mission, env);
+  // Quota/input-aware builder routing BEFORE reserve: an oversized
+  // Antigravity input is a predictable 400/429 dead end. Route the same
+  // mission to the fallback model with a compact pack, within caps.
+  if (!mock && selected.engine === "antigravity" && buildPrompt(pack).length > ANTIGRAVITY_INPUT_CHAR_CAP) {
+    const fb = autoRecoveryFallback(selected, env);
+    if (fb) {
+      appendMissionEvent(store, mission.id, "builder_input_routed", { from: selected.modelId, to: fb.modelId, promptChars: buildPrompt(pack).length, cap: ANTIGRAVITY_INPUT_CHAR_CAP });
+      selected = fb; pack = compactPack(pack);
+      store.update("missions", mission.id, { resolvedModelId: selected.modelId, modelSource: "input-limit-routing" });
+      mission = store.get("missions", mission.id);
+    } else pack = compactPack(pack, ANTIGRAVITY_INPUT_CHAR_CAP);
+  }
   // Antigravity resume: an interaction already exists for this attempt.
   // Poll it — NO new quota reservation, NO new request record, NO second
   // interaction. This is how a minutes-long sandbox build survives the
   // 60s serverless window.
   if (!mock && selected.engine === "antigravity" && mission.antigravity?.interactionId) {
     return pollAntigravityMission(engine, mission.id, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, internal: true });
+  }
+  // Attempt/request 3+ provider ladder is automatic, not manual Reclaim:
+  // record bounded approval before reserve when last failure was quota/input.
+  if ((mission.requestCount || 0) >= 2 && (mission.requestCount || 0) < PROVIDER_RETRY_CAP
+      && ["429", "429-short", "429-perday", "input-limit", "503", "timeout"].includes(mission.providerFailure?.kind || "")
+      && !(mission.nextRetryAt && Date.parse(mission.nextRetryAt) > now())) {
+    const nextRequest = (mission.requestCount || 0) + 1;
+    store.update("missions", mission.id, { providerRecovery: {
+      approvedAt: new Date(now()).toISOString(), usedAt: new Date(now()).toISOString(),
+      approvedForRequest: nextRequest, providerRetryCount: (mission.providerRetryCount || 0) + 1,
+      rotationFrom: mission.requests?.at(-1)?.modelId || selected.modelId,
+      fromRequestCount: mission.requestCount || 0, cause: mission.providerFailure.kind,
+      modelId: selected.modelId, automatic: true },
+      providerRetryCount: (mission.providerRetryCount || 0) + 1, nextRetryAt: null });
+    mission = store.get("missions", mission.id);
   }
   const isRepair = (mission.requestCount || 0) >= 1;
   const approvedFor = mission.providerRecovery?.approvedForRequest || ((mission.requestCount || 0) + 1);
@@ -192,9 +238,11 @@ export function classifyProviderError(e) {
   const status = e?.status || Number(msg.match(/Gemini API (\d{3})\b/)?.[1]) || null;
   const retryDelaySec = e?.retryDelaySec ?? (msg.match(/retryDelay"?\s*[:=]\s*"?([0-9.]+)s/i)?.[1] ? Number(msg.match(/retryDelay"?\s*[:=]\s*"?([0-9.]+)s/i)[1]) : null);
   const perDay = Boolean(e?.perDayQuota) || /PerDay|per[- ]day/i.test(msg) || /PerDay/i.test(e?.quotaId || "");
+  if (/input.*(token|limit|too large|exceed)|token count.*exceed|prompt.*too long|context length/i.test(msg))
+    return { kind: "input-limit", retryDelaySec, quotaId: e?.quotaId || null };
   if (status === 503 || /high demand/i.test(msg) || /\bUNAVAILABLE\b/.test(msg)) return { kind: "503", retryDelaySec };
   if (status === 429) {
-    if (perDay) return null; // daily quota: never retry, resets midnight Pacific
+    if (perDay) return { kind: "429-perday", retryDelaySec, quotaId: e?.quotaId || null }; // never retry SAME model; fallback model may still have quota
     if (retryDelaySec != null && retryDelaySec <= 60) return { kind: "429-short", retryDelaySec, quotaId: e?.quotaId || null };
     return { kind: "429", retryDelaySec, quotaId: e?.quotaId || null };
   }
@@ -207,16 +255,20 @@ export function isAutoRecoverableError(e) {
   if (pf.kind === "timeout") return "timed out";
   if (pf.kind === "503") return "503";
   if (pf.kind === "429-short" && pf.retryDelaySec <= 10) return "429-short";
+  if (["429", "429-perday", "input-limit"].includes(pf.kind)) return pf.kind;
   return null;
 }
 async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error, what, env = process.env, deadline = Date.now() + 55000, sleepImpl = sleep, random = Math.random, now = Date.now }) {
   const store = engine.store;
   const kind = isAutoRecoverableError(error);
   const fresh = store.get("missions", mission.id);
-  // Only the FIRST request auto-recovers; a repair-round failure blocks
-  // (the 2-request cap is absolute).
-  if (!kind || (fresh.requestCount || 0) >= 2) return blockModelError(engine, mission, error, what, { now, random });
-  if (deadline - Date.now() < 15000) return blockModelError(engine, mission, error, what, { now, random }); // no time for fallback inside 60s: block honestly, repair stays available
+  // Provider failures use the bounded ladder to PROVIDER_RETRY_CAP, even
+  // at attempt/request 3. Each fallback is a different model and still
+  // passes reserveQuota/model-RPD/cost caps; no unbounded retry.
+  if (!kind || (fresh.requestCount || 0) >= PROVIDER_RETRY_CAP
+      || ((fresh.requestCount || 0) >= 2 && !["429", "429-short", "429-perday", "input-limit"].includes(kind)))
+    return blockModelError(engine, mission, error, what, { now, random });
+  if (deadline - Date.now() < 15000) return blockModelError(engine, mission, error, what, { now, random }); // visible blocked+backoff; auto-recovery eligibility remains
   const fallback = autoRecoveryFallback(selected, env);
   if (!fallback) return blockModelError(engine, mission, error, what, { now, random });
   // Delayed fallback (Google: exponential backoff + jitter, transient
@@ -229,10 +281,19 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   let delayMs = 0;
   if (kind === "503") delayMs = 2000 + Math.floor(random() * 3000);
   else if (kind === "429-short") delayMs = Math.min(Math.max((pf?.retryDelaySec || 2) * 1000, 1000), 10000);
+  else if (kind === "429") delayMs = Math.min(Math.max((pf?.retryDelaySec || 5) * 1000, 1000), 10000);
   const cappedDelay = Math.min(delayMs, Math.max(0, deadline - Date.now() - 15000));
   if (cappedDelay >= 500) await sleepImpl(cappedDelay); // sleep only if >=15s remains after it
   recordProviderOutcome(store, selected.modelId, false, now()); // breaker sees primary failure even when fallback rescues
-  engine.spendQuota(mission); // the failed first request is spent, honestly
+  engine.spendQuota(mission); // the failed request is spent, honestly
+  if (kind === "input-limit") pack = compactPack(pack);
+  const nextRequest = (fresh.requestCount || 0) + 1;
+  if (nextRequest > 2) store.update("missions", mission.id, { providerRecovery: {
+    approvedAt: new Date(now()).toISOString(), usedAt: new Date(now()).toISOString(),
+    approvedForRequest: nextRequest, providerRetryCount: (fresh.providerRetryCount || 0) + 1,
+    rotationFrom: selected.modelId, fromRequestCount: fresh.requestCount || 0,
+    cause: kind, modelId: fallback.modelId, automatic: true },
+    providerRetryCount: (fresh.providerRetryCount || 0) + 1 });
   const reason = `auto-recovery: ${selected.modelId} ${kind}`;
   const reserve = engine.reserveQuota(fresh, { reason, lane: fallback.lane, modelId: fallback.modelId, model: fallback.apiModel, modelRpd: fallback.rpd });
   if (!reserve.ok) {
@@ -273,8 +334,9 @@ function blockModelError(engine, mission, e, what, { now = Date.now, random = Ma
   const pf = classifyProviderError(e);
   const quota429 = /Gemini API 429\b/.test(detail);
   const retry = e.retryDelaySec ?? detail.match(/retryDelay"?\s*[:=]\s*"?([0-9.]+)s/i)?.[1];
-  const tierHint = quota429 && e.perDayQuota ? ` — Google daily quota (429 PerDay${e.quotaId ? `, quotaId ${e.quotaId}` : ""}); resets midnight Pacific (~1pm PKT). Never auto-retried; switch model or requeue after reset`
-    : quota429 ? ` — Google quota/rate limit (429)${retry ? `, retry after ~${retry}s` : ""}; provider-recovery requeue rotates model (bounded ladder cap ${PROVIDER_RETRY_CAP})`
+  const tierHint = quota429 && e.perDayQuota ? ` — Google daily quota (429 PerDay${e.quotaId ? `, quotaId ${e.quotaId}` : ""}); same model resets midnight Pacific (~1pm PKT), auto-recovery rotates to a different fallback model within caps`
+    : quota429 ? ` — Google quota/rate limit (429)${retry ? `, retry after ~${retry}s` : ""}; auto-recovery rotates model (bounded ladder cap ${PROVIDER_RETRY_CAP})`
+    : pf?.kind === "input-limit" ? " — input limit: auto-recovery compacts context and rotates model within caps"
     : pf || /Gemini API (403|404)/.test(detail)
     ? " — recovery: provider-recovery requeue on this card rotates to the next model (switching spends no quota)"
     : "";
