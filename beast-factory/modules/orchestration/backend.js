@@ -172,7 +172,8 @@ export async function runOrchestration(engine, rootId, opts = {}) {
       if (m?.status === "running" && m.lease?.owner === supervisorOwner
           && !(m.orchestration?.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) <= Date.now())) {
         engine.heartbeat(rootId, supervisorOwner, 600000, m.lease?.token);
-        engine.store.flush?.().catch(() => {});
+        // No flush per beat: coalesced save persists the heartbeat
+        // without forcing a whole-document UPDATE every 20s.
       }
     } catch {}
   }, 20000);
@@ -265,6 +266,13 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       }
     } catch {}
   };
+    if (store.degraded) {
+      const delayMs = Math.max(5000, Math.min(300000, (store.nextProbeAt || Date.now() + 15000) - Date.now()));
+      pauseLease("storage_wait", delayMs);
+      return { ok: true, state: "running", reason: "storage_wait",
+        detail: "Postgres is temporarily unavailable — orchestration paused before claiming a child or spending quota; server supervisor retries after the storage probe.",
+        done: orch.steps.filter((x) => x.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };
+    }
   const blockRoot = (reason) => {
     const m = store.get("missions", rootId); root = m;
     if (m?.status === "running") { try { engine.blockMission(rootId, reason); } catch {} }
@@ -372,11 +380,11 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       // Visible nextResumeAt/backoff prevents busy auto-resume loops and
       // Postgres write-conflict storms; no manual Reclaim is needed.
       const waitReason = waiting.reason || "claim_wait";
-      const delayMs = waiting.delayMs ?? (waitReason === "provider_wait" ? 60000 : 15000);
+      const delayMs = waiting.delayMs ?? (waitReason === "provider_wait" ? 60000 : waitReason === "storage_wait" ? Math.max(5000, Math.min(300000, (store.nextProbeAt || Date.now() + 15000) - Date.now())) : 15000);
       orch.state = "running"; orch.providerWaits = (orch.providerWaits || 0) + (waitReason === "provider_wait" ? 1 : 0);
       save(); pauseLease(waitReason, delayMs);
       return { ok: true, state: "running", reason: waitReason,
-        detail: waiting.detail || "A step child could not be claimed yet (parallel cap or lease held) — auto-resume retries shortly; no attempt or quota was spent.",
+        detail: waiting.detail || (waitReason === "storage_wait" ? "Postgres is temporarily unavailable — step paused before claim/quota spend; server supervisor retries after the storage probe." : "A step child could not be claimed yet (parallel cap or lease held) — auto-resume retries shortly; no attempt or quota was spent."),
         done: steps.filter((x) => x.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
     }
   }
@@ -556,6 +564,13 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
     // Already-finished child (crash-window heal): adopt its evidence.
     let after = store.get("missions", child.id);
     if (!["verify", "done"].includes(after.status)) {
+      if (store.degraded) {
+        step.status = "pending"; step.resumeChildId = child.id;
+        if (!reusingChild) step.attempts = Math.max(0, step.attempts - 1);
+        step.error = "Postgres temporarily unavailable — child not claimed and no quota spent; server supervisor retries after storage probe";
+        event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
+        save(); return { waiting: true, reason: "storage_wait", detail: step.error };
+      }
       const claimed = engine.claimMission(child.id, `main-office:orch-${step.n}`);
       if (!claimed) {
         step.status = "pending"; step.resumeChildId = child.id;
@@ -577,6 +592,13 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       try { r = await runMission(engine, claimed, { workerId: `main-office:orch-${step.n}`, env, fetchImpl, pollWindowMs }); }
       catch (e) { r = { ok: false, reason: "runner_crashed", detail: redactSecrets(e?.message || e) }; }
       after = store.get("missions", child.id);
+      if (r?.reason === "storage_wait") {
+        step.status = "pending"; step.resumeChildId = child.id;
+        if (!reusingChild) step.attempts = Math.max(0, step.attempts - 1);
+        step.error = r.detail || "Postgres temporarily unavailable — no quota spent";
+        event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
+        save(); return { waiting: true, reason: "storage_wait", detail: step.error };
+      }
       const actualCalls = Math.max(0, (after.requestCount || 0) - callsBefore);
       if (actualCalls > 1) { orch.modelCalls += actualCalls - 1; save(); }
       if (after.status === "running") { // sandbox still working: resume later
