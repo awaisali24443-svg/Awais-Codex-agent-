@@ -1031,3 +1031,19 @@ Tests 357/357.
 - Merge never propagates cap-trimming as deletion for append-only history (runLog, missionEvents, checkpoints, artifacts, deployments).
 - /api/state keeps every active mission even outside newest 200.
 - Code sandbox poll lease bounded by poll window + grace (was fixed 120s freeze if function killed mid-poll); UI board keeps loading while sandbox poll runs.
+
+## Cycle sandbox speed/UI/audit 2026-12-30 (394 tests)
+- Live thinking writer: 400ms + forced flush (whole-document Neon UPDATE
+  ~2.5/s, quota burn) -> 1200ms, NO flush, coalesced save carries it.
+  UI polls 2s, so no visible loss.
+- Code sandbox poll: adaptive interval (1.5s early, 2.5s, 5s after 2min),
+  progress persist only on step/status change or 15s (was whole-doc write
+  every poll), lease heartbeat write only near expiry (lease already
+  covers window+grace). Poll count stays accurate, written at deadline.
+- UI: sandbox progress plain words "checked N× · last check HH:MM:SS"
+  (was jargon "polls N").
+- QA preview-assert: broken in-page anchor targets + missing meta
+  description caught (comparison gap: real-user tap does nothing).
+- Honest remaining: sandbox build time itself is Antigravity's; real
+  browser layout/network testing still not ours; repo-wide edit/PR review
+  (Devin/Cursor) and per-version public deploy URL (Replit/v0) still ahead.
