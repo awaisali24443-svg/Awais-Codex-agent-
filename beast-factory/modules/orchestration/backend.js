@@ -166,7 +166,7 @@ export async function runOrchestration(engine, rootId, opts = {}) {
     try {
       const m = engine.store.get("missions", rootId);
       if (m?.status === "running" && m.lease?.owner === "main-office:orchestrator") {
-        engine.heartbeat(rootId, "main-office:orchestrator");
+        engine.heartbeat(rootId, "main-office:orchestrator", 600000);
         engine.store.flush?.().catch(() => {});
       }
     } catch {}
@@ -224,14 +224,14 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   if (root.status === "blocked" && orch.state === "running") {
     try { engine.transition(root, "queued", { blockedReason: null }); root = store.get("missions", rootId); } catch {}
   }
-  if (root.status === "queued") { const c = engine.claimMission(rootId, "main-office:orchestrator"); if (c) root = c; }
+  if (root.status === "queued") { const c = engine.claimMission(rootId, "main-office:orchestrator", { leaseMs: 600000 }); if (c) root = c; }
   else if (root.status === "running") {
     // Resume in a new window: refresh/reclaim the supervisor lease so the
     // card never says "lease expired" while this supervisor is working.
     if (root.lease?.owner === "main-office:orchestrator") {
-      try { root = engine.heartbeat(rootId, "main-office:orchestrator") || root; } catch {}
+      try { root = engine.heartbeat(rootId, "main-office:orchestrator", 600000) || root; } catch {}
     } else if (!root.lease || !(root.lease.expiresAt >= nowMs())) {
-      const c = engine.claimMission(rootId, "main-office:orchestrator"); if (c) root = c;
+      const c = engine.claimMission(rootId, "main-office:orchestrator", { leaseMs: 600000 }); if (c) root = c;
     }
     try { await store.flush?.(); } catch {}
   }
@@ -337,6 +337,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     orch.state = "blocked"; save();
     const detail = `Executable QA gate blocked: ${execQa.findings.filter(f=>f.severity==="blocker").map(f=>f.detail).join("; ")}`;
     if (root.status === "running") { try { engine.blockMission(rootId, detail); } catch {} }
+    else if (root.status === "queued") { try { engine.transition(store.get("missions", rootId), "blocked", { blockedReason: detail, lease: null }); } catch {} }
     event("orchestration_executable_qa_blocked", { error: cap(detail, 300) });
     return { ok: false, state: "blocked", reason: "executable_qa", detail,
       done: orch.steps.length, total: orch.steps.length, mission: store.get("missions", rootId) };
@@ -379,7 +380,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   // so every previewPath was null — a record, never a link).
   evidence.orchestration.previewPerRun = previewPerRun(orch,
     store.all("artifacts", (a) => a.missionId === rootId || orch.steps.some((x) => x.childMissionId === a.missionId)));
-  if (root.status === "queued") root = engine.claimMission(rootId, "main-office:orchestrator") || root;
+  if (root.status === "queued") root = engine.claimMission(rootId, "main-office:orchestrator", { leaseMs: 600000 }) || root;
   if (root.status === "running") {
     try { engine.completeToVerify(rootId, root.lease?.owner || "main-office:orchestrator", evidence, root.lease?.token); }
     catch { store.update("missions", rootId, { evidence }); }
@@ -402,7 +403,7 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
     const done = orch.steps.filter((x) => x.status === "done" && x.n !== step.n);
     step.summary = done.length
       ? `Main Office report: ${done.map((x) => `step ${x.n} ${x.owner} done`).join(", ")}. Deliverable and gate evidence are on this card for owner verify.`
-      : `Main Office intake: Hydrogen plan accepted (${orch.steps.length} steps: ${orch.steps.map((x) => x.owner).join(" → ")}). Dispatching specialists now.`;
+      : `Main Office intake: ${/hydrogen/i.test(root.plan?.planner?.used || "") ? "Hydrogen plan" : `deterministic fallback plan (${root.plan?.planner?.used || "planner models unavailable"} — no model wrote this plan)`} accepted (${orch.steps.length} steps: ${orch.steps.map((x) => x.owner).join(" → ")}). Dispatching specialists now.`;
     step.deterministic = true;
     recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: 0, status: "done", detail: "deterministic supervisor step, no model call" });
     makeCheckpoint(orch, step);

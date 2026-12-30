@@ -64,6 +64,21 @@ export function executionGate(artifacts = []) {
         classList: { add() {}, remove() {}, toggle() { return false; }, contains() { return false; } },
         addEventListener(type, fn) { listeners.push({ type, fn }); },
         removeEventListener() {}, setAttribute() {}, getAttribute() { return null; },
+        // Phase 0 (live dental task): dialog.showModal / input.removeAttribute
+        // returned an element proxy, so calling them threw "is not a function"
+        // and QA blocked a page that works in a real browser. Explicit
+        // browser APIs pages commonly call; unknown props stay permissive.
+        removeAttribute() {}, hasAttribute() { return false; }, toggleAttribute() { return false; },
+        showModal() { this.open = true; }, show() { this.open = true; }, close() { this.open = false; },
+        insertBefore(c) { return c; }, replaceChild(c) { return c; }, cloneNode() { return makeEl(`${key}-clone`); },
+        contains() { return false; }, matches() { return false; }, dispatchEvent() { return true; },
+        requestSubmit() {}, checkValidity() { return true; }, reportValidity() { return true; },
+        setCustomValidity() {}, select() {}, setSelectionRange() {}, setRangeText() {},
+        animate() { return { finished: Promise.resolve(), cancel() {}, finish() {} }; },
+        getContext() { return makeEl(`${key}-ctx`); }, play() { return Promise.resolve(); },
+        pause() {}, load() {}, canPlayType() { return ""; }, toDataURL() { return ""; },
+        getBoundingClientRect2() {}, offsetParent: null, offsetWidth: 100, offsetHeight: 40,
+        clientWidth: 100, clientHeight: 40, scrollWidth: 100, scrollHeight: 40,
         appendChild(c) { return c; }, append() {}, prepend() {}, remove() {}, click() {},
         querySelector(sel) { return makeEl(`${key} ${sel}`); },
         querySelectorAll() { return []; }, closest() { return null; },
@@ -71,7 +86,12 @@ export function executionGate(artifacts = []) {
         focus() {}, blur() {}, submit() {}, reset() {}, scrollIntoView() {},
       };
       const proxy = new Proxy(el, {
-        get(t, prop) { if (prop in t) return t[prop]; if (prop === Symbol.toPrimitive) return () => ""; return makeEl(`${key}.${String(prop)}`); },
+        get(t, prop) { if (prop in t) return t[prop]; if (prop === Symbol.toPrimitive) return () => "";
+          if (typeof prop === "symbol") return undefined;
+          // Unknown member: callable + chainable stub, never "is not a function".
+          const fn = function () { return makeEl(`${key}.${String(prop)}()`); };
+          return new Proxy(fn, { get: (ft, fp) => fp === Symbol.toPrimitive ? () => "" : makeEl(`${key}.${String(prop)}.${String(fp)}`),
+            set: () => true }); },
         set(t, prop, v) { t[prop] = v; return true; },
       });
       elCache.set(key, proxy); return proxy;
