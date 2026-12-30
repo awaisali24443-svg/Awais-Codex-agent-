@@ -969,3 +969,5 @@ Tests 357/357.
 - inline JS syntax blocker in executable QA, compact artifact instruction, upstream body budget halved, sandbox poll 2.5s
 - Tests 366/366. Code step 15min is Antigravity sandbox inherent; prompt/retry waste cut, not sandbox time.
 ## Critical artifact/QA fix 2026-12-30: primary deliverable pinned (no latest-name-wins shrink), gate reports renamed, QA failure verdict repairs, preview pins refs/version, queued planned roots auto-run, elapsed preserved, thinking 400ms/1s poll, download toast+bytes.
+
+- 2026-12-30 resume budget fix: wall budget = active supervisor time (idle gaps free); resume after block extends budget (+30min active, model-call/repair top-up, progress guard caps no-progress extensions); sandbox poll-resume no longer burns model-call budget; UI resumes poll-due Code child in ~10s (was root-lease expiry ~2min idle per 30s poll, 25min Code step); step progress polls shown. Tests 371/371.
