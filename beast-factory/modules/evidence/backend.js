@@ -24,9 +24,19 @@ export function registerArtifact(store, { name, content = "", summary = "", miss
     if (!cleanSummary) cleanSummary = cleanContent.slice(0, 2000);
     cleanContent = "";
   }
-  const prior = store.all("artifacts", (a) => a.name === cleanName && (a.missionId || null) === missionId)
-    .sort((a, b) => (a.version || 1) - (b.version || 1));
+  // Lineage scope: mission artifacts version within their mission;
+  // manual/project artifacts within their project (missionId null for
+  // all of them previously conflated unrelated projects' index.html).
+  const prior = store.all("artifacts", (a) => a.name === cleanName
+      && (missionId ? a.missionId === missionId
+        : !a.missionId && (a.projectId || null) === (projectId || null)))
+    .sort((a, b) => (a.version || 1) - (b.version || 1)
+      || String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
   const parent = prior[prior.length - 1] || null;
+  // Identical re-register (repair rerun / duplicate evidence entry) is
+  // the same version, not a new one.
+  const sha = createHash("sha256").update(cleanContent).digest("hex");
+  if (parent && cleanContent && parent.sha256 === sha) return parent;
   return store.insert("artifacts", {
     name: cleanName, content: cleanContent,
     // Sprint P1: summary is its OWN field, never the file body. A
@@ -35,7 +45,7 @@ export function registerArtifact(store, { name, content = "", summary = "", miss
     summary: cleanSummary, summaryOnly: !cleanContent,
     missionId, projectId, factory, producer, status,
     version: (parent?.version || 0) + 1, parentId: parent?.id || null,
-    sha256: createHash("sha256").update(cleanContent).digest("hex"),
+    sha256: sha,
     bytes: Buffer.byteLength(cleanContent),
     ...(truncated ? { truncated: true, originalChars: rawContent.length,
       truncateWarning: `artifact body truncated at ${ARTIFACT_CONTENT_CAP} characters (original ${rawContent.length}) — stored file is incomplete` } : {}),
@@ -179,15 +189,26 @@ export function buildUpstreamArtifacts(store, mission) {
   if (!mission.projectId) return [];
   const deps = UPSTREAM_DEPENDENCIES[mission.factory];
   if (!deps) return [];
+  let bodyBudget = 16000; // real bodies for QA/Security, capped total
   return store.all("missions", (m) => m.projectId === mission.projectId && m.id !== mission.id
       && deps.includes(m.factory) && m.status === "done" && m.evidence)
-    .map((m) => ({ factory: m.factory, title: m.title, summary: m.evidence.summary || "",
-      artifacts: m.evidence.artifacts || [], evidence: m.evidence.evidence || [], risks: m.evidence.risks || [] }));
+    .map((m) => {
+      const bodies = [];
+      for (const a of store.all("artifacts", (x) => x.missionId === m.id && x.content && !x.summaryOnly)) {
+        if (bodyBudget <= 0) break;
+        const content = a.content.slice(0, bodyBudget); bodyBudget -= content.length;
+        bodies.push({ name: a.name, content, truncated: content.length < a.content.length });
+      }
+      return { factory: m.factory, title: m.title, summary: m.evidence.summary || "",
+        artifacts: m.evidence.artifacts || [], bodies,
+        evidence: m.evidence.evidence || [], risks: m.evidence.risks || [] };
+    });
 }
 export function formatUpstreamContext(artifacts) {
   if (!artifacts?.length) return "";
   return artifacts.map((a) => `[${a.factory}] ${a.title}\nSummary: ${a.summary}` +
-    (a.artifacts.length ? `\nArtifacts: ${a.artifacts.join("; ")}` : "") +
+    (a.artifacts.length ? `\nArtifacts: ${a.artifacts.map((x) => typeof x === "string" ? x : x?.name || "").filter(Boolean).join("; ")}` : "") +
+    ((a.bodies || []).length ? `\nArtifact bodies (check THESE, not the summary):\n${a.bodies.map((b) => `--- ${b.name}${b.truncated ? " (truncated)" : ""} ---\n${b.content}`).join("\n")}` : "") +
     (a.evidence.length ? `\nEvidence: ${a.evidence.join("; ")}` : "") +
     (a.risks.length ? `\nRisks: ${a.risks.join("; ")}` : "")).join("\n---\n");
 }

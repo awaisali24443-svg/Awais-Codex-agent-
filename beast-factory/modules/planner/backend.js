@@ -58,7 +58,7 @@ const isBuildStep = (s) => s.owner === "code"
   && /\b(build|create|implement|develop|code|write|produce|deliver)\b/i.test(`${s.title} ${s.detail}`)
   && /\b(artifact|app|website|web ?site|html|file|code|page|dashboard|working|prototype|mvp)\b/i.test(`${s.title} ${s.detail}`);
 
-export function buildPlannerPrompt({ objective, factories = [], skills = [], requestedFactory = null } = {}) {
+export function buildPlannerPrompt({ objective, context = "", factories = [], skills = [], requestedFactory = null } = {}) {
   const facs = normFactories(factories);
   const sk = normSkills(skills);
   return [
@@ -66,6 +66,7 @@ export function buildPlannerPrompt({ objective, factories = [], skills = [], req
     "A user just gave ONE task. Before any specialist starts, you must write the complete plan for it.",
     "",
     `USER TASK: ${cap(objective, 4000)}`,
+    ...(cap(context, 8000) ? [`USER CONTEXT (requirements/constraints the plan must honour): ${cap(context, 8000)}`] : []),
     ...(requestedFactory && requestedFactory !== "main-office"
       ? [`The user submitted this from the ${requestedFactory} specialist: prefer ${requestedFactory} as lead unless the task clearly belongs to another specialist.`] : []),
     "",
@@ -123,17 +124,33 @@ export function validatePlan(raw, { objective = "", factories = [], skills = [],
     throw new Error("planner reply was not a JSON plan object");
   const slugs = new Set(normFactories(factories).map((f) => f.slug));
   const fallbackOwner = slugs.has("main-office") ? "main-office" : [...slugs][0] || "main-office";
-  let steps = (Array.isArray(raw.steps) ? raw.steps : [])
+  // dependsOn refers to ORIGINAL 1-based positions. Filtering unusable
+  // steps, slicing, and the build-step insert/move below all renumber —
+  // remap through step identity each time, or a step ends up depending
+  // on itself / a later step (orchestration deadlock/wrong handoff).
+  const renumber = (list) => {
+    const pos = new Map(list.map((s, i) => [s._orig, i + 1]));
+    return list.map((s, i) => {
+      const { _orig, dependsOn, ...rest } = s;
+      const out = { n: i + 1, ...rest, check: s.check || `Step ${i + 1} output exists and matches its detail.` };
+      // Keep dependsOn in _orig space until the final strip converts it;
+      // drop deps on filtered-out or now-later steps.
+      if (Array.isArray(dependsOn))
+        out.dependsOn = [...new Set(dependsOn.filter((d) => pos.get(d) >= 1 && pos.get(d) < i + 1))];
+      return { ...out, _orig };
+    });
+  };
+  let steps = renumber((Array.isArray(raw.steps) ? raw.steps : [])
     .map((s, i) => ({
+      _orig: i + 1,
       title: cap(s?.title, PLAN_CAPS.stepTitle),
       owner: slugs.has(s?.owner) ? s.owner : fallbackOwner,
       detail: cap(s?.detail, PLAN_CAPS.stepDetail),
       check: cap(s?.check, PLAN_CAPS.stepCheck),
-      ...(Array.isArray(s?.dependsOn) ? { dependsOn: [...new Set(s.dependsOn.map(Number).filter((d) => d >= 1 && d < i + 1))] } : {}),
+      ...(Array.isArray(s?.dependsOn) ? { dependsOn: [...new Set(s.dependsOn.map(Number).filter((d) => Number.isInteger(d) && d >= 1 && d < i + 1))] } : {}),
     }))
     .filter((s) => s.title && s.detail)
-    .slice(0, PLAN_CAPS.steps)
-    .map((s, i) => ({ n: i + 1, ...s, check: s.check || `Step ${i + 1} output exists and matches its detail.` }));
+    .slice(0, PLAN_CAPS.steps));
   if (steps.length < 3)
     throw new Error(`planner reply had ${steps.length} usable step(s), need at least 3`);
   const wantedSkills = normSkills(skills).map((s) => s.name);
@@ -156,6 +173,7 @@ export function validatePlan(raw, { objective = "", factories = [], skills = [],
     if (buildIdx < 0) {
       const insertAt = leadIdx >= 0 ? leadIdx : steps.length;
       steps.splice(insertAt, 0, {
+        _orig: 0, dependsOn: insertAt > 0 ? [steps[insertAt - 1]._orig] : [],
         title: "Build the working artifact (code)", owner: "code",
         detail: `Code builds the actual working artifact for: ${cap(objective, 400)}. Complete, runnable files (e.g. index.html or the app source) delivered as artifact bodies — not a PRD, spec or plan document. Design polish may follow, but the build itself is code-owned and leads.`,
         check: "A complete working artifact exists (real file bodies), not only a document about building it.",
@@ -167,8 +185,11 @@ export function validatePlan(raw, { objective = "", factories = [], skills = [],
       buildArtifactEnforced = true;
     }
     if (buildArtifactEnforced)
-      steps = steps.slice(0, PLAN_CAPS.steps).map((s, i) => ({ ...s, n: i + 1 }));
+      steps = renumber(steps.slice(0, PLAN_CAPS.steps));
   }
+  { const pos = new Map(steps.map((s, i) => [s._orig, i + 1]));
+    steps = steps.map(({ _orig, dependsOn, ...s }) => Array.isArray(dependsOn)
+      ? { ...s, dependsOn: [...new Set(dependsOn.map((d) => pos.get(d)).filter((d) => d >= 1 && d < s.n))] } : s); }
   // Requested-specialist repair: an all-main-office plan for a task the
   // user gave a named specialist routes its core step to that specialist
   // (generic objective, no clearer owner) instead of stranding it.
@@ -291,13 +312,13 @@ export const isNonRetryablePlannerError = (e) => {
 // planTask: Hydrogen first, ladder on error/unparseable, deterministic last.
 // fallbacks[] records each failed attempt {model, error} in order.
 // onAttempt(modelId, ok, error) fires per real attempt (breaker recording).
-export async function planTask({ objective, factories = [], skills = [], callModel, requestedFactory = null, onAttempt = null, maxModelCalls = 6 } = {}) {
+export async function planTask({ objective, context = "", factories = [], skills = [], callModel, requestedFactory = null, onAttempt = null, maxModelCalls = 6 } = {}) {
   const fallbacks = [];
   if (typeof callModel !== "function") {
     return deterministicPlan({ objective, factories, skills, requestedFactory,
       fallbacks: [{ model: PLANNER_MODEL, error: "no model caller configured" }] });
   }
-  const prompt = buildPlannerPrompt({ objective, factories, skills, requestedFactory });
+  const prompt = buildPlannerPrompt({ objective, context, factories, skills, requestedFactory });
   for (const modelId of PLANNER_LADDER.slice(0, Math.max(1, maxModelCalls))) {
     try {
       const text = await callModel(modelId, prompt);
@@ -310,7 +331,7 @@ export async function planTask({ objective, factories = [], skills = [], callMod
       try { onAttempt?.(modelId, false, e); } catch {}
       fallbacks.push({ model: modelId,
         error: cap(redactSecrets(e?.message || e), PLAN_CAPS.error) || "planner call failed" });
-      if (isNonRetryablePlannerError(e)) break; // same key/prompt: ladder cannot fix 400/401/403
+      if (e?.plannerFatal || isNonRetryablePlannerError(e)) break; // same key/prompt/storage: ladder cannot fix it
     }
   }
   return deterministicPlan({ objective, factories, skills, fallbacks, requestedFactory });

@@ -234,12 +234,20 @@ export class Engine {
     if (context.length > 20000) throw new Error("context too long (max 20000 characters)");
     if (!["task", "change-request", "regression", "team-service"].includes(kind)) throw new Error(`unknown mission kind: ${kind}`);
     if (idempotencyKey != null && (typeof idempotencyKey !== "string" || idempotencyKey.length > 200)) throw new Error("bad idempotencyKey");
+    for (const [name, v] of [["clientId", clientId], ["projectId", projectId], ["parentMissionId", parentMissionId], ["rootMissionId", rootMissionId], ["serviceRequestId", serviceRequestId], ["teamService", teamService]])
+      if (v != null && (typeof v !== "string" || v.length > 200)) throw new Error(`bad ${name}`);
+    if (!Number.isInteger(teamDepth) || teamDepth < 0 || teamDepth > 10) throw new Error("bad teamDepth");
     // estimate is NOT client-controlled: one request = one quota unit.
     // (A client-sent estimate of 0/-50 previously bypassed quota entirely.)
     const estimate = 1;
     modelId = validateModelChoice(modelId); // allowlist: unknown/non-callable rejected
     const key = idempotencyKey || `${factory}:${title.trim().toLowerCase()}:${objective.trim().toLowerCase()}:${projectId || clientId || "personal"}`;
-    const dup = this.store.all("missions", (m) => m.idempotencyKey === key)[0];
+    // Prefer an ACTIVE duplicate over the oldest record: after a finished
+    // mission is legitimately resubmitted (fresh mission, same key), a
+    // third submission must find that fresh queued mission — picking the
+    // oldest (done) record created a duplicate every resubmission.
+    const dups = this.store.all("missions", (m) => m.idempotencyKey === key);
+    const dup = dups.find((m) => ["queued", "running", "verify"].includes(m.status)) || dups[dups.length - 1];
     // Project missions dedupe forever (pipeline re-runs must not recreate
     // them). Personal missions dedupe only while active — re-adding the
     // same task after it finished/blocked creates a fresh mission.
@@ -427,7 +435,13 @@ export class Engine {
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (m.status !== "verify") throw new Error("mission is not in verify");
-    if (verdict.pass) return this.transition(m, "done", { providerFailure: null, nextRetryAt: null, result: { verifiedAt: new Date().toISOString(), notes: verdict.notes || "" } });
+    if (verdict.pass) {
+      const done = this.transition(m, "done", { providerFailure: null, nextRetryAt: null, result: { verifiedAt: new Date().toISOString(), notes: verdict.notes || "" } });
+      // Artifact registry status follows the mission (was stuck "verify").
+      for (const a of this.store.all("artifacts", (x) => x.missionId === missionId && x.status === "verify"))
+        this.store.update("artifacts", a.id, { status: "verified" });
+      return done;
+    }
     // Repair round is spent by REQUESTS, not attempts: a crash-resume
     // increments attempts without a new request and must not eat the repair.
     // A verify-reject is NEVER a provider failure, even if the notes
@@ -451,6 +465,10 @@ export class Engine {
       ? new Date(now + providerRetryDelayMs(Math.max(m.providerRetryCount || 1, 1), random)).toISOString() : null;
     return this.transition(m, "blocked", { blockedReason: reason, lease: null,
       providerFailure: pf, nextRetryAt, workerBlocked: workerBlocked || null,
+      // A NEW provider/worker block supersedes an old verify-reject stamp:
+      // otherwise recoveryEligible/workerRepairEligible stay false forever
+      // (verify-reject -> repair run -> 503 had no recovery path).
+      ...((pf || workerBlocked) ? { verifyRejectedAt: null } : {}),
       ...(pf ? { lastProviderFailure: pf } : {}) });
   }
   // Real-user retry: a blocked/failed mission (no key then, quota then,

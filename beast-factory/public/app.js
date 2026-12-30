@@ -87,7 +87,7 @@ function showNetError(msg) {
 }
 let toastTimer = null;
 function toast(msg, isErr = false) {
-  const t = $("#toast"); t.textContent = msg; t.className = "toast" + (isErr ? " err-toast" : "");
+  const t = $("#toast"); t.textContent = msg; t.setAttribute("role", isErr ? "alert" : "status"); t.className = "toast" + (isErr ? " err-toast" : "");
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.add("hidden"), isErr ? 12000 : 6000);
 }
 // ---- submission cards: NEVER silent (2026-12-28 Noor Coffee fail) ----
@@ -302,8 +302,10 @@ function missionActs(m) {
       ? `<button data-files="${m.id}">⬇ Sandbox files</button>`
       : `<button disabled title="Sandbox files unavailable — no sandbox environment yet">⬇ Sandbox files</button><span class="btn-reason">Sandbox files unavailable — no sandbox environment was created for this task yet.</span>`) : "",
     m.evidence ? `<button data-read="${m.id}">Read result</button>` : "",
-    `<button data-note="${m.id}">Voice note</button>`,
+    (typeof canRecord === "undefined" || canRecord) ? `<button data-note="${m.id}">Voice note</button>` : `<button disabled title="Voice note recording is not available in this browser">Voice note</button>`,
     m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify &amp; close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : "",
+    ...(m.orchestration?.steps || []).filter((st) => st.requiresApproval && !st.approved && st.status !== "done").map((st) =>
+      `<span class="approval-box" role="alert">⏸ Approval needed — Step ${st.n} (${esc(agentName(st.owner))}): ${esc(st.title)}. Deploy/publish/delete/payment step, runs only if you approve.<button data-orch-approve="${m.id}:${st.n}" class="primary small">✓ Approve step ${st.n}</button><button data-orch-reject="${m.id}:${st.n}">✗ Reject</button></span>`),
     m.status === "blocked" && m.orchestration && m.orchestration.state !== "done"
       ? `<button data-run="${m.id}" class="primary small">↻ Resume team (done steps kept)</button>` : "",
     ["blocked", "failed"].includes(m.status) && !m.orchestration && (rc < 2 || m.recoveryEligible || wait > 0)
@@ -368,11 +370,18 @@ function missionEvidenceLine(m) {
   const steps = m.planSteps || plan?.steps || [];
   const owners = [...new Set((Array.isArray(steps) ? steps : [])
     .map((st) => st?.owner || st?.factory || st?.specialist || st?.agent).filter(Boolean).map(agentName))];
+  const skillHow = new Map();
+  for (const x of [...(m.evidence?.skills_applied || []), ...(m.skillsApplied || [])]) {
+    const name = x?.skill || x; if (name && x?.how && !skillHow.has(name)) skillHow.set(name, String(x.how));
+  }
   const skillNames = [...new Set([
     ...(m.evidence?.skills_applied || []).map((x) => x?.skill || x),
     ...(m.skillsApplied || []).map((x) => x?.skill || x),
     ...(m.injectedSkills || []).map((x) => x?.skill || x?.name || x),
-  ].filter(Boolean))];
+  ].filter(Boolean))].map((name) => {
+    const how = skillHow.get(name);
+    return how ? `${name} — ${how.length > 140 ? how.slice(0, 140) + "…" : how}` : name;
+  });
   const bits = [];
   const orch = m.orchestration;
   if (orch?.steps?.length) {
@@ -384,6 +393,14 @@ function missionEvidenceLine(m) {
   if (owners.length) bits.push(`Specialists: ${owners.join(", ")}`);
   if (skillNames.length) bits.push(`Skills used: ${skillNames.join(", ")}`);
   return bits.length ? `<div class="evidence-line">${esc(bits.join(" · "))}</div>` : "";
+}
+
+function missionTimeline(m) {
+  const o = m.orchestration; if (!o?.steps?.length) return "";
+  const icon = { done: "✓", running: "◐", pending: "○", failed: "✗", blocked: "⏸" };
+  const rows = o.steps.map((st) => `<li class="tl-step tl-${esc(st.status)}"><span class="tl-dot" aria-hidden="true">${icon[st.status] || "○"}</span><span class="tl-main"><strong>${esc(agentName(st.owner))}</strong> · ${esc(st.title)} <small>${esc(st.status)}${st.attempts ? ` · attempt ${st.attempts}` : ""}${st.requiresApproval && !st.approved ? " · approval needed" : ""}</small>${st.summary ? `<span class="tl-summary">${esc(String(st.summary).slice(0, 180))}${String(st.summary).length > 180 ? "…" : ""}</span>` : ""}${st.error ? `<span class="tl-error">${esc(String(st.error).slice(0, 180))}${String(st.error).length > 180 ? "…" : ""}</span>` : ""}</span></li>`).join("");
+  const stateLabel = { awaiting_approval: "⏸ Waiting for your approval", running: "◐ Team working", done: "✓ Team done", blocked: "✗ Blocked — reason on card" }[o.state] || o.state;
+  return `<details class="timeline" ${o.state === "awaiting_approval" ? "open" : ""}><summary>${esc(stateLabel)} · ${o.steps.filter((x) => x.status === "done").length}/${o.steps.length} steps</summary><ol class="tl-list">${rows}</ol></details>`;
 }
 // Per-agent API keys (Settings): organization only, one quota ledger.
 const AGENTS = Object.entries(AGENT_NAMES).map(([slug, name]) => ({ slug, name }));
@@ -430,6 +447,7 @@ function downloadArtifact(name, body) {
   toast(`Downloaded ${fileName}.`);
 }
 let previewArtifact = null; // {id, name, body, versions} currently in the modal
+let previewOpener = null;
 const pendingActionKeys = new Map();
 function actionKey(scope) {
   if (!pendingActionKeys.has(scope))
@@ -482,6 +500,7 @@ async function openPreview(name, body, id = null) {
   setBtn("#previewClose", true, "");
   const reasonEl = $("#previewReason");
   if (reasonEl) reasonEl.textContent = [...new Set(reasons)].join(" ");
+  if (modal.classList.contains("hidden")) previewOpener = document.activeElement;
   modal.classList.remove("hidden");
   $("#previewClose")?.focus();
 }
@@ -490,6 +509,7 @@ function closePreview() {
   modal.classList.add("hidden");
   const frame = $("#previewFrame"); if (frame) frame.removeAttribute("srcdoc");
   previewArtifact = null;
+  if (previewOpener?.isConnected) previewOpener.focus(); previewOpener = null;
 }
 function renderAgentKeys() {
   const el = $("#agentKeys"); if (!el) return;
@@ -509,6 +529,30 @@ function renderAgentKeys() {
   }).join("");
   el.querySelectorAll("[data-agent-key-input]").forEach((i) => { if (typed[i.dataset.agentKeyInput]) i.value = typed[i.dataset.agentKeyInput]; });
 }
+// WhatsApp config honesty (Settings only, clean front kept): the backend
+// always sent state.whatsapp but the UI never showed it, so key rotation
+// and poll proof were impossible from the app. Show agent + cloud state
+// exactly as reported; never claim "connected" without a poll reply.
+function renderWaSettings() {
+  const el = $("#whatsappState"); if (!el) return;
+  const wa = state?.whatsapp, agent = wa?.agent || {};
+  if (!wa) { el.textContent = "WhatsApp state unavailable from the server — configuration cannot be verified here."; return; }
+  const bits = [];
+  bits.push(agent.configured
+    ? `Agent key configured (${agent.keySource || "saved"}${agent.keyHint ? " " + agent.keyHint : ""}).`
+    : "Agent key NOT configured — paste it below or set WHATSAPP_AGENT_API_KEY in server env.");
+  if (agent.baseValid === false) bits.push(`Agent base invalid: ${agent.baseError || "check server env"}.`);
+  if (agent.blocked) bits.push(`Blocked: ${typeof agent.blocked === "string" ? agent.blocked : agent.blocked.reason || JSON.stringify(agent.blocked)}`);
+  bits.push(agent.lastPollAt
+    ? `Last poll ${String(agent.lastPollAt).slice(0, 16).replace("T", " ")}${agent.lastPollResult ? " — " + (typeof agent.lastPollResult === "string" ? agent.lastPollResult : agent.lastPollResult.reason || (agent.lastPollResult.ok ? "ok" : "no reply")) : ""}.`
+    : "Never polled yet — tap Poll now, then send “status” in WhatsApp; only a reply proves the link.");
+  bits.push(wa.configured ? "Cloud API configured (can receive + send)."
+    : `Cloud API not configured — missing in server env: ${(wa.missing || []).join(", ") || "unknown"}${wa.invalid?.length ? "; invalid: " + wa.invalid.join(", ") : ""}.`);
+  el.textContent = bits.join(" ");
+  const poll = $("#whatsappPollBtn"), clear = $("#clearWhatsappKeyBtn");
+  if (poll) { poll.disabled = !agent.configured; poll.title = agent.configured ? "" : "Poll unavailable — configure the agent key first."; }
+  if (clear) { clear.disabled = !(agent.keyHint && agent.keySource !== "env"); clear.title = clear.disabled ? "No saved key to clear (env key, if any, is managed in server env)." : ""; }
+}
 function render() {
   current = "main-office";
   if (draftFactory !== current) restoreDraft(current);
@@ -522,10 +566,16 @@ function render() {
   $("#ephemeralBanner").classList.toggle("hidden", !state.server?.storeEphemeral);
   const cols = [["running", "Working"], ["verify", "Verify"], ["queued", "Queued"], ["done", "Done"]];
   const boardOpen = captureOpen($("#board"));
-  $("#board").innerHTML = cols.map(([s, label]) => {
+  const bfActive = Boolean(($("#boardFilter")?.value || "").trim());
+  const visibleTotal = cols.reduce((n, [s]) => n + boardMissions(s).length, 0);
+  if (!visibleTotal && !localSubmissions.length) {
+    $("#board").innerHTML = bfActive
+      ? '<div class="col"><p class="muted" role="status">No tasks match your search. Clear the search above to see all tasks.</p></div>'
+      : '<div class="col"><p class="muted" role="status">No tasks yet — write your first task above and tap Send. Results, approvals and artifacts will appear here.</p></div>';
+  } else $("#board").innerHTML = cols.map(([s, label]) => {
     const all = boardMissions(s);
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionArtifacts(m)}${m.evidence ? `<details><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<div class="col"><h3>${label} (${all.length})</h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionTimeline(m)}${missionArtifacts(m)}${m.evidence ? `<details><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || '<p class="muted">Empty</p>'}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
   }).join("");
   const mn = $("#missionsNote");
   if (mn) {
@@ -554,6 +604,16 @@ function render() {
     }, "Sent back for the repair round.");
     acts.append(input, go); input.focus();
   });
+  document.querySelectorAll("[data-orch-approve],[data-orch-reject]").forEach((b) => b.onclick = () => act(async () => {
+    const raw = b.dataset.orchApprove || b.dataset.orchReject; const [mid, step] = raw.split(":");
+    const decision = b.dataset.orchApprove ? "approve" : "reject";
+    await api(`/api/missions/${mid}/orchestration/approve`, { method: "POST", body: JSON.stringify({ step: Number(step), decision }) });
+    await load();
+    const mm = state.missions.find((x) => x.id === mid);
+    toast(decision === "reject" ? "Rejected — step blocked with reason."
+      : mm?.status === "blocked" ? "Approved — tap Resume team on the card to continue."
+      : "Approved — the team continues on the next run/poll.");
+  }, null, b));
   document.querySelectorAll("[data-requeue]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.requeue), null, b));
   document.querySelectorAll("[data-recover]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.recover, { modelId: "flash-lite-3-5" }), null, b));
   document.querySelectorAll("[data-worker-repair]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.workerRepair, { workerRepair: true }), null, b));
@@ -611,6 +671,7 @@ function render() {
     ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. The global key is the fallback for every agent.`
     : "Not configured yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on server) or set GEMINI_API_KEY in server env.";
   renderAgentKeys();
+  renderWaSettings();
   renderProjects();
   renderVoiceSettings();
   updateStatusLine();
@@ -637,7 +698,13 @@ if (previewModalEl) {
   $("#previewDownload").onclick = () => { if (previewArtifact) downloadArtifact(previewArtifact.name, previewArtifact.body); };
   $("#previewDesktop").onclick = () => $("#previewFrame").classList.remove("mobile");
   $("#previewMobile").onclick = () => $("#previewFrame").classList.add("mobile");
-  $("#previewRefresh").onclick = () => { if (previewArtifact) openPreview(previewArtifact.name, previewArtifact.body, previewArtifact.id); };
+  $("#previewRefresh").onclick = (e) => act(async () => {
+    if (!previewArtifact) return;
+    // Refresh must refetch the stored body, not re-render the stale copy.
+    const body = previewArtifact.id ? await fetchArtifactBody(previewArtifact.id) : previewArtifact.body;
+    await openPreview(previewArtifact.name, body, previewArtifact.id);
+    toast("Preview refreshed from the stored file.");
+  }, null, e.currentTarget);
   $("#previewOpenFull").onclick = () => { if (previewArtifact?.id) window.open(`/preview/${previewArtifact.id}`, "_blank", "noopener"); };
   $("#previewDeploy").onclick = () => { if (previewArtifact?.id) deployWithApproval(previewArtifact.id); };
   $("#previewVersion").onchange = (e) => act(async () => {
@@ -663,6 +730,9 @@ if (netRetryBtn) netRetryBtn.onclick = () => withBusy(netRetryBtn, async () => {
   catch (e) { showNetError(e.message); }
 });
 $("#missionObjective").addEventListener("input", saveDraft);
+$("#missionObjective").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); submitObjective(null); }
+});
 // One submit = one visible outcome: pending card -> real card, or a
 // persistent error card with reason + Retry. Same idempotency key on
 // retry, so a timeout-after-save finds the same mission, never a copy.
@@ -749,13 +819,45 @@ if (agentKeysEl) agentKeysEl.addEventListener("click", (e) => {
   const clearBtn = e.target.closest("[data-agent-clear]");
   if (clearBtn) {
     const slug = clearBtn.dataset.agentClear;
+    if (!clearBtn.dataset.armed) {
+      clearBtn.dataset.armed = "1"; clearBtn.textContent = "Tap again to clear";
+      setTimeout(() => { delete clearBtn.dataset.armed; clearBtn.textContent = "Clear"; }, 4000);
+      return;
+    }
     act(async () => {
       const r = await api("/api/settings/agent-key/clear", { method: "POST", body: JSON.stringify({ factory: slug }) });
       await load(); toast(r.note || `${agentName(slug)} key cleared.`);
     }, null, clearBtn);
   }
 });
-$("#clearKeyBtn").onclick = () => act(async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
+// Two-tap arm for destructive key clears: first tap asks, second clears.
+function armClear(btn, fn) {
+  if (!btn) return;
+  btn.onclick = () => {
+    if (!btn.dataset.armed) {
+      btn.dataset.armed = "1"; btn.dataset.label = btn.textContent;
+      btn.textContent = "Tap again to clear";
+      setTimeout(() => { delete btn.dataset.armed; btn.textContent = btn.dataset.label; }, 4000);
+      return;
+    }
+    delete btn.dataset.armed; btn.textContent = btn.dataset.label;
+    act(fn, null, btn);
+  };
+}
+armClear($("#clearKeyBtn"), async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
+armClear($("#clearWhatsappKeyBtn"), async () => { const r = await api("/api/settings/whatsapp-agent-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
+const whatsappKeyForm = $("#whatsappKeyForm");
+if (whatsappKeyForm) whatsappKeyForm.onsubmit = (e) => {
+  e.preventDefault(); const fd = new FormData(e.target);
+  if (!String(fd.get("apiKey") || "").trim()) { toast("Paste the WhatsApp agent key first.", true); return; }
+  act(async () => { const r = await api("/api/settings/whatsapp-agent-key", { method: "POST", body: JSON.stringify({ apiKey: fd.get("apiKey") }) }); e.target.reset(); await load(); toast(r.note || "WhatsApp key saved."); });
+};
+const whatsappPollBtn = $("#whatsappPollBtn");
+if (whatsappPollBtn) whatsappPollBtn.onclick = () => act(async () => {
+  const r = await api("/api/whatsapp/agent/poll", { method: "POST", body: JSON.stringify({ timeoutSec: 5 }) });
+  await load();
+  toast(r.ok ? `Poll ok — ${r.updates ?? 0} update(s). Send “status” in WhatsApp to prove the reply path.` : `Poll did not prove the link: ${r.reason || r.detail || "no reply"}`, !r.ok);
+}, null, whatsappPollBtn);
 load().catch((e) => showNetError(e.message));
 // Live updates: SSE is short-lived replay on serverless (Vercel), so poll
 // /api/state as the fallback — 20s only while a mission is running/verify,
@@ -878,7 +980,7 @@ async function runVoiceCommandInner(text) {
   else if (command.action === "stop-reading") window.speechSynthesis?.cancel();
 }
 function speak(text, overrides = null) {
-  if (!canSpeak) { const vs = $("#voiceState"); if (vs) vs.textContent = "Voice output not available in this browser."; return; }
+  if (!canSpeak) { const vs = $("#voiceState"); if (vs) vs.textContent = "Voice output not available in this browser."; toast("Voice output is not available in this browser.", true); return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(String(text).slice(0, 1200));
   const v = { ...voiceSettings(), ...(overrides || {}) };
@@ -906,8 +1008,11 @@ function readStatus() {
 function renderVoiceSettings() {
   const support = $("#voiceSupport"); if (support) support.textContent = voiceSupportText();
   const dBtn = $("#dictateBtn"), cBtn = $("#commandBtn");
-  if (dBtn) dBtn.disabled = !canListen;
-  if (cBtn) cBtn.disabled = !canListen;
+  const noListen = "Voice input is not available in this browser — typing works; try Chrome/Edge for dictation.";
+  if (dBtn) { dBtn.disabled = !canListen; dBtn.title = canListen ? "" : noListen; }
+  if (cBtn) { cBtn.disabled = !canListen; cBtn.title = canListen ? "" : noListen; }
+  const ds = $("#dictateState");
+  if (ds && !canListen && !ds.textContent) ds.textContent = noListen;
   const langEl = $("#voiceLang");
   if (langEl && document.activeElement !== langEl && !langEl.dataset.touched)
     langEl.value = voiceSettings().lang || "ur-PK";
@@ -1091,7 +1196,7 @@ function updateStatusLine() {
 // no selection loss). Signature excludes static catalogue payload.
 let lastRenderSig = "";
 function renderIfChanged() {
-  const { skills, mines, runLog, whatsapp, teamStatus, ...rest } = state || {};
+  const { skills, mines, runLog, teamStatus, ...rest } = state || {}; // whatsapp stays in sig: Settings status must refresh
   const sig = JSON.stringify(rest) + "|" + current + "|" + activeTab + "|" + ($("#boardFilter")?.value || "") + "|" + JSON.stringify(localSubmissions);
   if (sig === lastRenderSig && !$("#app").classList.contains("hidden")) { updateStatusLine(); return; }
   if (renderDeferredForFocus && document.activeElement?.closest?.("#board, #projects, #agentKeys, #previewModal")) return; // keep sig: next poll renders
@@ -1201,7 +1306,7 @@ if (latestBtn) latestBtn.onclick = () => scrollTo({ top: document.documentElemen
   };
   document.addEventListener("pointermove", (e) => {
     if (e.pointerType !== "mouse" && e.pointerType !== "pen") return;
-    const card = e.target.closest?.(".tilt-none");
+    const card = e.target.closest?.(".tilt-card");
     if (target && target !== card) { target.classList.remove("tilting"); target.style.transform = ""; }
     target = card || null; lastEvent = e;
     if (target) { target.classList.add("tilting"); if (!raf) raf = requestAnimationFrame(apply); }

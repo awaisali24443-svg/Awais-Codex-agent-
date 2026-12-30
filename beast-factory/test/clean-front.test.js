@@ -65,7 +65,7 @@ test("clean-front: Studio/Projects/Settings nav only, no specialist/skills/lane/
   for (const m of ["API keys", "Global key", "Per-agent keys", 'id="agentKeys"',
     "organization only", "one quota ledger", "do not multiply free quota", 'id="voiceLang"'])
     assert.ok(settings.includes(m), `settings: ${m}`);
-  for (const gone of ["whatsapp", "WhatsApp", "GitHub token", "quotaBox", "missionModel", "logToggle"])
+  for (const gone of ["GitHub token", "quotaBox", "missionModel", "logToggle"]) // WhatsApp config lives in Settings only (ux-audit 2026-12-30), never on the front
     assert.ok(!settings.includes(gone), `settings clutter gone: ${gone}`);
 });
 

@@ -29,10 +29,14 @@ export function exportFilename(a) {
 }
 // Versions of one artifact lineage (same mission + name), oldest first,
 // each with a diff summary vs the previous version.
+// Same lineage scope as registerArtifact: mission, else project.
+export const sameLineage = (x, artifact) => x.name === artifact.name
+  && (artifact.missionId ? x.missionId === artifact.missionId
+    : !x.missionId && (x.projectId || null) === (artifact.projectId || null));
 export function artifactVersions(store, artifact) {
-  const all = store.all("artifacts", (x) => x.name === artifact.name
-    && (x.missionId || null) === (artifact.missionId || null))
-    .sort((x, y) => (x.version || 1) - (y.version || 1));
+  const all = store.all("artifacts", (x) => sameLineage(x, artifact))
+    .sort((x, y) => (x.version || 1) - (y.version || 1)
+      || String(x.createdAt || "").localeCompare(String(y.createdAt || "")));
   return all.map((v, i) => ({
     id: v.id, version: v.version || i + 1, bytes: v.bytes ?? Buffer.byteLength(v.content || ""),
     size: formatBytes(v.bytes ?? Buffer.byteLength(v.content || "")),
@@ -64,7 +68,8 @@ export function crc32(buf) {
 export function buildZip(files) { // [{name, content(string|Buffer)}]
   const locals = [], centrals = []; let offset = 0;
   for (const f of files) {
-    const name = Buffer.from(String(f.name).replace(/\\/g, "/").replace(/^\/+/, ""), "utf8");
+    const name = Buffer.from(String(f.name).replace(/\\/g, "/").split("/")
+      .filter((seg) => seg && seg !== "." && seg !== "..").join("/") || "artifact.txt", "utf8");
     const data = Buffer.isBuffer(f.content) ? f.content : Buffer.from(String(f.content ?? ""), "utf8");
     const crc = crc32(data);
     const local = Buffer.alloc(30);
@@ -91,9 +96,10 @@ export function buildZip(files) { // [{name, content(string|Buffer)}]
 // Export bundle for a mission/project: every artifact WITH a body, plus a
 // README manifest. Summary-only artifacts are listed as warnings, never
 // exported as stub files.
-export function exportBundle(store, { missionId = null, projectId = null } = {}) {
+export function exportBundle(store, { missionId = null, projectId = null, artifactId = null } = {}) {
   const arts = store.all("artifacts", (a) =>
-    (missionId && a.missionId === missionId) || (projectId && a.projectId === projectId));
+    (artifactId && a.id === artifactId)
+    || (missionId && a.missionId === missionId) || (projectId && a.projectId === projectId));
   // Latest version WITH a body per name wins; a newer summary-only version
   // is a warning, never a reason to export a stub or drop the real file.
   const byName = new Map();
@@ -167,7 +173,7 @@ export async function deployArtifact(store, artifact, { approved = false, github
   const logs = [`deploy requested for ${artifact.name} v${artifact.version || 1} (${formatBytes(artifact.bytes)})`];
   if (!github || !owner) {
     logs.push("GITHUB_TOKEN not configured on the server — deploy-ready bundle prepared, nothing published.");
-    const bundle = exportBundle(store, { missionId: artifact.missionId, projectId: artifact.projectId });
+    const bundle = exportBundle(store, { missionId: artifact.missionId, projectId: artifact.projectId, artifactId: artifact.id });
     return recordDeploy(store, { artifactId: artifact.id, version: artifact.version || 1,
       status: "deploy-ready", target: "github-pages", liveUrl: null, logs,
       bundle: { files: bundle.files, bytes: bundle.bytes, warnings: bundle.warnings },
@@ -219,9 +225,9 @@ export async function deployArtifact(store, artifact, { approved = false, github
 }
 // Rollback = deploy the previous version's body again (same approval rule).
 export async function rollbackDeploy(store, artifact, opts = {}) {
-  const versions = store.all("artifacts", (x) => x.name === artifact.name
-    && (x.missionId || null) === (artifact.missionId || null) && hasBody(x))
-    .sort((a, b) => (b.version || 1) - (a.version || 1));
+  const versions = store.all("artifacts", (x) => sameLineage(x, artifact) && hasBody(x))
+    .sort((a, b) => (b.version || 1) - (a.version || 1)
+      || String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
   const prev = versions.find((v) => (v.version || 1) < (artifact.version || 1));
   if (!prev) { const e = new Error("no previous version with a file body to roll back to."); e.statusCode = 409; throw e; }
   const rec = await deployArtifact(store, prev, opts);

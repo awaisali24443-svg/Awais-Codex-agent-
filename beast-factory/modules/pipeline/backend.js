@@ -42,6 +42,10 @@ export function createClientProject(store, { clientName, business, contact = "",
   return { client, project };
 }
 
+// Pipeline stage missions only: change-request/regression/team-service
+// missions share factories (architect/qa/code) but must never satisfy a
+// pipeline stage or push gate. Legacy records without kind count.
+export const isPipelineMission = (m) => !m.kind || m.kind === "task";
 export function approveGate(store, projectId, gate, byWhom = "Awais") {
   const p = store.get("projects", projectId);
   if (!p) throw new Error("project not found");
@@ -49,6 +53,14 @@ export function approveGate(store, projectId, gate, byWhom = "Awais") {
   if (hasApproval(store, projectId, gate)) return store.all("approvals",(a)=>a.projectId===projectId&&a.gate===gate)[0]; // idempotent
   const okStages = gate === "spec" ? ["spec","spec-approval"] : ["qa","deploy-approval"];
   if (!okStages.includes(p.stage)) { const e = new Error(`gate ${gate} can only be approved at stage ${okStages.join("/")} (project is at ${p.stage})`); e.statusCode = 409; throw e; }
+  // Spec approval approves a SPEC: the architect mission must be verified
+  // done first (stage "spec" is set before it even runs). Deploy approval
+  // may be recorded early by design; the push gate enforces the rest.
+  if (gate === "spec" && !store.all("missions", (m) => m.projectId === projectId
+      && m.factory === "architect" && isPipelineMission(m) && m.status === "done").length) {
+    const e = new Error("spec gate cannot be approved before the architect spec mission is verified done — verify it first, then approve");
+    e.statusCode = 409; e.code = "spec_not_verified"; throw e;
+  }
   byWhom = cleanText(byWhom, "byWhom", 80) || "Awais";
   const a = store.insert("approvals", { projectId, gate, decision: "approved", byWhom });
   store.log("gate.approved", { projectId, gate, byWhom });
@@ -78,11 +90,11 @@ export function planMissions(engine, project) {
   // by factory; code matches by feature title. New missions carry a
   // stable pipeline idempotency key. Repair requeues the same mission;
   // planning never creates a duplicate active pipeline task.
-  const existing = () => engine.store.all("missions", (m) => m.projectId === project.id && m.status !== "superseded");
+  const existing = () => engine.store.all("missions", (m) => m.projectId === project.id && m.status !== "superseded" && isPipelineMission(m));
   const add = (factory, title, objective, context = "", keyPart = factory) => {
     const prior = existing().find((m) => m.factory === factory
       && (PIPELINE_SINGLETONS.includes(factory) || m.title === title));
-    if (prior) { created.push(prior); return; }
+    if (prior) { if (!created.some((m) => m.id === prior.id)) created.push(prior); return; }
     created.push(engine.createMission({ projectId: project.id, factory, title, objective, context,
       idempotencyKey: `pipeline:${project.id}:${keyPart}` }).mission);
   };
@@ -148,7 +160,7 @@ export function shouldAutoVerify(mission, opts = {}) {
 // so handover/report/UI read real results, not mission titles.
 export function syncProjectArtifacts(store, projectId) {
   const done = store.all("missions", (m) => m.projectId === projectId && m.status === "done" && m.evidence);
-  const arch = done.find((m) => m.factory === "architect");
+  const arch = done.find((m) => m.factory === "architect" && isPipelineMission(m));
   const artifacts = done.map((m) => ({ factory: m.factory, title: m.title,
     summary: m.evidence.summary || "", artifacts: m.evidence.artifacts || [] }));
   return store.update("projects", projectId, {
@@ -302,7 +314,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
 
   project = advanceStage(store, project, "spec");
   if (await runFactory("architect") === "step") return finish();
-  const arch = projectMissions().find((m) => m.factory === "architect" && m.status !== "superseded");
+  const arch = projectMissions().find((m) => m.factory === "architect" && m.status !== "superseded" && isPipelineMission(m));
   if (arch?.status !== "done")
     return waiting(`waiting: spec mission is ${arch?.status || "missing"}${arch?.blockedReason ? " — " + arch.blockedReason : ""}`,
       report.nextAction || "Use the ↻ Requeue & run / Repair & requeue button on the spec mission card, then ▶ Run pipeline button");
@@ -333,7 +345,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
     else return waiting("waiting: deploy approval", "Click ✓ Approve deploy button, then ▶ Run pipeline button");
   }
   if (await runFactory("deploy") === "step") return finish();
-  const dep = projectMissions().find((m) => m.factory === "deploy" && m.status !== "superseded");
+  const dep = projectMissions().find((m) => m.factory === "deploy" && m.status !== "superseded" && isPipelineMission(m));
   if (dep?.status !== "done")
     return waiting(`waiting: deploy check is ${dep?.status || "missing"}${dep?.blockedReason ? " — " + dep.blockedReason : ""}`,
       report.nextAction || "Click Repair & requeue on the Deploy mission card (project panel), then ▶ Run pipeline button; after verify, ⬆ Push to GitHub button");
@@ -456,7 +468,7 @@ const safePushPath = (name, used) => {
 export function pushGateMissing(store, projectId) {
   const missing = [];
   if (!hasApproval(store, projectId, "spec")) missing.push("spec approval");
-  const codeMs = store.all("missions", (m) => m.projectId === projectId && m.factory === "code");
+  const codeMs = store.all("missions", (m) => m.projectId === projectId && m.factory === "code" && isPipelineMission(m));
   if (!codeMs.some((m) => m.status === "done"))
     missing.push(`code not verified${codeMs.length ? ` (${codeMs.map((m) => m.status).join(", ")})` : " (no mission)"}`);
   else {
@@ -466,7 +478,7 @@ export function pushGateMissing(store, projectId) {
       missing.push("code artifact body missing (summary-only — regenerate the real file)");
   }
   for (const factory of ["qa", "security", "video", "deploy"]) {
-    const ms = store.all("missions", (m) => m.projectId === projectId && m.factory === factory);
+    const ms = store.all("missions", (m) => m.projectId === projectId && m.factory === factory && isPipelineMission(m));
     if (!ms.some((m) => m.status === "done"))
       missing.push(`${factory} not verified${ms.length ? ` (${ms.map((m) => m.status).join(", ")})` : " (no mission)"}`);
   }
@@ -504,7 +516,7 @@ export async function pushProjectArtifactsToGitHub(store, projectId, opts = {}) 
     files = [
       { path: "README.md", content: `# ${p.name}\n\nClient: ${client?.name || ""}\nBuilt with WAIS Studio. Features: ${(p.intake?.features || []).join(", ")}\n\n${summaryOnly ? "WARNING: summary-only — no real artifact file bodies are included in this bundle yet. WAIS-ARTIFACTS.md is a summary index, not the product.\n" : `Real artifact files included: ${realFiles.map((f) => f.path).join(", ")}. WAIS-ARTIFACTS.md is the summary index.\n`}\nDeploy needs Awais approval. Secrets live in server env only, never in this repo.\n` },
       { path: "WAIS-ARTIFACTS.md", content: `# WAIS artifacts index (summaries only — real files are pushed separately)\n\n` + (done.length ? done.map((m) =>
-        `## ${m.factory}: ${m.title}\n\n${m.evidence.summary || ""}\n\n${(m.evidence.artifacts || []).map((a) => `- ${a}`).join("\n")}`).join("\n\n") : "No verified artifacts yet — partial preview only.")
+        `## ${m.factory}: ${m.title}\n\n${m.evidence.summary || ""}\n\n${(m.evidence.artifacts || []).map((a) => `- ${typeof a === "string" ? a : a?.name || "artifact"}`).join("\n")}`).join("\n\n") : "No verified artifacts yet — partial preview only.")
         + (artifactWarnings.length ? `\n\nSummary-only (no body, not pushed as files):\n${artifactWarnings.map((w) => `- ${w}`).join("\n")}` : "") + "\n" },
       ...realFiles,
     ];

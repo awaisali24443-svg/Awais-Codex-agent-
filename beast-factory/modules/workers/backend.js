@@ -347,6 +347,15 @@ export async function pollAntigravityMission(engine, missionId, { workerId = nul
   // runMission already holds inFlight when it hands off with firstInteraction.
   if (engine.inFlight.has(missionId) && !firstInteraction && !internal)
     return { ok: false, reason: "already_running", detail: "mission is already running in this process — poll not started", mission: store.get("missions", missionId) };
+  // External polls join inFlight too: two concurrent poll requests in one
+  // process previously both stole the lease and raced finishEvidence.
+  const joinInFlight = !firstInteraction && !internal;
+  if (joinInFlight) engine.inFlight.add(missionId);
+  try { return await pollAntigravityInner(engine, missionId, { workerId, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, firstInteraction }); }
+  finally { if (joinInFlight) engine.inFlight.delete(missionId); }
+}
+async function pollAntigravityInner(engine, missionId, { workerId = null, env = process.env, fetchImpl = fetch, pollWindowMs = 50000, pollIntervalMs = 5000, pack = null, firstInteraction = null } = {}) {
+  const store = engine.store;
   let mission = store.get("missions", missionId);
   const pollErr = (statusCode, msg) => { const e = new Error(msg); e.statusCode = statusCode; return e; };
   if (!mission) throw pollErr(404, "mission not found");

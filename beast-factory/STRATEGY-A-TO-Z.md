@@ -883,3 +883,39 @@ Child missions hidden from stream (evidence line shows team progress).
 Tests 316/316 incl. 7 orchestration (DAG, parallel, handoff, repair
 cap+resume, deadline pause, mock E2E big build). Live model E2E not
 run (no quota spend without Awais word); push needs his permission.
+
+## Orchestration gaps implemented (2026-12-30, local, not pushed)
+Research: wais-studio-orchestration-gaps + orchestration-exhaustive-study.
+Already existed (verified): checkpoint/resume on root mission, idempotency
+keys, autonomy caps, quota/cost ledger, missionEvents trace, preview/
+rollback deploy, QA/Security cross-check steps, skill loader.
+Added in modules/orchestration/gaps.js wired into backend.js: typed
+dispatch/return contracts (fail-loud), executable QA gate (artifact body,
+secret scan, HTML/JS/JSON checks), budgets (model calls/wall/repairs) +
+no-progress/loop detector, deterministic per-agent permissions + pre-step
+hooks, approval interrupts (deploy/delete/payment/schema) with
+approveOrchestrationStep, file locks + leases + hash OCC, single-writer
+writes/parallel reads, integration owner, per-step checkpoints +
+rollbackOrchestration, trace spans, effort scaling, context diet/memory
+tiers + Write/Select/Compress/Isolate, adversarial verifier brief, MAST
+failure labels, deterministic DAG routing (group-chat routing killed),
+golden evals + scoreGolden.
+Remaining honest: no Neon branch-per-run / preview-per-run URL, no browser
+app-testing gate, no per-table Postgres (whole-document store), approval
+UI button not wired in frontend, live-model E2E not run (quota).
+
+## Better round (2026-12-30, Awais "or bhi better banao", local unpushed)
+Approval frontend wired (button + POST /api/missions/:id/orchestration/approve,
+approve/reject, reason shown). Evidence timeline UI (steps, status icons,
+approval-needed, summary/error, mobile-first, reduced-motion). Preview
+assert gate (deterministic app-testing assertions: title/viewport/lang/h1/
+visible text/unique ids/button labels/img alt/link targets/form submit/
+placeholder; blocker=blank page) wired into executable QA — NOT a real
+browser run, labelled. Preview-per-run records hash-bound per checkpoint,
+path only with registry artifact, no fake URL. Golden evals expanded 4->20,
+scoreGoldenV2. Per-table Postgres strangler: shadow dual-write behind
+BEAST_PER_TABLE=shadow into beast_records, parity report, whole-document
+stays source of truth, shadow failure never breaks main write, NO cutover.
+Remaining honest: no real browser app-testing, no Neon branch-per-run,
+per-table cutover not done (needs shadow parity on production), live-model
+E2E not run (quota), look verdict = Awais phone check.

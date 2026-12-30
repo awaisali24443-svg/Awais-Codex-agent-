@@ -226,10 +226,10 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 .palette-item small{color:var(--ink-3);margin-left:auto;font-family:var(--font-mono);font-size:11px}
 .palette-item.sel{background:var(--accent-soft);color:var(--ink)}
 .latest-pill{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));z-index:44;
-  transform:translate(-50%,8px);opacity:0;pointer-events:none;background:var(--ink);color:var(--bg);
+  transform:translate(-50%,8px);opacity:0;pointer-events:none;visibility:hidden;background:var(--ink);color:var(--bg);
   border:0;box-shadow:var(--shadow-float);min-height:44px;padding:9px 16px;
   transition:transform var(--d-med) var(--ease-out),opacity var(--d-med) var(--ease-out)}
-.latest-pill.show{transform:translate(-50%,0);opacity:1;pointer-events:auto}
+.latest-pill.show{transform:translate(-50%,0);opacity:1;pointer-events:auto;visibility:visible}
 /* wider screens */
 @media(min-width:640px){
   .sk-cards{grid-template-columns:repeat(3,1fr)}
@@ -380,7 +380,35 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 
 .preview-frame.mobile{width:390px;max-width:100%;margin:0 auto;display:block}
 .preview-deploy{font-size:.9em;word-break:break-all}
-.artifact-row .warn{color:#b45309}
+.artifact-row .warn{color:var(--warning)}
 .submission-card{border-left-color:var(--warning)}
 .submission-card[data-status="failed"]{border-left-color:var(--danger)}
 .submission-card .err{color:var(--danger);font-weight:600;overflow-wrap:anywhere}
+
+/* better round 2026-12-30: approval box + evidence timeline, butter-smooth,
+   mobile-first, no clutter. Transform/opacity only, reduced-motion safe. */
+.approval-box{display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;
+  border:1px solid var(--warning);border-radius:14px;padding:12px;margin-top:8px;
+  background:color-mix(in srgb,var(--warning) 8%,var(--surface));line-height:1.5;font-size:14px}
+.approval-box button{min-height:48px;padding:10px 16px;flex:1 1 140px}
+.timeline{margin-top:10px;border-top:1px dashed var(--line-soft);padding-top:8px}
+.timeline summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:650;font-size:14px}
+.tl-list{list-style:none;margin:4px 0 0;padding:0 0 0 6px;border-left:2px solid var(--line-soft)}
+.tl-step{display:flex;gap:10px;padding:7px 0 7px 10px;animation:tl-in .22s cubic-bezier(.16,1,.3,1) both}
+.tl-dot{flex:0 0 22px;width:22px;height:22px;border-radius:999px;display:grid;place-items:center;
+  font-size:12px;border:1px solid var(--line);background:var(--surface-2);margin-left:-17px}
+.tl-done .tl-dot{background:var(--success,#15803d);color:#fff;border-color:transparent}
+.tl-running .tl-dot{animation:tl-pulse 1.6s ease-in-out infinite}
+.tl-failed .tl-dot{background:var(--danger);color:#fff;border-color:transparent}
+.tl-main{min-width:0;overflow-wrap:anywhere;font-size:14px;line-height:1.5}
+.tl-main small{color:var(--ink-3)}
+.tl-summary,.tl-error{display:block;color:var(--ink-2);font-size:13px;margin-top:2px}
+.tl-error{color:var(--danger)}
+@keyframes tl-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+@keyframes tl-pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.15)}}
+@media (prefers-reduced-motion:reduce){.tl-step,.tl-running .tl-dot{animation:none}}
+@media(max-width:560px){.approval-box button{flex:1 1 100%}.tl-main{font-size:13.5px}}
+
+/* ux-audit 2026-12-30: preview version select must not force a full row */
+.preview-actions select{width:auto;max-width:100%;flex:0 1 auto}
+#whatsappState{overflow-wrap:anywhere}

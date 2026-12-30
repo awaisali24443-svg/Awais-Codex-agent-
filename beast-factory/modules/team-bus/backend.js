@@ -118,6 +118,8 @@ export function createServiceRequest(engine, input = {}) {
     throw err(409, "cycle_deadlock", `${toFactory} already has an open request to ${fromFactory} in this chain — completing that first avoids deadlock`);
   // Input contract: required fields, need text fills the first one.
   const svcInput = (input.input && typeof input.input === "object" && !Array.isArray(input.input)) ? { ...input.input } : {};
+  if (JSON.stringify(svcInput).length > 8000)
+    throw err(400, "service_input_invalid", "service input too large (max 8000 characters total)");
   const required = service.input?.required || [];
   if (need && required[0] && svcInput[required[0]] == null) svcInput[required[0]] = need;
   const missing = required.filter((k) => svcInput[k] == null || (typeof svcInput[k] === "string" && !svcInput[k].trim()));
@@ -173,9 +175,13 @@ export function completeServiceRequest(engine, id, body = {}) {
     const missing = required.filter((k) => output[k] == null || (typeof output[k] === "string" && !output[k].trim()));
     if (missing.length && !summary) throw err(400, "service_output_invalid", `output missing: ${missing.join(", ")}`, { missing });
   }
+  if (output && JSON.stringify(output).length > 8000)
+    throw err(400, "service_output_invalid", "output too large (max 8000 characters total)");
+  const capStrings = (list) => (Array.isArray(list) ? list : [])
+    .filter((x) => typeof x === "string").map((x) => x.slice(0, 500)).slice(0, 20);
   const response = { summary: summary || `${r.toFactory} completed ${r.serviceId}`,
-    artifacts: Array.isArray(body.artifacts) ? body.artifacts.slice(0, 20) : [],
-    evidence: Array.isArray(body.evidence) ? body.evidence.slice(0, 20) : [],
+    artifacts: capStrings(body.artifacts),
+    evidence: capStrings(body.evidence),
     output, completedAt: now(), via: "manual-complete" };
   return { request: transitionRequest(store, id, "done", { response }, response.summary.slice(0, 200)) };
 }

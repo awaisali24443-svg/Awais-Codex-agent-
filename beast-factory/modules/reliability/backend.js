@@ -58,14 +58,21 @@ export function missionMetrics(store) {
 // Same key + same payload -> replay stored result. Same key + different
 // payload -> 409. In-flight -> 409. Records retained 24h+.
 export const IDEMPOTENCY_TTL_MS = 24 * 3600 * 1000;
+// A pending claim older than this belongs to a killed invocation (the
+// longest legitimate action fits the 60s serverless window + GitHub
+// push); reclaim it instead of wedging the key for 24h.
+export const IDEMPOTENCY_PENDING_STALE_MS = 180_000;
 export function claimIdempotency(store, { key, scope, payload, now = Date.now() }) {
   if (!key) return { claimed: true, record: null };
-  const cleanKey = String(key).slice(0, 200);
+  const rawKey = String(key);
+  const cleanKey = rawKey.length > 200 ? `sha256:${payloadHash(rawKey)}` : rawKey;
   if (!store.data.idempotencyKeys) store.data.idempotencyKeys = [];
   const hash = payloadHash(payload ?? {});
   const existing = store.all("idempotencyKeys", (r) => r.key === cleanKey && r.scope === scope)
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
-  if (existing && existing.status !== "failed" && now - Date.parse(existing.createdAt) < IDEMPOTENCY_TTL_MS) {
+  const existingAge = now - Date.parse(existing?.createdAt);
+  const stalePending = existing?.status === "pending" && existingAge >= IDEMPOTENCY_PENDING_STALE_MS;
+  if (existing && existing.status !== "failed" && !stalePending && existingAge < IDEMPOTENCY_TTL_MS) {
     if (existing.payloadHash !== hash) {
       const e = new Error("idempotency key reused with a different payload — use a new key for a new action");
       e.statusCode = 409; e.code = "idempotency_payload_mismatch"; throw e;
@@ -133,7 +140,9 @@ export function dailyCostCapUsd(env = process.env) {
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 export function costLedgerToday(store, day) {
-  const rows = store.all("quotaLedger", (q) => q.day === day && q.status !== "released");
+  const seen = new Set();
+  const rows = store.all("quotaLedger", (q) => q.day === day && q.status !== "released")
+    .filter((q) => { const k = q.idempotencyKey || q.id; if (seen.has(k)) return false; seen.add(k); return true; });
   return { requests: rows.length, estTokens: rows.reduce((s, q) => s + (q.estTokens || 0), 0),
     estCostUsd: Number(rows.reduce((s, q) => s + (q.estCostUsd || 0), 0).toFixed(6)) };
 }

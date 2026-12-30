@@ -63,6 +63,8 @@ const SECRET_PATTERNS = [
   ["google api key", /AIza[0-9A-Za-z_-]{20,}/],
   ["private key", /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/],
   ["credential assignment", /(?:^|\n)\s*(?:export\s+)?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH)[A-Za-z0-9_]*\s*[:=]\s*["']?(?!example|placeholder|changeme|your[-_]|xxx|<)[A-Za-z0-9._~+/=-]{20,}/i],
+  ["database url with credentials", /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^\s/:@]+:(?!pass(?:word)?@|changeme@|example@|xxx|<|your[-_])[^\s/@]+@/i],
+  ["aws access key", /\bAKIA[0-9A-Z]{16}\b/],
 ];
 export function scanForSecrets(content) {
   const text = String(content ?? "");
@@ -71,8 +73,10 @@ export function scanForSecrets(content) {
 }
 export function assertPushableFile(path, content) {
   const p = cleanPath(path);
-  if (p === ".git" || p.startsWith(".git/") || p === ".github/workflows" || p.startsWith(".github/workflows/")) {
-    const e = new Error(`refused push path: ${p} (.github/workflows/** and .git/** are never pushed by WAIS Studio)`);
+  const base = p.split("/").pop().toLowerCase();
+  if (p === ".git" || p.startsWith(".git/") || p === ".github/workflows" || p.startsWith(".github/workflows/")
+      || (base.startsWith(".env") && !/\.(example|sample|template)$/.test(base))) {
+    const e = new Error(`secret scan refused push path: ${p} (.github/workflows/**, .git/** and .env* are never pushed by WAIS Studio)`);
     e.statusCode = 400; e.code = "blocked_push_path"; throw e;
   }
   if (typeof content === "string") {
@@ -250,6 +254,17 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
       const br = cleanBranch(branch);
       const list = Array.isArray(files) ? files : [];
       if (!list.length) { const e = new Error("no files to commit"); e.statusCode = 400; throw e; }
+      if (list.length > MAX_FILES) { const e = new Error(`too many files (max ${MAX_FILES})`); e.statusCode = 400; throw e; }
+      // Validate EVERY file (path, secret scan, size, duplicates) before
+      // creating any blob — a late refusal must not leave partial work.
+      const seenPaths = new Set();
+      for (const f of list) {
+        const p = assertPushableFile(f?.path, f?.content);
+        if (seenPaths.has(p.toLowerCase())) { const e = new Error(`duplicate file path in push: ${p}`); e.statusCode = 400; throw e; }
+        seenPaths.add(p.toLowerCase());
+        if (typeof f.content !== "string") { const e = new Error(`file content must be text: ${p}`); e.statusCode = 400; throw e; }
+        if (Buffer.byteLength(f.content, "utf8") > MAX_FILE_BYTES) { const e = new Error(`file too large (max ${MAX_FILE_BYTES} bytes): ${p}`); e.statusCode = 400; throw e; }
+      }
       const head = await this.getBranch(owner, repo, br);
       if (!head.commitSha) { const e = new Error(`branch ${br} has no commit`); e.statusCode = 409; throw e; }
       const baseCommit = await request("GET", `${repoPath(owner, repo)}/git/commits/${head.commitSha}`);
@@ -319,6 +334,11 @@ export async function pushProjectToGitHub(store, projectId, {
   if (!list.length) { const e = new Error("no files to push: verified artifacts required"); e.statusCode = 400; throw e; }
   if (list.length > MAX_FILES) { const e = new Error(`too many files (max ${MAX_FILES})`); e.statusCode = 400; throw e; }
   const paths = list.map((f) => assertPushableFile(f?.path, f?.content));
+  if (new Set(paths.map((p) => p.toLowerCase())).size !== paths.length) {
+    const e = new Error("duplicate file path in push"); e.statusCode = 400; throw e;
+  }
+  for (const [i, f] of list.entries())
+    if (typeof f?.content !== "string") { const e = new Error(`file content must be text: ${paths[i]}`); e.statusCode = 400; throw e; }
 
   if (dryRun || !githubConfigured(env)) {
     // Honest preview: names exactly what WOULD happen; pushes nothing.

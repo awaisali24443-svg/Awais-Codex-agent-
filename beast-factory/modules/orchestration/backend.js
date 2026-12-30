@@ -20,6 +20,16 @@
 import { appendMissionEvent, AUTONOMY_CAPS } from "../reliability/backend.js";
 import { routeSkillsForTask, skillGuidanceBlock } from "../skill-loader/backend.js";
 import { redactSecrets } from "../security/backend.js";
+import { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
+  preStepHook, requiresApproval, fileGlobsFor, selectWave, integrationOwner,
+  executableChecks, budgetCheck, recordProgress, makeCheckpoint,
+  rollbackToCheckpoint, recordSpan, traceSummary, memoryTiers,
+  adversarialVerifierBrief, scoreGolden, selectWaveSingleWriter, acquireLease, releaseLeases, loopDetector, contextWSCI, mastLabel, routeStep } from "./gaps.js";
+import { fullQaGate, previewPerRun, scoreGoldenV2, approvalView } from "./better.js";
+export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, GOLDEN_EVALS_V2 } from "./better.js";
+export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
+  preStepHook, requiresApproval, selectWave, executableChecks, budgetCheck,
+  rollbackToCheckpoint, traceSummary, memoryTiers, scoreGolden } from "./gaps.js";
 
 export const ORCH_CAPS = Object.freeze({
   maxParallel: Math.min(3, AUTONOMY_CAPS.maxParallel), // waves, incl. root lease
@@ -59,6 +69,7 @@ export function buildDag(plan, objective = "") {
       && !/\b(build|implement|code|verify|check|report|deploy|fix)\b/i.test(`${cur.title} ${prev.title}`);
     cur.dependsOn = parallel ? [...prev.dependsOn] : [prev.n];
   }
+  for (const st of steps) { st.fileGlobs = fileGlobsFor(st); st.requiresApproval = requiresApproval(st); st.approved = false; }
   const sensitive = /\b(password|payment|bank|login|auth|secret|personal data|cnic|nic)\b/i.test(String(objective));
   const hasQa = steps.some((s) => s.owner === "qa");
   const hasSecurity = steps.some((s) => s.owner === "security");
@@ -69,7 +80,8 @@ export function buildDag(plan, objective = "") {
       check: "Every plan check passes with evidence, or defects are named for repair.",
       dependsOn: steps.filter((s) => s.owner !== "main-office").map((s) => s.n),
       status: "pending", attempts: 0, childMissionId: null, summary: null, error: null,
-      loadedSkills: [], startedAt: null, finishedAt: null, gate: "qa" });
+      loadedSkills: [], startedAt: null, finishedAt: null, gate: "qa",
+      fileGlobs: [], requiresApproval: false, approved: false });
   }
   if (sensitive && !hasSecurity && steps.length < ORCH_CAPS.maxSteps) {
     steps.push({ n: steps.length + 1, title: "Security cross-check", owner: "security",
@@ -77,7 +89,8 @@ export function buildDag(plan, objective = "") {
       check: "No secret or personal value exposed; findings named or explicitly none.",
       dependsOn: steps.filter((s) => s.owner !== "main-office" && s.owner !== "qa").map((s) => s.n),
       status: "pending", attempts: 0, childMissionId: null, summary: null, error: null,
-      loadedSkills: [], startedAt: null, finishedAt: null, gate: "security" });
+      loadedSkills: [], startedAt: null, finishedAt: null, gate: "security",
+      fileGlobs: [], requiresApproval: false, approved: false });
   }
   return steps;
 }
@@ -98,10 +111,17 @@ export function handoffContext(root, step, steps) {
   ];
   if (done.length) {
     lines.push("", "HANDOFF FROM PREVIOUS AGENTS (their evidence — build on it, do not redo it):");
-    for (const d of done)
+    let bodyBudget = 8000;
+    for (const d of done) {
       lines.push(`- Step ${d.n} ${d.owner} "${d.title}": ${cap(d.summary, 1500)}${d.artifacts?.length ? ` [artifacts: ${d.artifacts.join(", ")}]` : ""}`);
+      for (const b of d.artifactBodies || []) {
+        if (bodyBudget <= 0) break;
+        const body = String(b.content || "").slice(0, bodyBudget); bodyBudget -= body.length;
+        lines.push(`--- artifact ${b.name} from step ${d.n}${body.length < String(b.content || "").length ? " (truncated)" : ""} ---\n${body}`);
+      }
+    }
   }
-  if (step.gate) lines.push("", `CROSS-CHECK GATE (${step.gate}): you are checking OTHER agents' work, not your own. Be strict: pass only with observable evidence, name every defect exactly.`);
+  if (step.gate) lines.push("", adversarialVerifierBrief(step, steps), `CROSS-CHECK GATE (${step.gate}): you are checking OTHER agents' work, not your own. Be strict: pass only with observable evidence, name every defect exactly.`);
   return lines.join("\n").slice(0, ORCH_CAPS.handoffChars);
 }
 
@@ -109,7 +129,17 @@ export function handoffContext(root, step, steps) {
 // runMission injected (workers). Resumable: call again after a kill/deadline
 // and it continues from stored step state; done steps never rerun.
 // Returns {ok, state, done, total, blockedStep?, reason?, detail?}.
-export async function runOrchestration(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 50000, nowMs = Date.now } = {}) {
+const orchInFlight = new Set();
+export async function runOrchestration(engine, rootId, opts = {}) {
+  if (orchInFlight.has(rootId))
+    return { ok: true, state: "running", reason: "already_running",
+      detail: "Orchestration is already running in this process — a second supervisor was not started and no quota was spent.",
+      mission: engine.store.get("missions", rootId) };
+  orchInFlight.add(rootId);
+  try { return await runOrchestrationInner(engine, rootId, opts); }
+  finally { orchInFlight.delete(rootId); }
+}
+async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 50000, nowMs = Date.now } = {}) {
   const store = engine.store;
   let root = store.get("missions", rootId);
   if (!root) { const e = new Error("mission not found"); e.statusCode = 404; throw e; }
@@ -118,8 +148,12 @@ export async function runOrchestration(engine, rootId, { runMission, env = proce
   const deadline = nowMs() + Math.max(5000, deadlineMs);
   let orch = root.orchestration;
   if (!orch || orch.state === "blocked") { // fresh or owner retry after block
-    orch = { state: "running", startedAt: now(), steps: buildDag(root.plan, root.objective),
-      modelCalls: 0, repairs: 0, skillsLoaded: [], history: [] };
+    const effort = classifyEffort(root.objective, root.plan);
+    orch = { state: "running", startedAt: now(), startedAtMs: nowMs(), steps: buildDag(root.plan, root.objective),
+      modelCalls: 0, repairs: 0, skillsLoaded: [], history: [], effort,
+      budget: { maxModelCalls: Math.min(ORCH_CAPS.maxModelCalls, effort.maxModelCalls), maxWallMs: 30*60*1000, maxRepairs: 12 },
+      spans: [], checkpoints: [], progressLog: [], integrationOwner: null };
+    orch.integrationOwner = integrationOwner(orch.steps);
     if (root.orchestration?.state === "blocked") { // keep done steps on retry
       for (const old of root.orchestration.steps || [])
         if (old.status === "done" && orch.steps[old.n - 1]) Object.assign(orch.steps[old.n - 1], old);
@@ -178,6 +212,24 @@ export async function runOrchestration(engine, rootId, { runMission, env = proce
         detail: `Paused at the time budget with ${steps.filter((s) => s.status === "done").length}/${steps.length} steps done — Run again to continue from here.`,
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
     }
+    const budget = budgetCheck(orch, { nowMs });
+    if (!budget.ok) {
+      // Budget exhausted is a visible block, not an endless "running"
+      // pause (effort model-call cap was previously ignored entirely).
+      orch.state = "blocked"; save();
+      if (root.status === "running") { try { engine.blockMission(rootId, budget.detail); } catch {} }
+      event("orchestration_blocked", { error: budget.detail });
+      return { ok: false, state: "blocked", reason: budget.reason, detail: budget.detail,
+        done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
+    }
+    const needApproval = ready.find((s) => s.requiresApproval && !s.approved);
+    if (needApproval && ready.every((s) => s.requiresApproval && !s.approved)) {
+      orch.state = "awaiting_approval"; save();
+      event("orchestration_awaiting_approval", { step: needApproval.n, owner: needApproval.owner });
+      return { ok: false, state: "awaiting_approval", reason: "approval_required",
+        detail: `Step ${needApproval.n} (${needApproval.owner}) "${needApproval.title}" needs owner approval before it runs — approve it, then Run again. Nothing was executed.`,
+        done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
+    }
     if (orch.modelCalls >= ORCH_CAPS.maxModelCalls) {
       orch.state = "blocked"; save();
       const reason = `Orchestration model-call cap reached (${orch.modelCalls}/${ORCH_CAPS.maxModelCalls}) — stopped before spending more quota. Completed steps are kept.`;
@@ -188,13 +240,23 @@ export async function runOrchestration(engine, rootId, { runMission, env = proce
     }
     // One wave: ready steps in parallel, capped. Root lease counts toward
     // the studio cap, so children get maxParallel-1 slots when root runs.
-    const wave = ready.slice(0, Math.max(1, ORCH_CAPS.maxParallel - 1)); // root lease is 1 slot
+    const wave = selectWaveSingleWriter(ready.filter((s) => !s.requiresApproval || s.approved), Math.max(1, Math.min(ORCH_CAPS.maxParallel - 1, orch.effort?.maxParallel || 3))); // root lease + file locks
     if (wave.length > 1) event("orchestration_wave", { steps: wave.map((s) => s.n).join(","), owners: wave.map((s) => s.owner).join(",") });
     await Promise.all(wave.map((step) => runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save })));
     save();
     try { await store.flush?.(); } catch {}
   }
 
+  const execQa = fullQaGate(orch.steps.flatMap((s) => s.artifactBodies || []));
+  orch.executableQa = execQa;
+  if (!execQa.ok) {
+    orch.state = "blocked"; save();
+    const detail = `Executable QA gate blocked: ${execQa.findings.filter(f=>f.severity==="blocker").map(f=>f.detail).join("; ")}`;
+    if (root.status === "running") { try { engine.blockMission(rootId, detail); } catch {} }
+    event("orchestration_executable_qa_blocked", { error: cap(detail, 300) });
+    return { ok: false, state: "blocked", reason: "executable_qa", detail,
+      done: orch.steps.length, total: orch.steps.length, mission: store.get("missions", rootId) };
+  }
   // All steps done: aggregate evidence onto the root, root -> verify.
   orch.state = "done"; orch.finishedAt = now(); save();
   const artifacts = [...new Map(orch.steps.flatMap((s) => s.artifactBodies || [])
@@ -207,7 +269,9 @@ export async function runOrchestration(engine, rootId, { runMission, env = proce
     evidence: orch.steps.map((s) => `step ${s.n} ${s.owner} done (attempts ${s.attempts}, skills: ${s.loadedSkills.join(", ") || "none"})`),
     risks: [], next: "none",
     skills_applied: [...new Set(orch.skillsLoaded)].map((id) => ({ skill: id, how: "loaded by Skill Loader for an orchestrated step" })),
-    orchestration: { steps: orch.steps.length, modelCalls: orch.modelCalls, repairs: orch.repairs },
+    orchestration: { steps: orch.steps.length, modelCalls: orch.modelCalls, repairs: orch.repairs,
+      effort: orch.effort, trace: traceSummary(orch), executableQa: orch.executableQa,
+      golden: scoreGoldenV2(orch, { artifacts }), previewPerRun: previewPerRun(orch), memory: memoryTiers(root, orch.steps) },
   };
   root = store.get("missions", rootId);
   if (root.status === "queued") root = engine.claimMission(rootId, "main-office:orchestrator") || root;
@@ -223,7 +287,19 @@ export async function runOrchestration(engine, rootId, { runMission, env = proce
 async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save }) {
   const store = engine.store;
   while (step.status !== "done") {
+    const routed = routeStep(step);
+    if (!routed.ok) { step.status = "failed"; step.error = routed.reason; step.mast = mastLabel(routed.reason); save(); return; }
+    const lease = acquireLease(orch, step);
+    if (!lease.ok) { step.status = "pending"; step.error = lease.reason; save(); return; }
+    step.contextWSCI = contextWSCI(root, step, orch.steps);
+    const hook = preStepHook(step);
+    if (!hook.ok) { step.status = "failed"; step.error = hook.reason; event("orchestration_hook_denied", { step: step.n, owner: step.owner, error: cap(hook.reason,300) }); save(); return; }
+    const packet = dispatchPacket(root, step, orch.steps);
+    const contract = validateDispatch(packet);
+    if (!contract.ok) { step.status = "failed"; step.error = `dispatch contract invalid: ${contract.errors.join(", ")}`; save(); return; }
+    step.dispatch = packet;
     step.attempts++; step.status = "running"; step.startedAt = now(); save();
+    const spanStart = Date.now();
     // Skill Loader per step: max 2 orchestration skills, logged, sanitized.
     let loaded = [];
     try { loaded = routeSkillsForTask(`${step.owner} ${step.title} ${step.detail} orchestration handoff parallel supervisor`, 2); } catch {}
@@ -254,11 +330,14 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
         event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
         save(); return;
       }
+      const callsBefore = claimed.requestCount || 0;
       orch.modelCalls++; save();
       let r;
       try { r = await runMission(engine, claimed, { workerId: `main-office:orch-${step.n}`, env, fetchImpl }); }
       catch (e) { r = { ok: false, reason: "runner_crashed", detail: redactSecrets(e?.message || e) }; }
       after = store.get("missions", child.id);
+      const actualCalls = Math.max(0, (after.requestCount || 0) - callsBefore);
+      if (actualCalls > 1) { orch.modelCalls += actualCalls - 1; save(); }
       if (after.status === "running") { // sandbox still working: resume later
         step.status = "running"; step.error = null;
         event("orchestration_step_in_flight", { step: step.n, owner: step.owner });
@@ -275,6 +354,10 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       if (!step.artifactBodies.length) // bodies live in the artifact registry
         step.artifactBodies = store.all("artifacts", (a) => a.missionId === after.id && a.content)
           .map((a) => ({ name: a.name, summary: a.summary || "", content: a.content })).slice(0, 10);
+      const ret = validateReturnPacket(after.evidence);
+      if (!ret.ok) step.summary += ` [return-contract warnings: ${ret.errors.join(", ")}]`;
+      recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "done" });
+      makeCheckpoint(orch, step); releaseLeases(orch, step);
       event("orchestration_step_done", { step: step.n, owner: step.owner, attempts: step.attempts });
       save(); return;
     }
@@ -285,18 +368,47 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       event("orchestration_step_failed", { step: step.n, owner: step.owner, attempts: step.attempts, error: cap(step.error, 300) });
       save(); return;
     }
-    orch.repairs++;
+    orch.repairs++; recordProgress(orch, step, step.error);
+    step.mast = mastLabel(step.error);
+    const loop = loopDetector(orch, `${step.n}:${step.error}`);
+    if (loop.loop) step.error = `${step.error} | ${loop.detail} [${step.mast}]`;
+    releaseLeases(orch, step);
+    recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "repair", detail: step.error });
     event("orchestration_step_repair", { step: step.n, owner: step.owner, attempt: step.attempts, error: cap(step.error, 300) });
     save();
   }
 }
 
+export function approveOrchestrationStep(engine, rootId, stepN, decision = "approve") {
+  const store = engine.store; const root = store.get("missions", rootId);
+  const orch = root?.orchestration; const step = orch?.steps?.find((s) => s.n === Number(stepN));
+  if (!step) return { ok: false, detail: "orchestration step not found" };
+  if (step.status === "done" || step.status === "failed")
+    return { ok: false, detail: `step ${step.n} is already ${step.status} — approval cannot change a finished step` };
+  if (decision === "approve" && !step.requiresApproval)
+    return { ok: false, detail: `step ${step.n} does not require approval` };
+  if (decision === "reject") { step.status = "failed"; step.error = "rejected by owner at approval interrupt"; orch.state = "blocked"; }
+  else { step.approved = true; orch.state = "running"; }
+  store.update("missions", rootId, { orchestration: orch });
+  appendMissionEvent(store, rootId, "orchestration_approval", { step: step.n, decision });
+  return { ok: true, state: orch.state, step: step.n, decision };
+}
+export function rollbackOrchestration(engine, rootId, afterStep) {
+  const store = engine.store; const root = store.get("missions", rootId);
+  if (!root?.orchestration) return { ok: false, detail: "no orchestration to roll back" };
+  const r = rollbackToCheckpoint(root.orchestration, Number(afterStep));
+  store.update("missions", rootId, { orchestration: root.orchestration });
+  appendMissionEvent(store, rootId, "orchestration_rollback", { afterStep: Number(afterStep) });
+  return r;
+}
 // Evidence timeline for UI/report: steps + events, no lease/secrets.
 export function orchestrationView(root) {
   const o = root?.orchestration;
   if (!o) return null;
-  return { state: o.state, modelCalls: o.modelCalls, repairs: o.repairs,
-    skillsLoaded: o.skillsLoaded || [],
+  return { state: o.state, modelCalls: o.modelCalls, repairs: o.repairs, effort: o.effort || null,
+    budget: o.budget || null, trace: traceSummary(o), checkpoints: o.checkpoints || [],
+    executableQa: o.executableQa || null, integrationOwner: o.integrationOwner || null,
+    skillsLoaded: o.skillsLoaded || [], approvalsNeeded: approvalView(o), previewPerRun: previewPerRun(o),
     steps: (o.steps || []).map(({ artifactBodies, ...s }) => s),
     history: o.history || [] };
 }

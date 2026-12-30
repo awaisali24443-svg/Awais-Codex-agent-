@@ -54,7 +54,7 @@ export class Store {
   save() {
     if (!this.path) return;
     mkdirSync(dirname(this.path), { recursive: true });
-    const tmp = this.path + ".tmp";
+    const tmp = `${this.path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`; // unique: two local processes sharing one tmp raced rename
     writeFileSync(tmp, JSON.stringify(this.data, null, 1));
     renameSync(tmp, this.path); // atomic: suspension mid-write cannot corrupt
   }
@@ -164,7 +164,11 @@ function mergeRecord(baseRec, localRec, remoteRec) {
   if (!baseRec) return clone(localRec);
   const out = clone(remoteRec);
   const keys = new Set([...Object.keys(baseRec), ...Object.keys(localRec), ...Object.keys(remoteRec)]);
-  for (const k of keys) {
+  // Status first: lease merge below reads out.status, which must be the
+  // MERGED status, not whichever side happened to be remote.
+  if (keys.has("status")) { keys.delete("status"); keys.add("status"); }
+  const orderedKeys = [...keys].sort((a, b) => (a === "status" ? -1 : b === "status" ? 1 : 0));
+  for (const k of orderedKeys) {
     const b = baseRec[k], l = localRec[k], r = remoteRec[k];
     const localChanged = !same(l, b), remoteChanged = !same(r, b);
     if (!localChanged) continue;              // remote stands
@@ -264,6 +268,7 @@ export function mergeStates(base, local, remote) {
 }
 
 export class NeonStore extends Store {
+  // per-table shadow (strangler): see per-table.js, flag BEAST_PER_TABLE=shadow
   constructor(databaseUrl, { fetchImpl = fetch } = {}) {
     super(null);
     this.kind = "postgres";
@@ -348,6 +353,11 @@ export class NeonStore extends Store {
          WHERE key = $2 AND version = $3 RETURNING version`,
         [JSON.stringify(snapshot), STATE_KEY, this.version]);
       if (rows.length) {
+        if (process.env.BEAST_PER_TABLE === "shadow") {
+          try { const { shadowSync } = await import("./per-table.js");
+            this.shadowResult = await shadowSync(this, this.base, snapshot);
+          } catch (e) { this.shadowError = redactDbError(e, this.databaseUrl); } // shadow never breaks main write
+        }
         this.version = Number(rows[0].version);
         this.base = snapshot;
         this.lastError = null;

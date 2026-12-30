@@ -23,7 +23,7 @@ import { githubConfigured, githubStatus, redactGithubError, createGitHubClient }
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact, ARTIFACT_CONTENT_CAP } from "../modules/evidence/backend.js";
 import { registryStatus } from "../modules/skill-loader/backend.js";
-import { runOrchestration, orchestrationView } from "../modules/orchestration/backend.js";
+import { runOrchestration, orchestrationView, approveOrchestrationStep } from "../modules/orchestration/backend.js";
 import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf } from "../modules/preview-deploy/backend.js";
 import { runTrace, evalChecklist, finalReportMarkdown } from "../modules/evals/backend.js";
 import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent, recordProviderOutcome, estimateCostUsd, AUTONOMY_CAPS } from "../modules/reliability/backend.js";
@@ -135,7 +135,37 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   const publicMission = (m) => {
     if (!m || typeof m !== "object") return m;
     const { lease, ...rest } = m;
+    // Strip artifact BODIES from mission shapes: evidence/orchestration
+    // bodies live in the artifact registry (preview/download by id).
+    // Inlining them made every /api/state poll carry the full files.
+    const stripBodies = (arts) => Array.isArray(arts)
+      ? arts.map((a) => a && typeof a === "object" && typeof a.content === "string"
+          ? { name: a.name, summary: a.summary || "", bytes: Buffer.byteLength(a.content), hasContent: Boolean(a.content) } : a)
+      : arts;
+    if (rest.evidence?.artifacts) rest.evidence = { ...rest.evidence, artifacts: stripBodies(rest.evidence.artifacts) };
+    if (rest.orchestration?.steps) rest.orchestration = { ...rest.orchestration,
+      steps: rest.orchestration.steps.map(({ artifactBodies, ...st }) => ({ ...st,
+        artifactBodies: stripBodies(artifactBodies || []) })) };
     return { ...rest, lease: lease ? { owner: lease.owner, fence: lease.fence, expiresAt: lease.expiresAt, heartbeatAt: lease.heartbeatAt } : null };
+  };
+  // Deep-strip lease tokens from factory/team response shapes.
+  const stripLeaseTokens = (v) => {
+    if (Array.isArray(v)) return v.map(stripLeaseTokens);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const [k, val] of Object.entries(v)) {
+        if (k === "lease" && val && typeof val === "object") {
+          const { token, ...lease } = val; out[k] = lease;
+        } else out[k] = stripLeaseTokens(val);
+      }
+      return out;
+    }
+    return v;
+  };
+  const publicEvidence = (ev) => {
+    if (!ev || typeof ev !== "object" || !Array.isArray(ev.artifacts)) return ev || null;
+    return { ...ev, artifacts: ev.artifacts.map((a) => a && typeof a === "object" && typeof a.content === "string"
+      ? { name: a.name, summary: a.summary || "", bytes: Buffer.byteLength(a.content), hasContent: Boolean(a.content) } : a) };
   };
   // ---- Hydrogen planner (shared: new task + stale-planning replan) ----
   // Ledger row is inserted BEFORE each provider call (status dispatched)
@@ -165,12 +195,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         if (effectiveMock()) {
           plan = deterministicPlan({ objective, factories: FACTORIES, skills: planSkills, used: "mock", requestedFactory });
         } else if (!key) {
-          plan = await planTask({ objective, factories: FACTORIES, skills: planSkills, requestedFactory, onAttempt,
+          plan = await planTask({ objective, context, factories: FACTORIES, skills: planSkills, requestedFactory, onAttempt,
             maxModelCalls: AUTONOMY_CAPS.maxModelCalls,
             callModel: async () => { throw new Error("key not configured: set GEMINI_API_KEY on the server (one global key for all factories)"); } });
         } else {
           const startedAt = Date.now();
-          plan = await planTask({ objective, factories: FACTORIES, skills: planSkills, requestedFactory, onAttempt,
+          plan = await planTask({ objective, context, factories: FACTORIES, skills: planSkills, requestedFactory, onAttempt,
             maxModelCalls: AUTONOMY_CAPS.maxModelCalls,
             callModel: async (modelId, prompt) => {
               const entry = modelById(modelId);
@@ -200,7 +230,12 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
               });
               plannerAttempts.push(modelId);
               providerAttempts.add(modelId);
-              try { await store.flush(); } catch {} // spend survives a kill mid-call
+              try { await store.flush(); }
+              catch (e) { // never spend provider quota unrecorded
+                store.update("quotaLedger", row.id, { status: "released", phase: "released", releaseReason: "planner ledger flush failed before provider call" });
+                const err = new Error(`storage write failed before planner call — no model call made: ${redactDbError(e, env.DATABASE_URL)}`);
+                err.plannerFatal = true; throw err;
+              }
               try {
                 const text = await callPlannerModel({ apiKey: key, modelId, prompt, fetchImpl, env,
                   timeoutMs: Math.min(30000, remainingMs - 2000) });
@@ -284,15 +319,18 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     // multi-byte UTF-8 (Urdu objectives) split across a chunk boundary into
     // U+FFFD replacement characters — silent data damage on exactly the
     // text this app is used with.
-    const chunks = []; let size = 0, settled = false;
+    const chunks = []; let size = 0, settled = false, tooLarge = false;
     const fail = (e) => { if (!settled) { settled = true; reject(e); } };
     req.on("data", (c) => {
       size += c.length;
-      if (size > 4_500_000) { const e = new Error("request body too large"); e.statusCode = 413; fail(e); req.destroy(); return; }
-      chunks.push(c);
+      // Drain-and-discard past the cap, then answer 413 on end: destroying
+      // the socket gave clients ECONNRESET instead of the honest error.
+      if (size > 4_500_000) { tooLarge = true; chunks.length = 0; return; }
+      if (!tooLarge) chunks.push(c);
     });
     req.on("end", () => {
       if (settled) return;
+      if (tooLarge) { const e = new Error("request body too large"); e.statusCode = 413; return fail(e); }
       const text = Buffer.concat(chunks).toString("utf8");
       if (!text) { settled = true; return resolve({}); }
       let parsed; try { parsed = JSON.parse(text); } catch { const e = new Error("request body must be valid JSON"); e.statusCode = 400; return fail(e); }
@@ -304,9 +342,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   // Raw body for the WhatsApp webhook: Meta's HMAC signature is over the
   // exact bytes, so JSON parsing happens after verification.
   const rawBody = (req) => new Promise((resolve, reject) => {
-    const chunks = []; let size = 0;
-    req.on("data", (c) => { size += c.length; if (size > 1_000_000) { const e = new Error("request body too large"); e.statusCode = 413; reject(e); req.destroy(); return; } chunks.push(c); });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
+    const chunks = []; let size = 0, tooLarge = false;
+    req.on("data", (c) => { size += c.length; if (size > 1_000_000) { tooLarge = true; chunks.length = 0; return; } if (!tooLarge) chunks.push(c); });
+    req.on("end", () => { if (tooLarge) { const e = new Error("request body too large"); e.statusCode = 413; return reject(e); } resolve(Buffer.concat(chunks)); });
     req.on("error", reject);
   });
 
@@ -410,7 +448,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         const b = req.method === "POST" ? await body(req) : {};
         const r = await handleFactoryRoute(req.method, path, b,
           { engine, store, runNext, runMission, env, fetchImpl, skillsFor: skillsForFactory, collectReports, team: teamBus });
-        if (r) { broadcast("factory", { path, status: r.status }); return json(res, r.status, r.body); }
+        if (r) { broadcast("factory", { path, status: r.status }); return json(res, r.status, stripLeaseTokens(r.body)); }
         return json(res, 404, { error: "unknown factory route" });
       }
       if (path === "/api/team/services" && req.method === "GET")
@@ -426,7 +464,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         broadcast("team", { requestId: request.id, status: request.status });
         if (b.execute === true) {
           const r = await teamBus.executeServiceRequest(engine, request.id, { runMission, env, fetchImpl });
-          return json(res, 201, r);
+          return json(res, 201, stripLeaseTokens(r));
         }
         return json(res, 201, { request });
       }
@@ -439,7 +477,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           : action === "block" ? teamBus.blockServiceRequest(engine, id, b.reason || "")
           : await teamBus.executeServiceRequest(engine, id, { runMission, env, fetchImpl });
         broadcast("team", { requestId: id, action });
-        return json(res, 200, r);
+        return json(res, 200, stripLeaseTokens(r));
       }
       const timelineMatch = path.match(/^\/api\/missions\/([\w-]+)\/timeline$/);
       if (timelineMatch && req.method === "GET")
@@ -456,7 +494,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       if (path === "/api/state" && req.method === "GET") {
         const light = url.searchParams.get("light") === "1"; // poll payload: no skills/mines (UI merges /api/catalogue)
-        await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []); // BF-18: state poll also drives due retries
+        const retried = await retryFailedNotifications(store, { env, fetchImpl }).catch(() => []); // BF-18: state poll also drives due retries
+        if (retried.length) await store.flush().catch(() => {}); // persist send status or next poll re-sends
         const skillStates = Object.fromEntries(store.all("skillStates").map((s) => [`${s.factory}:${s.skillName}`, s.state]));
         const stripNotes = (m) => ({ ...publicMission(m), voiceNotes: (m.voiceNotes || []).map(({ dataUrl, ...n }) => ({ ...n, hasAudio: Boolean(dataUrl) })),
           recoveryEligible: recoveryEligible(m),
@@ -563,7 +602,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         if (sub === "deployments" && req.method === "GET")
           return json(res, 200, { deployments: deploymentsOf(store, a.id) });
         if (sub === "bundle" && req.method === "GET") {
-          const bundle = exportBundle(store, { missionId: a.missionId, projectId: a.projectId });
+          const bundle = exportBundle(store, { missionId: a.missionId, projectId: a.projectId, artifactId: a.id });
           if (!bundle.files.some((f) => !["README.md", "WAIS-EXPORT.md"].includes(f.name)))
             return json(res, 409, { error: "nothing to export: every artifact here is summary-only (no file body).", warnings: bundle.warnings });
           res.writeHead(200, { "content-type": "application/zip",
@@ -654,7 +693,8 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         // the existing mission before any planner call is made.
         const dedupeKey = b.idempotencyKey ||
           `${requestedFactory}:${b.title.trim().toLowerCase()}:${b.objective.trim().toLowerCase()}:${b.clientId || "personal"}`;
-        const dup = store.all("missions", (m) => m.idempotencyKey === dedupeKey)[0];
+        const dupCands = store.all("missions", (m) => m.idempotencyKey === dedupeKey);
+        const dup = dupCands.find((m) => ["queued", "running", "verify"].includes(m.status)) || dupCands[dupCands.length - 1];
         if (dup && (b.idempotencyKey || ["queued", "running", "verify"].includes(dup.status))) {
           // Killed planning resume (P0-4): same-key retry of a STALE
           // planning mission replans it instead of returning the dead
@@ -734,6 +774,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         // supervisor-dispatched step missions (parallel waves, handoffs,
         // QA/Security cross-checks), resumable across windows. Project
         // pipeline missions keep their own pipeline path.
+        try {
         const orchTarget = typeof b.missionId === "string" && b.missionId ? store.get("missions", b.missionId) : null;
         if (orchTarget && !orchTarget.projectId && orchTarget.plan?.steps?.length >= 3
           && orchTarget.orchestration?.state !== "done"
@@ -742,7 +783,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: orchTarget.id });
           const out = { ok: r.ok, reason: r.reason || null, detail: r.detail || null,
             mission: publicMission(r.mission || store.get("missions", orchTarget.id)),
-            evidence: r.evidence || null, orchestration: orchestrationView(store.get("missions", orchTarget.id)) };
+            evidence: publicEvidence(r.evidence), orchestration: orchestrationView(store.get("missions", orchTarget.id)) };
           completeIdempotency(store, idem.record, out);
           return json(res, 200, out);
         }
@@ -756,9 +797,22 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
           : r.reason === "already_running"
           ? "Mission is already running — a second run was not started and no quota was spent."
           : null);
-        const out = { ok: r.ok, reason: r.reason || null, detail, mission: publicMission(r.mission) || null, evidence: r.evidence || null };
+        const out = { ok: r.ok, reason: r.reason || null, detail, mission: publicMission(r.mission) || null, evidence: publicEvidence(r.evidence) };
         completeIdempotency(store, idem.record, out);
         return json(res, 200, out);
+        } catch (e) { failIdempotency(store, idem.record, e); throw e; }
+      }
+      const orchApproveMatch = path.match(/^\/api\/missions\/([\w-]+)\/orchestration\/approve$/);
+      if (orchApproveMatch && req.method === "POST") {
+        const b = await body(req);
+        if (!Number.isInteger(b.step)) return json(res, 400, { error: "step must be an integer" });
+        if (!["approve","reject"].includes(b.decision)) return json(res, 400, { error: "decision must be approve or reject" });
+        const r = approveOrchestrationStep(engine, orchApproveMatch[1], b.step, b.decision);
+        if (!r.ok) return json(res, 404, { error: r.detail });
+        await store.flush?.().catch(()=>{});
+        broadcast("mission", store.get("missions", orchApproveMatch[1]));
+        return json(res, 200, { ...r, mission: publicMission(store.get("missions", orchApproveMatch[1])),
+          orchestration: orchestrationView(store.get("missions", orchApproveMatch[1])) });
       }
       const verifyMatch = path.match(/^\/api\/missions\/([\w-]+)\/verify$/);
       if (verifyMatch && req.method === "POST") {
@@ -824,7 +878,14 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
       }
       if (path === "/api/projects" && req.method === "POST") {
         const b = await body(req);
-        return json(res, 201, createClientProject(store, b));
+        const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey,
+          scope: "create-project", payload: { clientName: b.clientName, projectName: b.projectName, intake: b.intake || null } });
+        if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
+        try {
+          const r = createClientProject(store, b);
+          completeIdempotency(store, idem.record, r);
+          return json(res, 201, r);
+        } catch (e) { failIdempotency(store, idem.record, e); throw e; }
       }
       const pipeMatch = path.match(/^\/api\/projects\/([\w-]+)\/run-pipeline$/);
       if (pipeMatch && req.method === "POST") {
