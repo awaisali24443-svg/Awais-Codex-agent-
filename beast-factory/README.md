@@ -254,11 +254,14 @@ Flash, Vercel cold-start state reset when `DATABASE_URL` is unset.
 ## Persistent storage — Postgres via DATABASE_URL (2026-12-26)
 Set `DATABASE_URL` and the whole state document (missions, quota ledger,
 settings, skill markings, voice notes) lives in Postgres, surviving Vercel
-cold starts and redeploys. Zero npm dependencies: `src/pg-store.js` talks to
-Neon's serverless HTTP API (`https://<host>/sql`, connection string in the
-`Neon-Connection-String` header, never logged — errors are redacted).
-- **Setup (Neon free):** create a project at neon.tech, copy its connection
-  string (`postgresql://user:pass@ep-….neon.tech/db?sslmode=require`), set
+cold starts and redeploys. Driver is picked by host: `*.neon.tech` uses
+Neon's serverless HTTP API; every other Postgres (Supabase pooler/direct
+included) uses the real `pg` driver (`npm install` installs it; Vercel
+installCommand does the same). Connection string is never logged — errors
+are redacted. `/api/state` reports `server.storageDriver` (`pg`|`neon-http`).
+- **Setup (Supabase or Neon free):** create a project, copy its Postgres
+  connection string (Supabase: `postgresql://postgres.<ref>:<pass>@aws-0-<region>.pooler.supabase.com:6543/postgres`;
+  Neon: `postgresql://user:pass@ep-….neon.tech/db?sslmode=require`), set
   it as `DATABASE_URL` in Vercel env (Production), redeploy. The
   `beast_store(key, value jsonb, version, updated_at)` table is auto-created
   on first request; `/healthz` then reports `storage: "postgres"`.

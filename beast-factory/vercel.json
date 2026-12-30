@@ -1,6 +1,6 @@
 {
  "$schema": "https://openapi.vercel.sh/vercel.json",
- "buildCommand": "echo \"zero dependencies, nothing to build\"",
+ "buildCommand": "echo \"pg driver installed via installCommand, nothing to build\"",
  "framework": null,
  "functions": {
   "api/index.js": {
@@ -84,5 +84,6 @@
     }
    ]
   }
- ]
+ ],
+ "installCommand": "npm install --omit=dev --no-audit --no-fund"
 }

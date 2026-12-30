@@ -1097,3 +1097,23 @@ Tests 357/357.
 - Honest remaining: Code sandbox minutes (Antigravity), real browser
   layout/network test, repo-wide edit/PR review (Devin/Cursor),
   per-version public deploy URL (Replit/v0), Neon quota cure owner's.
+
+## Supabase pg driver 2026-12-30 (409 tests)
+- Root cause: storage spoke only Neon HTTP (`https://<host>/sql` +
+  Neon-Connection-String header). A Supabase DATABASE_URL
+  (*.pooler.supabase.com:6543 / db.*.supabase.co:5432) has no such
+  endpoint, so it could never connect — quota fallback was masking it.
+- Fix: driver by host. *.neon.tech keeps Neon HTTP; every other
+  Postgres uses the real `pg` driver (static import so Vercel bundler
+  traces it; package.json + package-lock.json; vercel.json
+  installCommand installs prod deps). Pool max 2/instance, TLS on
+  (rejectUnauthorized:false per Supabase node-postgres guidance;
+  sslmode=verify-full/disable honoured), Prisma params stripped.
+- Same whole-document beast_store, merge/conflict/fallback logic
+  unchanged; /api/state now reports server.storageDriver (pg|neon-http)
+  so live driver is verifiable. Tests 409/409 (5 new fake-pool tests:
+  driver pick, TLS config, fresh-project 42P01 seed, conflict merge,
+  redacted/unreachable errors; fetch asserted unused for Supabase).
+- Honest remaining: live proof needs Supabase DATABASE_URL in Vercel +
+  redeploy, then healthz ok (not degraded) + storageDriver:"pg".
+  Old Neon history does not migrate by itself.
