@@ -27,7 +27,7 @@ import { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   rollbackToCheckpoint, recordSpan, traceSummary, memoryTiers,
   adversarialVerifierBrief, scoreGolden, selectWaveSingleWriter, acquireLease, releaseLeases, loopDetector, contextWSCI, mastLabel, routeStep } from "./gaps.js";
 import { fullQaGate, previewPerRun, scoreGoldenV2, approvalView } from "./better.js";
-export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, GOLDEN_EVALS_V2 } from "./better.js";
+export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, executionGate, GOLDEN_EVALS_V2 } from "./better.js";
 export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   preStepHook, requiresApproval, selectWave, executableChecks, budgetCheck, extendBudgetOnResume, orchElapsedMs,
   rollbackToCheckpoint, traceSummary, memoryTiers, scoreGolden } from "./gaps.js";
@@ -70,6 +70,20 @@ export function buildDag(plan, objective = "") {
       && !/\b(build|implement|code|verify|check|report|deploy|fix)\b/i.test(`${cur.title} ${prev.title}`);
     cur.dependsOn = parallel ? [...prev.dependsOn] : [prev.n];
   }
+  // Speed: QA and Security are read-only gates over the SAME build —
+  // they must not queue behind each other (planner lists them
+  // sequentially, which added a whole model call of wall time).
+  // Rewire each gate to depend on the last build/writer step before it,
+  // and a final Main Office report to depend on every specialist step.
+  const isGate = (x) => ["qa", "security"].includes(x.owner);
+  steps.forEach((st, i) => {
+    if (isGate(st)) {
+      const build = [...steps.slice(0, i)].reverse().find((x) => !isGate(x) && x.owner !== "main-office");
+      if (build) st.dependsOn = [build.n];
+    }
+    if (st.owner === "main-office" && i > 0)
+      st.dependsOn = steps.slice(0, i).filter((x) => x.owner !== "main-office").map((x) => x.n);
+  });
   for (const st of steps) { st.fileGlobs = fileGlobsFor(st); st.requiresApproval = requiresApproval(st); st.approved = false; }
   const sensitive = /\b(password|payment|bank|login|auth|secret|personal data|cnic|nic)\b/i.test(String(objective));
   const hasQa = steps.some((s) => s.owner === "qa");
@@ -172,7 +186,7 @@ export async function runOrchestration(engine, rootId, opts = {}) {
     } catch {}
   }
 }
-async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 45000, nowMs = Date.now } = {}) {
+async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 52000, nowMs = Date.now } = {}) {
   const store = engine.store;
   let root = store.get("missions", rootId);
   if (!root) { const e = new Error("mission not found"); e.statusCode = 404; throw e; }
@@ -361,6 +375,10 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   // it left {name,content} objects on the root -> UI "[object Object]",
   // no registry rows for preview/download).
   registerEvidenceArtifacts(store, root, evidence);
+  // Preview-per-run with REAL registry ids (was called with no registry,
+  // so every previewPath was null — a record, never a link).
+  evidence.orchestration.previewPerRun = previewPerRun(orch,
+    store.all("artifacts", (a) => a.missionId === rootId || orch.steps.some((x) => x.childMissionId === a.missionId)));
   if (root.status === "queued") root = engine.claimMission(rootId, "main-office:orchestrator") || root;
   if (root.status === "running") {
     try { engine.completeToVerify(rootId, root.lease?.owner || "main-office:orchestrator", evidence, root.lease?.token); }
@@ -371,8 +389,26 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     evidence, mission: store.get("missions", rootId) };
 }
 
-async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline = Date.now() + 45000, nowMs = Date.now }) {
+async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline = Date.now() + 52000, nowMs = Date.now }) {
   const store = engine.store;
+  // Speed: Main Office intake/report steps are deterministic supervisor
+  // work (the Hydrogen plan already scoped it; the evidence already
+  // reports it). Spending a model call + serverless window on each
+  // added minutes and quota for zero new information.
+  if (step.owner === "main-office" && step.status !== "done") {
+    step.attempts = Math.max(1, step.attempts || 0); step.status = "done";
+    step.startedAt = step.startedAt || now(); step.finishedAt = now(); step.error = null;
+    step.loadedSkills = step.loadedSkills || []; step.artifacts = step.artifacts || []; step.artifactBodies = step.artifactBodies || [];
+    const done = orch.steps.filter((x) => x.status === "done" && x.n !== step.n);
+    step.summary = done.length
+      ? `Main Office report: ${done.map((x) => `step ${x.n} ${x.owner} done`).join(", ")}. Deliverable and gate evidence are on this card for owner verify.`
+      : `Main Office intake: Hydrogen plan accepted (${orch.steps.length} steps: ${orch.steps.map((x) => x.owner).join(" → ")}). Dispatching specialists now.`;
+    step.deterministic = true;
+    recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: 0, status: "done", detail: "deterministic supervisor step, no model call" });
+    makeCheckpoint(orch, step);
+    event("orchestration_step_done", { step: step.n, owner: step.owner, attempts: step.attempts, deterministic: true });
+    save(); return;
+  }
   while (step.status !== "done") {
     const routed = routeStep(step);
     if (!routed.ok) { step.status = "failed"; step.error = routed.reason; step.mast = mastLabel(routed.reason); save(); return; }
@@ -520,13 +556,13 @@ export function rollbackOrchestration(engine, rootId, afterStep) {
   return r;
 }
 // Evidence timeline for UI/report: steps + events, no lease/secrets.
-export function orchestrationView(root) {
+export function orchestrationView(root, store = null) {
   const o = root?.orchestration;
   if (!o) return null;
   return { state: o.state, modelCalls: o.modelCalls, repairs: o.repairs, effort: o.effort || null,
     budget: o.budget || null, resumeCount: o.resumeCount || 0, activeMs: o.activeMs || 0, budgetExt: o.budgetExt || null, trace: traceSummary(o), checkpoints: o.checkpoints || [],
     executableQa: o.executableQa || null, integrationOwner: o.integrationOwner || null,
-    skillsLoaded: o.skillsLoaded || [], approvalsNeeded: approvalView(o), previewPerRun: previewPerRun(o),
+    skillsLoaded: o.skillsLoaded || [], approvalsNeeded: approvalView(o), previewPerRun: previewPerRun(o, store ? store.all("artifacts", (a) => a.missionId === root.id || (o.steps||[]).some((x) => x.childMissionId === a.missionId)) : []),
     steps: (o.steps || []).map(({ artifactBodies, ...s }) => s),
     history: o.history || [] };
 }

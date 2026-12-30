@@ -61,7 +61,7 @@ test("e2e mock: big build task dispatched to agents, qa cross-check, evidence ag
   const owners = new Set(after.orchestration.steps.map((s) => s.owner));
   assert.ok(owners.has("code") && owners.has("qa"));
   const children = store.all("missions", (m) => m.parentMissionId === root.id);
-  assert.ok(children.length >= 5);
+  assert.ok(children.length >= 4); // main-office steps deterministic, no model child
   assert.ok(children.some((c) => /HANDOFF/.test(c.context)));
   // Bodies live in registry under root (preview/download); evidence
   // artifacts are strings+refs — objects rendered "[object Object]".
