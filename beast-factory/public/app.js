@@ -691,7 +691,7 @@ function render() {
   kb.className = "badge " + (state.settings.keyConfigured || state.settings.mock ? "ok" : "warn");
   const banner = $("#ephemeralBanner");
   banner.classList.toggle("hidden", !state.server?.storeEphemeral);
-  if (state.server?.storageDegraded) banner.textContent = "⚠ Database quota exceeded — WAIS Studio is running on fallback storage. Work continues and merges back when the database returns, but a server restart before then can lose recent changes.";
+  if (state.server?.storageDegraded) banner.textContent = "⚠ Postgres temporarily unavailable — WAIS Studio is serving fallback storage. New model work pauses before quota spend and resumes automatically; a server restart before recovery can lose recent changes.";
   else if (state.server?.storeEphemeral) banner.textContent = "⚠ Ephemeral storage: chats, settings and usage on this deployment reset when the server cold-starts. Set DATABASE_URL (Postgres) in server env to make data persistent. The API key in server env survives.";
   // Only the active panel is built: hidden Projects/Settings (and the
   // board while in them) were rebuilt + rewired on every thinking poll.
@@ -1051,7 +1051,7 @@ window.addEventListener("online", () => { if (state) schedulePoll(0); });
 // hammer quota, but a later poll retries instead of giving up forever.
 const orchResumeAt = new Map();
 function maybeAutoResume() {
-  if (!state || window.__orchResuming) return false;
+  if (!state || window.__orchResuming || state.server?.storageDegraded) return false; // server supervisor probes/retries; tab must not hammer storage
   const now = Date.now();
   const priority = (m) => {
     if (m.parentMissionId) return null;
@@ -1135,7 +1135,7 @@ function pollTick() {
   }
   renderDeferredForFocus = false;
   if (maybeAutoResume()) return;
-  const agRunning = state.missions.filter((m) => m.status === "running" && m.antigravity?.interactionId);
+  const agRunning = state.server?.storageDegraded ? [] : state.missions.filter((m) => m.status === "running" && m.antigravity?.interactionId);
   if (agRunning.length && !window.__agPolling) {
     window.__agPolling = true;
     (async () => { for (const m of agRunning) { try { await api(`/api/missions/${m.id}/poll`, { method: "POST", body: "{}" }); } catch {} } })()
