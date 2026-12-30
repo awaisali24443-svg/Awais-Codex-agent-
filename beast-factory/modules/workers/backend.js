@@ -363,7 +363,11 @@ async function pollAntigravityInner(engine, missionId, { workerId = null, env = 
   // Take/refresh the lease so completeToVerify's owner check passes and no
   // second runner claims it mid-poll.
   workerId = workerId || mission.lease?.owner || uniqueWorkerId();
-  mission = store.update("missions", missionId, { lease: { ...(mission.lease || {}), owner: workerId, expiresAt: Date.now() + 120000, heartbeatAt: Date.now() } });
+  // Lease only as long as this poll window (+grace): a fixed 120s lease
+  // froze the card for ~2min when the serverless function was killed
+  // mid-poll — UI saw a "live" child and never resumed polling.
+  const leaseMs = Math.min(120000, Math.max(15000, Math.max(0, pollWindowMs) + 15000));
+  mission = store.update("missions", missionId, { lease: { ...(mission.lease || {}), owner: workerId, expiresAt: Date.now() + leaseMs, heartbeatAt: Date.now() } });
   pack = pack || buildContextPack(store, mission, env);
   const deadline = Date.now() + Math.max(0, pollWindowMs);
   let interaction = firstInteraction;
@@ -408,7 +412,7 @@ async function pollAntigravityInner(engine, missionId, { workerId = null, env = 
     }
     interaction = null;
     await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
-    try { engine.heartbeat(missionId, workerId); } catch {}
+    try { engine.heartbeat(missionId, workerId, leaseMs); } catch {}
   }
 }
 
