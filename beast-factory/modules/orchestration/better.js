@@ -81,7 +81,7 @@ export function executionGate(artifacts = []) {
         clientWidth: 100, clientHeight: 40, scrollWidth: 100, scrollHeight: 40,
         appendChild(c) { return c; }, append() {}, prepend() {}, remove() {}, click() {},
         querySelector(sel) { return makeEl(`${key} ${sel}`); },
-        querySelectorAll() { return []; }, closest() { return null; },
+        querySelectorAll(sel) { return [makeEl(`${key} ${sel}[0]`)]; }, closest() { return null; },
         getBoundingClientRect() { return { top: 0, left: 0, width: 100, height: 40, bottom: 40, right: 100 }; },
         focus() {}, blur() {}, submit() {}, reset() {}, scrollIntoView() {},
       };
@@ -99,12 +99,15 @@ export function executionGate(artifacts = []) {
     const documentStub = {
       ...makeEl("document"), body: makeEl("body"), head: makeEl("head"),
       documentElement: makeEl("html"), title: "", readyState: "complete",
-      querySelector: (sel) => makeEl(sel), querySelectorAll: () => [],
-      getElementById: (id) => makeEl(`#${id}`), getElementsByClassName: () => [],
+      querySelector: (sel) => makeEl(sel), querySelectorAll: (sel) => [makeEl(`${sel}[0]`)],
+      getElementById: (id) => makeEl(`#${id}`), getElementsByClassName: (c) => [makeEl(`.${c}[0]`)],
       createElement: (tag) => makeEl(`<${tag}>${Math.random()}`),
       addEventListener: (type, fn) => listeners.push({ type, fn }),
     };
-    const storage = { getItem: () => null, setItem() {}, removeItem() {}, clear() {} };
+    const storeMap = new Map();
+    const storage = { getItem: (k) => storeMap.has(k) ? storeMap.get(k) : null,
+      setItem(k, v) { storeMap.set(k, String(v)); }, removeItem(k) { storeMap.delete(k); },
+      clear() { storeMap.clear(); } };
     const sandbox = {
       console: { log() {}, warn() {}, error() {}, info() {} },
       document: documentStub, navigator: { userAgent: "WAIS-execution-gate", language: "en" },
@@ -260,11 +263,33 @@ export function fullQaGate(artifacts=[], objective="") {
     if(list.length>1 && Math.min(...sizes)<max*0.5) exec.findings.push({severity:"warning",check:"artifact-shrink",detail:`${name}: ${Math.min(...sizes)}B version vs ${max}B — smaller report must not replace deliverable`}); }
   if(/\b(landing page|website|web ?app)\b/i.test(objective)){
     const html=artifacts.filter(a=>a?.content&&/\.html?$/i.test(a.name||""));
-    const primary=html.sort((a,b)=>String(b.content).length-String(a.content).length)[0];
+    const score=(a)=>(["code","design"].includes(a.owner)?3:a.gate||["qa","security"].includes(a.owner)?0:1);
+    const primary=html.sort((a,b)=>score(b)-score(a)||(b.step||0)-(a.step||0)||String(b.content).length-String(a.content).length)[0];
     if(!primary) exec.findings.push({severity:"blocker",check:"primary-deliverable",detail:"build objective produced no HTML deliverable"});
     else if(String(primary.content).length<1000) exec.findings.push({severity:"blocker",check:"primary-deliverable",detail:`primary HTML only ${String(primary.content).length}B — report/stub, not a landing page`});
     else if(/\b(test report|qa report|verification report)\b/i.test(String(primary.content).slice(0,3000)) && !/<section|<nav|<header/i.test(primary.content))
       exec.findings.push({severity:"blocker",check:"primary-deliverable",detail:"primary HTML is a test report, not the requested page"});
+  }
+  // Objective-aware blank-content gate (live Task 1 preview menu blank):
+  // hero text passed body-content while the JS-rendered menu container
+  // was empty. If the objective asks for a menu/prices, the primary page
+  // (static text + script data) must actually carry menu items + prices;
+  // an empty menu/list container with no item data anywhere blocks.
+  if (/\b(menu|prices?|rates?)\b/i.test(objective)) {
+    const score=(a)=>(["code","design"].includes(a.owner)?3:a.gate||["qa","security"].includes(a.owner)?0:1);
+    const html = artifacts.filter(a=>a?.content&&/\.html?$/i.test(a.name||""))
+      .sort((a,b)=>score(b)-score(a)||(b.step||0)-(a.step||0)||String(b.content).length-String(a.content).length)[0];
+    if (html) {
+      const body = String(html.content);
+      const priceHits = (body.match(/(?:Rs\.?|PKR|\/)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
+      const emptyMenu = /<(?:div|ul|section)[^>]*(?:id|class)=["'][^"']*(?:menu|items|list)[^"']*["'][^>]*>\s*<\/(?:div|ul|section)>/i.test(body);
+      if (!/menu/i.test(body) || priceHits < 3)
+        exec.findings.push({severity:"blocker",check:"objective-content",
+          detail:`${html.name}: objective asks for menu/prices but page carries ${priceHits} price(s)${/menu/i.test(body)?"":" and no menu"} — blank menu section`});
+      else if (emptyMenu && priceHits < 3)
+        exec.findings.push({severity:"blocker",check:"objective-content",
+          detail:`${html.name}: menu container is empty in markup and no item/price data renders it — blank menu`});
+    }
   }
   exec.ok=!exec.findings.some(f=>f.severity==="blocker");
   return { ok:exec.ok&&prev.ok&&run.ok&&layout.ok, executable:exec, previewAssert:prev, execution:run, layout,

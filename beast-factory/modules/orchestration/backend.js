@@ -147,7 +147,7 @@ export function selectPrimaryArtifact(bodies = []) {
   const pool = html.length ? html : bodies.filter((a) => a?.content);
   if (!pool.length) return null;
   const score = (a) => (["code","design"].includes(a.owner) ? 3 : a.gate || ["qa","security"].includes(a.owner) ? 0 : 1);
-  return [...pool].sort((x,y) => score(y)-score(x) || String(y.content).length-String(x.content).length)[0];
+  return [...pool].sort((x,y) => score(y)-score(x) || (y.step||0)-(x.step||0) || String(y.content).length-String(x.content).length)[0]; // latest writer (Design/repair) beats larger older Code draft
 }
 // ---- supervisor run ---------------------------------------------------------
 // runMission injected (workers). Resumable: call again after a kill/deadline
@@ -155,6 +155,7 @@ export function selectPrimaryArtifact(bodies = []) {
 // Returns {ok, state, done, total, blockedStep?, reason?, detail?}.
 const orchInFlight = new Set();
 export async function runOrchestration(engine, rootId, opts = {}) {
+  const supervisorOwner = opts.supervisorOwner || `main-office:orchestrator:${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
   if (orchInFlight.has(rootId))
     return { ok: true, state: "running", reason: "already_running",
       detail: "Orchestration is already running in this process — a second supervisor was not started and no quota was spent.",
@@ -167,15 +168,16 @@ export async function runOrchestration(engine, rootId, opts = {}) {
   const beat = setInterval(() => {
     try {
       const m = engine.store.get("missions", rootId);
-      if (m?.status === "running" && m.lease?.owner === "main-office:orchestrator") {
-        engine.heartbeat(rootId, "main-office:orchestrator", 600000);
+      if (m?.status === "running" && m.lease?.owner === supervisorOwner
+          && !(m.orchestration?.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) <= Date.now())) {
+        engine.heartbeat(rootId, supervisorOwner, 600000, m.lease?.token);
         engine.store.flush?.().catch(() => {});
       }
     } catch {}
   }, 20000);
   beat.unref?.();
   const windowStart = Date.now();
-  try { return await runOrchestrationInner(engine, rootId, opts); }
+  try { return await runOrchestrationInner(engine, rootId, { ...opts, supervisorOwner }); }
   finally {
     clearInterval(beat); orchInFlight.delete(rootId);
     try { // accumulate ACTIVE time only; idle gaps between windows free
@@ -188,7 +190,7 @@ export async function runOrchestration(engine, rootId, opts = {}) {
     } catch {}
   }
 }
-async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 52000, nowMs = Date.now } = {}) {
+async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 52000, nowMs = Date.now, supervisorOwner = "main-office:orchestrator" } = {}) {
   const store = engine.store;
   let root = store.get("missions", rootId);
   if (!root) { const e = new Error("mission not found"); e.statusCode = 404; throw e; }
@@ -226,23 +228,50 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   if (root.status === "blocked" && orch.state === "running") {
     try { engine.transition(root, "queued", { blockedReason: null }); root = store.get("missions", rootId); } catch {}
   }
-  if (root.status === "queued") { const c = engine.claimMission(rootId, "main-office:orchestrator", { leaseMs: 600000 }); if (c) root = c; }
+  if (root.status === "queued") { const c = engine.claimMission(rootId, supervisorOwner, { leaseMs: 600000, ignoreParallelCap: true }); if (c) root = c; } // supervisor coordination spends no model call; stale roots must not starve it
   else if (root.status === "running") {
-    // Resume in a new window: refresh/reclaim the supervisor lease so the
-    // card never says "lease expired" while this supervisor is working.
-    if (root.lease?.owner === "main-office:orchestrator") {
-      try { root = engine.heartbeat(rootId, "main-office:orchestrator", 600000) || root; } catch {}
+    if (root.lease?.owner === supervisorOwner) {
+      try { root = engine.heartbeat(rootId, supervisorOwner, 600000, root.lease?.token) || root; } catch {}
     } else if (!root.lease || !(root.lease.expiresAt >= nowMs())) {
-      const c = engine.claimMission(rootId, "main-office:orchestrator", { leaseMs: 600000 }); if (c) root = c;
+      const c = engine.claimMission(rootId, supervisorOwner, { leaseMs: 600000 }); if (c) root = c;
+    } else if (String(root.lease?.owner || "").startsWith("main-office:orchestrator")) {
+      // Another supervisor window holds a live lease: do not dispatch a
+      // second wave / overwrite step state (fixed owner string let two
+      // instances heartbeat each other). Shortened pause leases expire
+      // in ~5s, so the next auto-resume window takes over cleanly.
+      return { ok: true, state: "running", reason: "already_running",
+        detail: "Another supervisor window holds the root lease — this window dispatched nothing and spent no quota.",
+        done: orch.steps.filter((x) => x.status === "done").length, total: orch.steps.length, mission: root };
     }
     try { await store.flush?.(); } catch {}
   }
   orch.windowStartedAtMs = nowMs();
   if (orch.activeMs === undefined && orch.state === "running")
     orch.activeMs = Math.min(orchElapsedMs(orch, nowMs), orch.budget?.maxWallMs || 30 * 60 * 1000);
-  const save = () => { root = store.update("missions", rootId, { orchestration: orch }); };
+  const save = () => { orch.rev = (orch.rev || 0) + 1; root = store.update("missions", rootId, { orchestration: orch }); };
+  // Supervisor is exiting this window: shorten the 600s root lease so UI
+  // auto-resume starts the next window in seconds, not after ~10 silent
+  // minutes (code-audit P1; live Task 1 sat 13m at 2/6). Heartbeat stops
+  // with the window, so shortening cannot expose a running supervisor.
+  const pauseLease = (reason) => {
+    try {
+      const m = store.get("missions", rootId);
+      if (m?.status === "running" && m.lease?.owner === supervisorOwner) {
+        const t = Date.now(); // real clock: lease expiry is compared by UI/other windows in real time
+        root = store.update("missions", rootId, { lease: { ...m.lease, heartbeatAt: t, expiresAt: t - 1 }, // already expired: next window claims immediately
+          orchestration: { ...orch, nextResumeAt: new Date(t).toISOString(), nextResumeReason: reason } });
+        orch.nextResumeAt = root.orchestration.nextResumeAt; orch.nextResumeReason = reason;
+      }
+    } catch {}
+  };
+  const blockRoot = (reason) => {
+    const m = store.get("missions", rootId); root = m;
+    if (m?.status === "running") { try { engine.blockMission(rootId, reason); } catch {} }
+    else if (m?.status === "queued") { try { engine.transition(m, "blocked", { blockedReason: reason, lease: null }); } catch {} }
+    root = store.get("missions", rootId);
+  };
   if (orch.noProgressBlock) {
-    orch.state = "blocked"; save();
+    orch.state = "blocked"; save(); blockRoot(orch.noProgressBlock);
     return { ok: false, state: "blocked", reason: "no_progress_budget", detail: orch.noProgressBlock,
       done: orch.steps.filter((s) => s.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };
   }
@@ -263,8 +292,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     if (failed) {
       orch.state = "blocked"; save();
       const reason = `Step ${failed.n} (${failed.owner}) "${failed.title}" failed after ${failed.attempts} attempt(s): ${failed.error || "unknown error"}. Fix the cause, then Run again — completed steps will not rerun.`;
-      if (root.status === "running") { try { engine.blockMission(rootId, reason); } catch {} }
-      else if (root.status === "queued") { try { engine.transition(store.get("missions", rootId), "blocked", { blockedReason: reason }); } catch {} }
+      blockRoot(reason);
       event("orchestration_blocked", { step: failed.n, owner: failed.owner, error: cap(failed.error, 300) });
       return { ok: false, state: "blocked", reason: "step_failed", detail: reason,
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
@@ -282,18 +310,18 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     if (!ready.length) { // deps stuck on a running child from a killed window
       const running = steps.filter((s) => s.status === "running");
       if (running.length) {
-        orch.state = "running"; save();
+        orch.state = "running"; save(); pauseLease("steps_in_flight");
         return { ok: true, state: "running", reason: "steps_in_flight",
           detail: `Step(s) ${running.map((s) => s.n).join(", ")} still running from an earlier window — Run again to resume; nothing was restarted.`,
           done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
       }
-      orch.state = "blocked"; save();
+      orch.state = "blocked"; save(); blockRoot("Orchestration deadlock: no step is ready and none is running.");
       return { ok: false, state: "blocked", reason: "deadlock",
         detail: "Orchestration deadlock: no step is ready and none is running — dependency state is inconsistent, recorded for inspection.",
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
     }
     if (nowMs() > deadline - 3000) {
-      orch.state = "running"; save();
+      orch.state = "running"; save(); pauseLease("deadline_pause");
       return { ok: true, state: "running", reason: "deadline_pause",
         detail: `Paused at the time budget with ${steps.filter((s) => s.status === "done").length}/${steps.length} steps done — Run again to continue from here.`,
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
@@ -303,15 +331,14 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     if (!budget.ok) {
       // Budget exhausted is a visible block, not an endless "running"
       // pause (effort model-call cap was previously ignored entirely).
-      orch.state = "blocked"; save();
-      if (root.status === "running") { try { engine.blockMission(rootId, budget.detail); } catch {} }
+      orch.state = "blocked"; save(); blockRoot(budget.detail);
       event("orchestration_blocked", { error: budget.detail });
       return { ok: false, state: "blocked", reason: budget.reason, detail: budget.detail,
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
     }
     const needApproval = ready.find((s) => s.requiresApproval && !s.approved);
     if (needApproval && ready.every((s) => s.requiresApproval && !s.approved)) {
-      orch.state = "awaiting_approval"; save();
+      orch.state = "awaiting_approval"; save(); pauseLease("awaiting_approval");
       event("orchestration_awaiting_approval", { step: needApproval.n, owner: needApproval.owner });
       return { ok: false, state: "awaiting_approval", reason: "approval_required",
         detail: `Step ${needApproval.n} (${needApproval.owner}) "${needApproval.title}" needs owner approval before it runs — approve it, then Run again. Nothing was executed.`,
@@ -320,7 +347,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     if (orch.modelCalls >= (orch.budget?.maxModelCalls || ORCH_CAPS.maxModelCalls)) {
       orch.state = "blocked"; save();
       const reason = `Orchestration model-call cap reached (${orch.modelCalls}/${orch.budget?.maxModelCalls || ORCH_CAPS.maxModelCalls}) — stopped before spending more quota. Completed steps are kept; Run again extends the budget.`;
-      if (root.status === "running") { try { engine.blockMission(rootId, reason); } catch {} }
+      blockRoot(reason);
       event("orchestration_blocked", { error: reason });
       return { ok: false, state: "blocked", reason: "model_call_cap", detail: reason,
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
@@ -329,21 +356,54 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     // the studio cap, so children get maxParallel-1 slots when root runs.
     const wave = selectWaveSingleWriter(ready.filter((s) => !s.requiresApproval || s.approved), Math.max(1, Math.min(ORCH_CAPS.maxParallel - 1, orch.effort?.maxParallel || 3))); // root lease + file locks
     if (wave.length > 1) event("orchestration_wave", { steps: wave.map((s) => s.n).join(","), owners: wave.map((s) => s.owner).join(",") });
-    await Promise.all(wave.map((step) => runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline, nowMs })));
+    const waveResults = await Promise.all(wave.map((step) => runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline, nowMs })));
     save();
     try { await store.flush?.(); } catch {}
+    if (waveResults.some((r) => r?.waiting)) {
+      // Child could not claim (parallel cap / lease held): step is back
+      // to pending with attempt unspent. Pause this window with a short
+      // lease so auto-resume retries in seconds — never busy-loop here
+      // and never sit silent behind the 600s root lease.
+      orch.state = "running"; save(); pauseLease("claim_wait");
+      return { ok: true, state: "running", reason: "claim_wait",
+        detail: "A step child could not be claimed yet (parallel cap or lease held) — auto-resume retries shortly; no attempt or quota was spent.",
+        done: steps.filter((x) => x.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
+    }
   }
 
+
+  // Final-gate blocker must not be a dead end (architect Risk 4): turn
+  // findings into ONE bounded repair step, pause with short lease, next
+  // window runs it and re-gates. Cap 2 rounds, then visible block.
+  const gateRepairOrBlock = (kind, detail) => {
+    orch.gateRepairRounds = orch.gateRepairRounds || 0;
+    if (orch.gateRepairRounds < 2) {
+      orch.gateRepairRounds++; orch.repairs = (orch.repairs || 0) + 1;
+      const lastWriter = [...orch.steps].reverse().find((x) => ["code", "design"].includes(x.owner));
+      const n = Math.max(...orch.steps.map((x) => x.n)) + 1;
+      orch.steps.push({ n, title: `Fix ${kind} gate defects`, owner: "code",
+        detail: `The final ${kind} QA gate blocked the deliverable. Fix exactly these defects in the primary page and return the complete corrected index.html: ${detail}`,
+        check: "Corrected page passes the final QA gate; menu/content sections are visibly populated, not blank.",
+        dependsOn: lastWriter ? [lastWriter.n] : [], status: "pending", attempts: 0,
+        childMissionId: null, summary: null, error: null, loadedSkills: [],
+        startedAt: null, finishedAt: null, gateRepair: kind, fileGlobs: ["index.html", "app/**", "src/**"],
+        requiresApproval: false, approved: false });
+      orch.state = "running"; save(); pauseLease("gate_repair");
+      event("orchestration_gate_repair_dispatched", { step: n, kind, round: orch.gateRepairRounds, error: cap(detail, 300) });
+      return { ok: true, state: "running", reason: "gate_repair",
+        detail: `${kind} QA gate found defects — repair step ${n} dispatched automatically (round ${orch.gateRepairRounds}/2), no manual Resume needed.`,
+        done: orch.steps.filter((x) => x.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };
+    }
+    orch.state = "blocked"; save(); blockRoot(detail);
+    event(`orchestration_${kind}_qa_blocked`, { error: cap(detail, 300) });
+    return { ok: false, state: "blocked", reason: `${kind}_qa`, detail,
+      done: orch.steps.filter((x) => x.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };
+  };
   const execQa = fullQaGate(orch.steps.flatMap((s) => s.artifactBodies || []), root.objective);
   orch.executableQa = execQa;
   if (!execQa.ok) {
-    orch.state = "blocked"; save();
     const detail = `Executable QA gate blocked: ${execQa.findings.filter(f=>f.severity==="blocker").map(f=>f.detail).join("; ")}`;
-    if (root.status === "running") { try { engine.blockMission(rootId, detail); } catch {} }
-    else if (root.status === "queued") { try { engine.transition(store.get("missions", rootId), "blocked", { blockedReason: detail, lease: null }); } catch {} }
-    event("orchestration_executable_qa_blocked", { error: cap(detail, 300) });
-    return { ok: false, state: "blocked", reason: "executable_qa", detail,
-      done: orch.steps.length, total: orch.steps.length, mission: store.get("missions", rootId) };
+    return gateRepairOrBlock("executable", detail);
   }
   // Step 3: real Chromium gate where available (CI/local/sandbox). On
   // Vercel it reports available:false and is recorded as NOT run — the
@@ -352,13 +412,8 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   orch.browserQa = { ...browserQa, screenshots: (browserQa.screenshots || []).map(({ dataUrl, ...r }) => ({ ...r, hasScreenshot: Boolean(dataUrl) })) };
   orch.browserScreenshots = browserQa.screenshots || [];
   if (browserQa.available && browserQa.browserRun && !browserQa.ok) {
-    orch.state = "blocked"; save();
     const detail = `Real browser (Playwright) gate blocked: ${browserQa.findings.filter(f=>f.severity==="blocker").map(f=>f.detail).join("; ")}`;
-    if (root.status === "running") { try { engine.blockMission(rootId, detail); } catch {} }
-    else if (root.status === "queued") { try { engine.transition(store.get("missions", rootId), "blocked", { blockedReason: detail, lease: null }); } catch {} }
-    event("orchestration_browser_qa_blocked", { error: cap(detail, 300) });
-    return { ok: false, state: "blocked", reason: "browser_qa", detail,
-      done: orch.steps.length, total: orch.steps.length, mission: store.get("missions", rootId) };
+    return gateRepairOrBlock("browser", detail);
   }
   // All steps done: aggregate evidence onto the root, root -> verify.
   orch.state = "done"; orch.finishedAt = now(); save();
@@ -398,11 +453,24 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   // so every previewPath was null — a record, never a link).
   evidence.orchestration.previewPerRun = previewPerRun(orch,
     store.all("artifacts", (a) => a.missionId === rootId || orch.steps.some((x) => x.childMissionId === a.missionId)));
-  if (root.status === "queued") root = engine.claimMission(rootId, "main-office:orchestrator", { leaseMs: 600000 }) || root;
+  // Finalize heal (preliminary chai: 5/5 steps, root stayed running,
+  // DONE 0): finalization spends no model call, so claim bypasses the
+  // parallel cap; a lease-owner mismatch from a merge must not silently
+  // leave the root running — gates passed and orch is done, so move to
+  // verify with the error recorded, never fake DONE (owner verify closes).
+  if (root.status === "queued" || root.status === "blocked") {
+    if (root.status === "blocked") { try { engine.transition(root, "queued", { blockedReason: null, lease: null }); } catch {} }
+    root = engine.claimMission(rootId, supervisorOwner, { leaseMs: 600000, ignoreParallelCap: true }) || store.get("missions", rootId);
+  }
   if (root.status === "running") {
-    try { engine.completeToVerify(rootId, root.lease?.owner || "main-office:orchestrator", evidence, root.lease?.token); }
-    catch { store.update("missions", rootId, { evidence }); }
-  } else store.update("missions", rootId, { evidence });
+    try { engine.completeToVerify(rootId, root.lease?.owner || supervisorOwner, evidence, root.lease?.token); }
+    catch (e) {
+      orch.finalizeError = cap(e?.message || e, 300); save();
+      try { engine.transition(store.get("missions", rootId), "verify",
+        { evidence, lease: null, finalizeError: orch.finalizeError }); }
+      catch { store.update("missions", rootId, { evidence }); }
+    }
+  } else if (root.status !== "verify" && root.status !== "done") store.update("missions", rootId, { evidence });
   event("orchestration_done", { steps: orch.steps.length, modelCalls: orch.modelCalls, repairs: orch.repairs });
   return { ok: true, state: "done", done: orch.steps.length, total: orch.steps.length,
     evidence, mission: store.get("missions", rootId) };
@@ -421,7 +489,7 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
     const done = orch.steps.filter((x) => x.status === "done" && x.n !== step.n);
     step.summary = done.length
       ? `Main Office report: ${done.map((x) => `step ${x.n} ${x.owner} done`).join(", ")}. Deliverable and gate evidence are on this card for owner verify.`
-      : `Main Office intake: ${/hydrogen/i.test(root.plan?.planner?.used || "") ? "Hydrogen plan" : `deterministic fallback plan (${root.plan?.planner?.used || "planner models unavailable"} — no model wrote this plan)`} accepted (${orch.steps.length} steps: ${orch.steps.map((x) => x.owner).join(" → ")}). Dispatching specialists now.`;
+      : `Main Office intake: ${/hydrogen/i.test(root.plan?.planner?.used || "") ? "Hydrogen plan" : /helium|flash|gemma|antigravity/i.test(root.plan?.planner?.used || "") ? `${root.plan.planner.used} plan (Hydrogen fallback)` : `deterministic fallback plan (${root.plan?.planner?.used || "planner models unavailable"} — no model wrote this plan)`} accepted (${orch.steps.length} steps: ${orch.steps.map((x) => x.owner).join(" → ")}). Dispatching specialists now.`;
     step.deterministic = true;
     recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: 0, status: "done", detail: "deterministic supervisor step, no model call" });
     makeCheckpoint(orch, step);
@@ -468,9 +536,10 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
     if (!["verify", "done"].includes(after.status)) {
       const claimed = engine.claimMission(child.id, `main-office:orch-${step.n}`);
       if (!claimed) {
-        step.status = "running"; step.error = "child mission could not be claimed (parallel cap or lease held) — resume with Run";
+        step.status = "pending"; step.attempts = Math.max(0, step.attempts - 1); // attempt not spent
+        step.error = "child mission could not be claimed yet (parallel cap or lease held) — auto-resume retries shortly";
         event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
-        save(); return;
+        save(); return { waiting: true, reason: "claim_wait" };
       }
       const callsBefore = claimed.requestCount || 0;
       // Sandbox poll-resume spends NO model call — counting it burned
