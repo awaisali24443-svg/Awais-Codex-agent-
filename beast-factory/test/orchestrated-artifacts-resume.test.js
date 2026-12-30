@@ -48,5 +48,5 @@ test("UI: auto-resume on open + poll, guarded retry", () => {
   assert.match(app, /maybeAutoResume\(\); \/\/ on open/);
   assert.match(app, /if \(maybeAutoResume\(\)\) return;/);
   assert.match(app, /orchResumeAt/);
-  assert.match(app, /\["running", "blocked"\]\.includes\(m\.orchestration\.state\)/);
+  assert.match(app, /\["running", "blocked", "done"\]\.includes\(m\.orchestration\.state\)/);
 });

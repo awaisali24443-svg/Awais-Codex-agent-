@@ -43,14 +43,14 @@ test("phase0 planner wording: fallback plan never called Hydrogen", async () => 
   assert.ok(intake, JSON.stringify(r));
   assert.doesNotMatch(intake.summary, /Hydrogen plan accepted/);
   assert.match(intake.summary, /deterministic fallback/);
-  // Root lease is long (10 min) so card does not flash lease-expired between windows.
-  if (after.lease) assert.ok(after.lease.expiresAt - Date.now() > 300000, "root lease >5min");
+  // Supervisor exit shortens the lease so auto-resume is seconds, not 600s.
+  if (after.lease) assert.ok(after.lease.expiresAt - after.lease.heartbeatAt <= 5000, "pause lease short");
 });
 
 test("phase0 resume: all-done blocked team auto-resumes (QA gate rerun)", () => {
   const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-  assert.match(app, /All steps done but team blocked\/queued = QA-gate block/);
+  assert.match(app, /All steps done but root not verify\/done/);
   const backend = readFileSync(new URL("../modules/orchestration/backend.js", import.meta.url), "utf8");
-  assert.match(backend, /orchestration_executable_qa_blocked/);
-  assert.match(backend, /status === "queued"\) \{ try \{ engine\.transition\(store\.get\("missions", rootId\), "blocked"/);
+  assert.match(backend, /orchestration_gate_repair_dispatched/);
+  assert.match(backend, /const blockRoot =/);
 });

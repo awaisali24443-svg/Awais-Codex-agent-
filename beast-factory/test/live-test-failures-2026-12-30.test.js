@@ -42,7 +42,7 @@ test("supervisor lease refreshed on resume and heartbeated", async () => {
   });
   const r = await runOrchestration(engine, mission.id, { runMission, env: { BEAST_MOCK: "1" } });
   assert.equal(r.ok, true, r.detail);
-  assert.match(orch, /engine\.heartbeat\(rootId, "main-office:orchestrator", 600000\)/);
+  assert.match(orch, /engine\.heartbeat\(rootId, supervisorOwner, 600000/);
   assert.match(orch, /setInterval\(\(\) => \{[\s\S]*?main-office:orchestrator/);
   assert.match(orch, /deadlineMs = 52000/);
   assert.match(orch, /pollWindowMs = Math\.max\(3000, Math\.min\(30000, deadline - nowMs\(\) - 5000\)\)/);
