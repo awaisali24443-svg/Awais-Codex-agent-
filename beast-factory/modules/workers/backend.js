@@ -32,7 +32,7 @@ export function liveThinkingWriter(engine, missionId, model) {
   let last = 0;
   return (thought) => {
     const now = Date.now();
-    if (now - last < 400) return; // near-token live
+    if (now - last < 1200) return; // UI polls 2s; faster writes only burn DB quota
     last = now;
     try {
       const lt = { model, text: String(thought).slice(-4000), at: new Date().toISOString(), live: true, seq: (globalThis.__thinkSeq=(globalThis.__thinkSeq||0)+1) };
@@ -40,7 +40,8 @@ export function liveThinkingWriter(engine, missionId, model) {
       const m = engine.store.get("missions", missionId);
       if (m?.rootMissionId && m.rootMissionId !== missionId)
         engine.store.update("missions", m.rootMissionId, { liveThinking: { ...lt, fromFactory: m.factory } });
-      engine.store.flush?.().catch(() => {});
+      // NO flush: flush forces a whole-document Neon UPDATE per tick
+      // (~2.5/s at 400ms — quota burn). Coalesced save (800ms) carries it.
     } catch {}
   };
 }
@@ -371,6 +372,8 @@ async function pollAntigravityInner(engine, missionId, { workerId = null, env = 
   pack = pack || buildContextPack(store, mission, env);
   const deadline = Date.now() + Math.max(0, pollWindowMs);
   let interaction = firstInteraction;
+  let polls = mission.antigravity?.polls || 0, lastPersistAt = 0, lastSig = "";
+  const pollStartedAt = Date.now();
   for (;;) {
     if (!interaction) {
       try { interaction = await pollAntigravityInteraction({ apiKey: key, interactionId: mission.antigravity.interactionId, fetchImpl }); }
@@ -379,15 +382,22 @@ async function pollAntigravityInner(engine, missionId, { workerId = null, env = 
         // and resumable, record the poll error honestly on the card.
         const detail = e.name === "TimeoutError" || e.name === "AbortError" ? "poll timed out" : e.message;
         mission = store.update("missions", missionId, { lease: null,
-          antigravity: { ...mission.antigravity, status: "running", polls: (mission.antigravity.polls || 0) + 1, lastPollError: detail, lastPolledAt: new Date().toISOString() } });
+          antigravity: { ...mission.antigravity, status: "running", polls: polls + 1, lastPollError: detail, lastPolledAt: new Date().toISOString() } });
         store.log("mission.antigravityPollError", { missionId, detail });
         return { ok: false, reason: "antigravity_poll_error", detail, mission };
       }
-      mission = store.get("missions", missionId);
-      mission = store.update("missions", missionId, { antigravity: { ...mission.antigravity,
-        environmentId: interaction.environment_id || interaction.environmentId || mission.antigravity.environmentId,
-        status: interactionState(interaction), ...summarizeSteps(interaction.steps),
-        polls: (mission.antigravity.polls || 0) + 1, lastPollError: null, lastPolledAt: new Date().toISOString() } });
+      polls++;
+      // Persist progress only on real change or every 15s: writing the
+      // whole document every 2.5s poll burned Neon quota for a counter.
+      const sig = `${interactionState(interaction)}:${summarizeSteps(interaction.steps).stepsCount}`;
+      if (sig !== lastSig || Date.now() - lastPersistAt >= 15000 || interactionState(interaction) !== "running") {
+        lastSig = sig; lastPersistAt = Date.now();
+        mission = store.get("missions", missionId);
+        mission = store.update("missions", missionId, { antigravity: { ...mission.antigravity,
+          environmentId: interaction.environment_id || interaction.environmentId || mission.antigravity.environmentId,
+          status: interactionState(interaction), ...summarizeSteps(interaction.steps),
+          polls, lastPollError: null, lastPolledAt: new Date().toISOString() } });
+      } else mission = { ...mission, antigravity: { ...mission.antigravity, polls, lastPolledAt: new Date().toISOString() } };
     }
     const state = interactionState(interaction);
     if (state === "completed") {
@@ -406,13 +416,21 @@ async function pollAntigravityInner(engine, missionId, { workerId = null, env = 
     if (Date.now() >= deadline) {
       // Still building in the sandbox. Stay running with an expired lease
       // so run-next / UI auto-poll resumes polling — no new request.
-      mission = store.update("missions", missionId, { lease: { ...(mission.lease || {}), owner: workerId, expiresAt: Date.now() - 1, heartbeatAt: Date.now() } });
-      engine.checkpoint(missionId, "antigravity-running", { interactionId: mission.antigravity.interactionId, environmentId: mission.antigravity.environmentId, polls: mission.antigravity.polls || 0 });
+      mission = store.update("missions", missionId, { lease: { ...(mission.lease || {}), owner: workerId, expiresAt: Date.now() - 1, heartbeatAt: Date.now() },
+        antigravity: { ...mission.antigravity, polls, lastPolledAt: new Date().toISOString() } });
+      engine.checkpoint(missionId, "antigravity-running", { interactionId: mission.antigravity.interactionId, environmentId: mission.antigravity.environmentId, polls });
       return { ok: false, reason: "antigravity_running", detail: "Antigravity sandbox still working — polling resumes automatically, no extra request spent", mission };
     }
     interaction = null;
-    await sleep(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())));
-    try { engine.heartbeat(missionId, workerId, leaseMs); } catch {}
+    // Adaptive: fast early (short builds finish sooner), slower later
+    // (long sandbox build — polling harder does not speed it, only burns).
+    const age = Date.now() - pollStartedAt;
+    const interval = Math.min(pollIntervalMs, age < 30000 ? 1500 : age < 120000 ? 2500 : 5000);
+    await sleep(Math.min(interval, Math.max(0, deadline - Date.now())));
+    // Lease already covers window+grace; heartbeat write only near expiry.
+    const cur = store.get("missions", missionId);
+    if (cur?.lease?.expiresAt && cur.lease.expiresAt - Date.now() < 10000)
+      try { engine.heartbeat(missionId, workerId, leaseMs); } catch {}
   }
 }
 
