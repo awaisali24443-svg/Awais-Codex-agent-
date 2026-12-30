@@ -1010,3 +1010,18 @@ Tests 357/357.
 - Real cure still owner's: Neon plan/quota reset or new DATABASE_URL;
   fallback keeps app alive, it does not restore durable storage.
 - Tests 383/383.
+
+## Per-table quota audit 2026-12-30
+- Audit found shadow dual-write multiplying Neon burn: CREATE TABLE +
+  one INSERT per changed record on every persist; failed shadow lost
+  its diff forever (base advanced anyway); pruned records never left
+  the shadow so parity could never pass.
+- Fix: DDL once per instance, one batched unnest upsert per 100
+  records, one batched delete for pruned, zero queries when unchanged;
+  shadowBase advances only on confirmed sync (failure retries diff);
+  parityReport counts extra stale rows.
+- Quota/speed: refresh version-check throttle 1.5s->4s, save coalesce
+  300ms->800ms (flush still forces on mutation response), UI thinking
+  poll 1s->2s (mobile data). Cutover still NOT done: shadow must prove
+  parity on production first; whole-document remains source of truth.
+- Tests 386/386.
