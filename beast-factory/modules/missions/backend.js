@@ -347,13 +347,19 @@ export class Engine {
   }
   // Claim one specific queued mission (team-bus child execution must run
   // THAT mission, not whatever is next in the helper factory queue).
-  claimMission(missionId, workerId = "main-office", { leaseMs = 120000 } = {}) {
+  claimMission(missionId, workerId = "main-office", { leaseMs = 120000, ignoreParallelCap = false } = {}) {
     const now = Date.now();
     const m = this.store.get("missions", missionId);
     if (!m) throw new Error("mission not found");
     if (this.inFlight.has(m.id)) return null;
-    const runningOthers = this.store.all("missions", (x) => x.id !== m.id && x.status === "running" && x.lease?.expiresAt >= now).length;
-    if (runningOthers >= AUTONOMY_CAPS.maxParallel) return null;
+    // A child must not be starved by its own supervisor root lease: the
+    // root is coordination, not model work (live Task 1: Design child
+    // could not claim while root+stale roots filled the cap). Other
+    // roots/children still count toward the studio cap.
+    const runningOthers = this.store.all("missions", (x) => x.id !== m.id
+      && x.id !== m.parentMissionId && x.id !== m.rootMissionId
+      && x.status === "running" && x.lease?.expiresAt >= now).length;
+    if (!ignoreParallelCap && runningOthers >= AUTONOMY_CAPS.maxParallel) return null;
     if (isPlanningMission(m)) return null; // plan-first, never unplanned
     if (!(m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now)))) return null;
     if (m.factory === "code" && m.projectId) {
@@ -368,9 +374,10 @@ export class Engine {
     this.store.log(resumed ? "mission.resumed" : "mission.claimed", { missionId: m.id, workerId, checkpointStage: m.checkpoint?.stage || null });
     return claimed;
   }
-  heartbeat(missionId, workerId, leaseMs = 120000) {
+  heartbeat(missionId, workerId, leaseMs = 120000, token = null) {
     const m = this.store.get("missions", missionId);
     if (!m || m.lease?.owner !== workerId) throw new Error("lease not held by this worker");
+    if (token && m.lease?.token !== token) throw new Error("lease fence mismatch: claim was taken over");
     return this.store.update("missions", missionId, { lease: { ...m.lease, expiresAt: Date.now() + leaseMs, heartbeatAt: Date.now() } });
   }
   // BF-01 gate: persist our claim, reload latest, verify token still ours.
