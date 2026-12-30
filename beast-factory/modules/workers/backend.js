@@ -46,6 +46,26 @@ export function liveThinkingWriter(engine, missionId, model) {
   };
 }
 export const ANTIGRAVITY_INPUT_CHAR_CAP = 48000;
+// Sandbox stale timeout: an interaction that makes no step progress for
+// 8 minutes (or runs 20 minutes total) is abandoned as a provider
+// timeout so the bounded ladder rotates to a text fallback — polling
+// forever (live: checked 45x, fresh task stuck at step 3) is not recovery.
+export const SANDBOX_NO_PROGRESS_MS = 8 * 60 * 1000;
+export const SANDBOX_MAX_AGE_MS = 20 * 60 * 1000;
+export function sandboxStale(mission, nowMs = Date.now(), env = process.env) {
+  const ag = mission?.antigravity;
+  if (!ag?.interactionId) return null;
+  const noProgressMs = Math.max(1000, Number(env.BEAST_SANDBOX_NO_PROGRESS_MS) || SANDBOX_NO_PROGRESS_MS);
+  const maxAgeMs = Math.max(noProgressMs, Number(env.BEAST_SANDBOX_MAX_AGE_MS) || SANDBOX_MAX_AGE_MS);
+  const startedAt = Date.parse(ag.startedAt || "") || Date.parse(mission.requests?.at(-1)?.at || "")
+    || Date.parse(mission.statusAt || "") || Date.parse(mission.createdAt || "") || 0;
+  const lastProgressAt = Date.parse(ag.lastProgressAt || "") || startedAt;
+  if (startedAt && nowMs - startedAt >= maxAgeMs)
+    return { reason: "max_age", ageMs: nowMs - startedAt, polls: ag.polls || 0 };
+  if (lastProgressAt && nowMs - lastProgressAt >= noProgressMs)
+    return { reason: "no_progress", ageMs: startedAt ? nowMs - startedAt : null, idleMs: nowMs - lastProgressAt, polls: ag.polls || 0 };
+  return null;
+}
 export function compactPack(pack, capChars = 24000) {
   const clip = (v, n) => String(v || "").slice(0, n);
   const compact = { skills: [], loadedSkills: [], rules: [], ...pack,
@@ -226,6 +246,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       store.update("missions", mission.id, { antigravity: {
         interactionId: interaction.id, environmentId: interaction.environment_id || interaction.environmentId || null,
         status: interactionState(interaction), ...summarizeSteps(interaction.steps), polls: 0,
+        startedAt: new Date().toISOString(), lastProgressAt: new Date().toISOString(),
         filesDownload: "documented variants tried in order; unverified live (root path 404 live 2026-12-26)" } });
       engine.checkpoint(mission.id, "antigravity-running", { interactionId: interaction.id, environmentId: interaction.environment_id || null });
       engine.spendQuota(mission); // the one request is made; polling is free
@@ -448,6 +469,17 @@ async function pollAntigravityInner(engine, missionId, { workerId = null, env = 
   if (mission.status !== "running") throw pollErr(409, `mission is ${mission.status}, not running — nothing to poll`);
   const { key } = resolveApiKey(store, env);
   if (!key) { engine.blockMission(missionId, "key not configured: set GEMINI_API_KEY on the server (one global key for all factories)"); return { ok: false, reason: "key_not_configured" }; }
+  const abandonStaleSandbox = () => {
+    const stale = sandboxStale(store.get("missions", missionId), Date.now(), env);
+    if (!stale) return null;
+    const cur = store.get("missions", missionId);
+    store.update("missions", missionId, { antigravity: { ...cur.antigravity, status: "timeout",
+      staleTimeout: { ...stale, at: new Date().toISOString() } } });
+    const detail = `Antigravity sandbox stale timeout (${stale.reason}, polls ${stale.polls}) — interaction abandoned, provider ladder rotates to a text fallback automatically; no manual Reclaim needed`;
+    engine.blockMission(missionId, detail, { providerFailure: { kind: "timeout" } });
+    store.log("mission.antigravityStaleTimeout", { missionId, ...stale });
+    return { ok: false, reason: "sandbox_stale_timeout", detail, mission: store.get("missions", missionId) };
+  };
   // Take/refresh the lease so completeToVerify's owner check passes and no
   // second runner claims it mid-poll.
   workerId = workerId || mission.lease?.owner || uniqueWorkerId();
@@ -480,9 +512,14 @@ async function pollAntigravityInner(engine, missionId, { workerId = null, env = 
       if (sig !== lastSig || Date.now() - lastPersistAt >= 15000 || interactionState(interaction) !== "running") {
         lastSig = sig; lastPersistAt = Date.now();
         mission = store.get("missions", missionId);
+        const summary = summarizeSteps(interaction.steps);
+        const progressed = (summary.stepsCount || 0) > (mission.antigravity.stepsCount || 0);
         mission = store.update("missions", missionId, { antigravity: { ...mission.antigravity,
           environmentId: interaction.environment_id || interaction.environmentId || mission.antigravity.environmentId,
-          status: interactionState(interaction), ...summarizeSteps(interaction.steps),
+          status: interactionState(interaction), ...summary,
+          startedAt: mission.antigravity.startedAt || mission.requests?.at(-1)?.at || mission.createdAt || new Date().toISOString(),
+          lastProgressAt: progressed ? new Date().toISOString()
+            : (mission.antigravity.lastProgressAt || mission.antigravity.startedAt || mission.requests?.at(-1)?.at || mission.createdAt || new Date().toISOString()),
           polls, lastPollError: null, lastPolledAt: new Date().toISOString() } });
       } else mission = { ...mission, antigravity: { ...mission.antigravity, polls, lastPolledAt: new Date().toISOString() } };
     }
@@ -500,6 +537,8 @@ async function pollAntigravityInner(engine, missionId, { workerId = null, env = 
         { providerFailure: classifyProviderError(new Error(`Antigravity request failed: ${String(detail).slice(0, 300)}`)) });
       return { ok: false, reason: "model_error", detail: String(detail) };
     }
+    const staleResult = abandonStaleSandbox();
+    if (staleResult) return staleResult;
     if (Date.now() >= deadline) {
       // Still building in the sandbox. Stay running with an expired lease
       // so run-next / UI auto-poll resumes polling — no new request.
