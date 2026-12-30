@@ -1,7 +1,7 @@
 // M0 Storage — JSON store + Neon Postgres whole-document store
 // Phase 0 — data layer. JSON file store locally (atomic writes), same
 // collections as schema.sql for Postgres. run_log is append-only.
-import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, statSync } from "node:fs";
 // (renameSync also quarantines a corrupt store file — see constructor)
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -238,8 +238,14 @@ export function mergeStates(base, local, remote) {
       if (!remoteRec) { const c = clone(rec); out[coll].push(c); outById.set(rec.id, c); }
       else if (!same(rec, baseById.get(rec.id))) Object.assign(remoteRec, mergeRecord(baseById.get(rec.id), rec, remoteRec));
     }
-    const localIds = new Set((local[coll] || []).map((r) => r.id));
-    out[coll] = out[coll].filter((rec) => localIds.has(rec.id) || !baseById.has(rec.id) || !same(rec, baseById.get(rec.id)));
+    // Append-only history must never lose records in a merge: local cap
+    // trimming (runLog 500, missionEvents/artifacts caps) previously
+    // propagated as a deletion of the older remote history.
+    const HISTORY = ["runLog", "missionEvents", "checkpoints", "artifacts", "deployments"];
+    if (!HISTORY.includes(coll)) {
+      const localIds = new Set((local[coll] || []).map((r) => r.id));
+      out[coll] = out[coll].filter((rec) => localIds.has(rec.id) || !baseById.has(rec.id) || !same(rec, baseById.get(rec.id)));
+    }
     out[coll] = dedupeCollection(coll, out[coll]);
     if (coll === "whatsappDedupe") out[coll] = pruneDedupe(out[coll]);
     const cap = COLLECTION_CAPS[coll];
@@ -327,25 +333,44 @@ export class NeonStore extends Store {
     this.loadFallback();
     this.writeFallback(true); // preserve cache to disk before instance dies
   }
-  loadFallback() {
-    if (this.loaded || this.fallbackLoaded) return;
-    this.fallbackLoaded = true;
-    if (!this.path || !existsSync(this.path)) return;
+  readFallbackFile() {
+    if (!this.path || !existsSync(this.path)) return null;
     try {
       const raw = JSON.parse(readFileSync(this.path, "utf8"));
-      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
-      this.data = normalizeState(raw);
-      // Snapshot is the merge base: only edits made AFTER it may win over
-      // remote on recovery; untouched snapshot records take remote.
-      this.base = clone(this.data);
-    } catch {} // corrupt snapshot: start empty, never crash the fallback
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+      return normalizeState(raw);
+    } catch { return null; } // corrupt snapshot: never crash the fallback
+  }
+  loadFallback() {
+    if (!this.path || !existsSync(this.path)) return;
+    let mtime = 0;
+    try { mtime = statSync(this.path).mtimeMs; } catch { return; }
+    if (this.fallbackLoaded && mtime === this.fallbackMtime) return;
+    const fileState = this.readFallbackFile();
+    if (!fileState) return;
+    this.fallbackLoaded = true; this.fallbackMtime = mtime;
+    // MERGE the snapshot into the cache, never replace it: replacing lost
+    // missions created locally before degradation was discovered
+    // ("mission not found" on the next poll/run) and, in reverse, a stale
+    // cache overwriting the file lost missions/history only in the file.
+    const hadLocal = !same(this.data, this.base);
+    this.data = mergeStates(this.base, this.data, fileState);
+    if (!this.loaded && !hadLocal) this.base = clone(fileState);
+    else if (!this.loaded) this.base = mergeStates(emptyState(), this.base, fileState);
   }
   writeFallback(force = false) {
     if (!this.path) return;
     const t = this.now();
     if (!force && t - this.lastFallbackWriteAt < 1000) return; // thinking saves are frequent
     this.lastFallbackWriteAt = t;
-    try { super.save(); } catch (e) { this.lastError = e; }
+    // Union with whatever is already in the file first: a stale/empty
+    // cache (cold instance, throttled refresh) must never overwrite the
+    // snapshot and erase missions/history it simply had not seen.
+    const fileState = this.readFallbackFile();
+    if (fileState) this.data = mergeStates(this.base, this.data, fileState);
+    try { super.save(); this.fallbackLoaded = true;
+      try { this.fallbackMtime = statSync(this.path).mtimeMs; } catch {}
+    } catch (e) { this.lastError = e; }
   }
 
   async query(sql, params = []) {
@@ -429,6 +454,7 @@ export class NeonStore extends Store {
   // flushes first) always forces a real check.
   async refresh(force = false) {
     if (this.degraded) {
+      this.loadFallback(); // missions may have landed in the snapshot file
       if (this.now() < this.nextProbeAt) return;
       try { await this.loadFromDb(); if (this.dirty) await this.persist(); }
       catch (e) { if (!isQuotaDbError(e)) { this.lastError = e; this.enterDegraded(e); } }
