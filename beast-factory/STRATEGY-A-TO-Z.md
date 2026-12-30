@@ -862,3 +862,24 @@ replay/dedupe. Partial build with zero artifacts blocked by evidence
 gate. Tests 309/309 (13 new audit regressions; healthz/push-gate/UI
 expectations updated to new honest behaviour). Local only — push needs
 Awais permission + Allow; look verdict is his phone check.
+
+## Internal orchestration (2026-12-30, Awais order, LOCAL ONLY — not pushed)
+Supervisor pattern: Hydrogen plan steps are now DISPATCHED as child
+missions to owner agents (modules/orchestration), not just injected as
+text into one lead mission. DAG from plan (explicit dependsOn from
+planner, else sequential; consecutive independent research/design/
+study/architect steps run as parallel waves, studio cap 3 incl. root
+lease). Handoff context carries dependency evidence + artifact names.
+QA cross-check step appended when plan lacks one; Security gate for
+sensitive objectives. Failed step: repair rounds cap 2 with exact
+defect, then visible block (reason on card, Resume keeps done steps).
+Resumable across serverless windows: state on root mission, deadline
+pause + killed-window heal, done steps never rerun. Caps: 12 steps,
+25 model calls/orchestration, one global key + one quota ledger (each
+child reserves its own). Skill Loader per step (max 2, sanitized,
+logged in missionEvents + evidence line): supervisor/parallel/handoff/
+circuit-breaker patterns from Awais's 100+ list (21 cached skills).
+Child missions hidden from stream (evidence line shows team progress).
+Tests 316/316 incl. 7 orchestration (DAG, parallel, handoff, repair
+cap+resume, deadline pause, mock E2E big build). Live model E2E not
+run (no quota spend without Awais word); push needs his permission.

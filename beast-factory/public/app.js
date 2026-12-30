@@ -304,7 +304,9 @@ function missionActs(m) {
     m.evidence ? `<button data-read="${m.id}">Read result</button>` : "",
     `<button data-note="${m.id}">Voice note</button>`,
     m.status === "verify" ? `<button data-verify="${m.id}">✓ Verify &amp; close</button><button data-reject="${m.id}">✗ Send back (repair)</button>` : "",
-    ["blocked", "failed"].includes(m.status) && (rc < 2 || m.recoveryEligible || wait > 0)
+    m.status === "blocked" && m.orchestration && m.orchestration.state !== "done"
+      ? `<button data-run="${m.id}" class="primary small">↻ Resume team (done steps kept)</button>` : "",
+    ["blocked", "failed"].includes(m.status) && !m.orchestration && (rc < 2 || m.recoveryEligible || wait > 0)
       ? `<button data-requeue="${m.id}"${dis}>${wait ? esc(waitLabel) : "↻ Requeue &amp; run"}</button>` : "",
     ["blocked", "failed"].includes(m.status) && providerish && (rc < 3 || m.recoveryEligible || wait > 0)
       ? `<button data-recover="${m.id}" class="primary small"${dis}>${wait ? esc(waitLabel) : "Recover &amp; run"}</button>` : "",
@@ -342,7 +344,7 @@ function clearDraft() {
 // the Verify column count (same specialist, same search filter).
 function boardMissions(status) {
   const bf = ($("#boardFilter")?.value || "").toLowerCase();
-  return (state?.missions || []).filter((m) => !m.projectId
+  return (state?.missions || []).filter((m) => !m.projectId && !m.parentMissionId
     && (m.status === status || (status === "queued" && ["blocked", "failed"].includes(m.status)))
     && (!bf || (m.title + " " + m.objective + " " + m.status).toLowerCase().includes(bf)));
 }
@@ -372,6 +374,12 @@ function missionEvidenceLine(m) {
     ...(m.injectedSkills || []).map((x) => x?.skill || x?.name || x),
   ].filter(Boolean))];
   const bits = [];
+  const orch = m.orchestration;
+  if (orch?.steps?.length) {
+    const done = orch.steps.filter((s) => s.status === "done").length;
+    bits.push(`Team: ${done}/${orch.steps.length} steps done (${orch.steps.map((s) => `${agentName(s.owner)} ${s.status === "done" ? "✓" : s.status}`).join(", ")})`);
+    if (orch.skillsLoaded?.length) bits.push(`Orchestration skills: ${orch.skillsLoaded.join(", ")}`);
+  }
   if (summary) bits.push(`Plan: ${summary}`);
   if (owners.length) bits.push(`Specialists: ${owners.join(", ")}`);
   if (skillNames.length) bits.push(`Skills used: ${skillNames.join(", ")}`);

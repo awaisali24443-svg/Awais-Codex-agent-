@@ -75,7 +75,7 @@ export function buildPlannerPrompt({ objective, factories = [], skills = [], req
       ...sk.map((s) => `- ${s.name}${s.purpose ? `: ${s.purpose}` : ""}`)] : []),
     "",
     "Write a LONG, comprehensive, concrete plan — not a sketch. Requirements:",
-    "- 6 to 12 steps, in execution order. Each step: a short title, ONE owner slug from the list above, a detailed detail (exactly what that specialist does, with what inputs, producing what output — several sentences, no vague filler), and one observable check that proves the step is done.",
+    "- 6 to 12 steps, in execution order. Each step: a short title, ONE owner slug from the list above, a detailed detail (exactly what that specialist does, with what inputs, producing what output — several sentences, no vague filler), one observable check that proves the step is done, and dependsOn: array of earlier step numbers (1-based) whose output this step needs. Steps that only need the brief (independent research/design) get dependsOn [] or only the scope step, so Main Office can run them in parallel; build/verify/report steps depend on the work they consume.",
     "- Route work to the right specialists: Main Office only coordinates, scopes and reports; specialist work belongs to the specialist who owns it. The first non-main-office step owner becomes the mission's lead factory, so order steps so the true lead comes first among specialists.",
     ...(isBuildRequest(objective) ? [
       "- BUILD RULE (this is a build request): the plan MUST include a build-artifact step owned by \"code\" that produces the actual working artifact (complete files, e.g. index.html / the app), and \"code\" MUST be the first non-main-office step owner (the lead). A PRD/spec/plan-only plan is a FAILURE. A design step may follow the code build step for polish, never replace it or lead it.",
@@ -124,11 +124,12 @@ export function validatePlan(raw, { objective = "", factories = [], skills = [],
   const slugs = new Set(normFactories(factories).map((f) => f.slug));
   const fallbackOwner = slugs.has("main-office") ? "main-office" : [...slugs][0] || "main-office";
   let steps = (Array.isArray(raw.steps) ? raw.steps : [])
-    .map((s) => ({
+    .map((s, i) => ({
       title: cap(s?.title, PLAN_CAPS.stepTitle),
       owner: slugs.has(s?.owner) ? s.owner : fallbackOwner,
       detail: cap(s?.detail, PLAN_CAPS.stepDetail),
       check: cap(s?.check, PLAN_CAPS.stepCheck),
+      ...(Array.isArray(s?.dependsOn) ? { dependsOn: [...new Set(s.dependsOn.map(Number).filter((d) => d >= 1 && d < i + 1))] } : {}),
     }))
     .filter((s) => s.title && s.detail)
     .slice(0, PLAN_CAPS.steps)

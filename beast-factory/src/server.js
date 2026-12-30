@@ -23,6 +23,7 @@ import { githubConfigured, githubStatus, redactGithubError, createGitHubClient }
 import { WHATSAPP_WEBHOOK_PATH, verifySignature, processInbound, notifyMissionEvent, whatsappPanelState, pollWhatsAppAgent, retryFailedNotifications } from "../modules/whatsapp/backend.js";
 import { registerArtifact, publicArtifact, ARTIFACT_CONTENT_CAP } from "../modules/evidence/backend.js";
 import { registryStatus } from "../modules/skill-loader/backend.js";
+import { runOrchestration, orchestrationView } from "../modules/orchestration/backend.js";
 import { artifactVersions, exportBundle, exportFilename, formatBytes, hasBody, deployArtifact, rollbackDeploy, deploymentsOf } from "../modules/preview-deploy/backend.js";
 import { runTrace, evalChecklist, finalReportMarkdown } from "../modules/evals/backend.js";
 import { claimIdempotency, completeIdempotency, failIdempotency, appendMissionEvent, recordProviderOutcome, estimateCostUsd, AUTONOMY_CAPS } from "../modules/reliability/backend.js";
@@ -706,7 +707,9 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
             const planned = await planMission(existing, { requestedFactory: existing.factory, objective: existing.objective, context: existing.context || "" });
             existing = planned.mission;
           }
-          if (existing && existing.status !== "queued" && !isLeaseExpired(existing)
+          const orchResumable = existing?.plan?.steps?.length >= 3 && !existing.projectId
+            && existing.orchestration?.state !== "done" && ["running", "blocked"].includes(existing.status);
+          if (existing && !orchResumable && existing.status !== "queued" && !isLeaseExpired(existing)
             && (!b.factory || existing.factory === b.factory)
             && (typeof b.projectId !== "string" || existing.projectId === b.projectId)) {
             const running = existing.status === "running";
@@ -727,6 +730,22 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
         }
         const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey, scope: "run-next", payload: b });
         if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
+        // Internal orchestration (2026-12-30): a planned user task runs as
+        // supervisor-dispatched step missions (parallel waves, handoffs,
+        // QA/Security cross-checks), resumable across windows. Project
+        // pipeline missions keep their own pipeline path.
+        const orchTarget = typeof b.missionId === "string" && b.missionId ? store.get("missions", b.missionId) : null;
+        if (orchTarget && !orchTarget.projectId && orchTarget.plan?.steps?.length >= 3
+          && orchTarget.orchestration?.state !== "done"
+          && ["queued", "running", "blocked"].includes(orchTarget.status)) {
+          const r = await runOrchestration(engine, orchTarget.id, { runMission, env, fetchImpl });
+          broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: orchTarget.id });
+          const out = { ok: r.ok, reason: r.reason || null, detail: r.detail || null,
+            mission: publicMission(r.mission || store.get("missions", orchTarget.id)),
+            evidence: r.evidence || null, orchestration: orchestrationView(store.get("missions", orchTarget.id)) };
+          completeIdempotency(store, idem.record, out);
+          return json(res, 200, out);
+        }
         // missionId = run THAT queued mission (409 if not queued, via runNext).
         const r = await runNext(engine, { factory: b.factory || null,
           projectId: typeof b.projectId === "string" ? b.projectId : null,
