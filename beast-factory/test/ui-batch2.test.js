@@ -82,14 +82,16 @@ test("batch2-3: mobile nav fixed-bottom under 859px, desktop centred pill + wide
   assert.ok(html.indexOf('id="mobileNav"') < html.indexOf('id="main"'), "nav before main, not nested in a drawer");
 });
 
-test("batch2-4/5: open access — no sign-in/key storage, api timeout + requestId", async () => {
+test("batch2-4/5: login screen, key never stored, api timeout + requestId", async () => {
   const classify = extract("classifyApiError");
   assert.equal(classify(429), "rate");
-  for (const st of [0, 401, 403, 500, 503, undefined]) assert.equal(classify(st), "net", String(st));
-  for (const gone of ["pendingAccessKey", "loginForm", "showLogin", "AUTH_LOCKED_MSG", "x-access-key"])
+  assert.equal(classify(401), "auth");
+  for (const st of [0, 403, 500, 503, undefined]) assert.equal(classify(st), "net", String(st));
+  for (const gone of ["pendingAccessKey", "AUTH_LOCKED_MSG"])
     assert.ok(!js.includes(gone), `no ${gone} in app.js`);
-  for (const gone of ['id="login"', "Welcome back", 'id="accessKey"', 'id="logoutBtn"', "nothing is sent anywhere else"])
-    assert.ok(!html.includes(gone), `no ${gone} in index.html`);
+  for (const marker of ['id="login"', 'id="loginForm"', 'id="accessKey"', 'id="logoutBtn"'])
+    assert.ok(html.includes(marker), `login marker ${marker} in index.html`);
+  assert.ok(js.includes("showLogin"), "401 shows login");
   assert.ok(html.includes("Write your task — WAIS completes it."), "one-line what-it-is on first screen");
   assert.ok(html.includes("starter-chip"), "starter chips visible immediately");
   assert.ok(js.includes('localStorage.removeItem("beastAccessKey")'), "stale saved key forgotten");
@@ -198,7 +200,7 @@ test("batch2-8/9: /api/github/test (open, login/redacted error) + state slice 20
   let app = await boot({ BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1", GITHUB_TOKEN: "fake-test-token" },
     async (url) => { assert.match(String(url), /api\.github\.com\/user$/); return ghResp(200, { login: "awais-test", id: 1 }); });
   try {
-    assert.equal((await fetch(app.base + "/api/github/test")).status, 200, "open access, token still never in body");
+    assert.equal((await fetch(app.base + "/api/github/test")).status, 401, "login required, token never in body");
     const r = await (await fetch(app.base + "/api/github/test", { headers: H })).json();
     assert.deepEqual(r, { ok: true, configured: true, login: "awais-test" });
     assert.ok(!JSON.stringify(r).includes("fake-test-token"));

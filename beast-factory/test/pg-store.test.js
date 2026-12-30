@@ -151,7 +151,7 @@ test("server: no DATABASE_URL -> JSON fallback unchanged (ephemeral on Vercel)",
   const app = createApp({ store: new Store(null), env: { VERCEL: "1", BEAST_ACCESS_KEY: "k" } });
   const health = await invoke(app, "/healthz", { headers: { "x-access-key": "k" } });
   assert.deepEqual(JSON.parse(health.body), { ok: true, service: "beast-factory", skillRegistryLoaded: 25 });
-  const st = JSON.parse((await invoke(app, "/api/state")).body);
+  const st = JSON.parse((await invoke(app, "/api/state", { headers: { "x-access-key": "k" } })).body);
   assert.equal(st.server.storage, "json-ephemeral"); assert.equal(st.server.storeEphemeral, true);
   const local = createApp({ store: new Store(null), env: {} });
   const lh = JSON.parse((await invoke(local, "/api/state")).body);

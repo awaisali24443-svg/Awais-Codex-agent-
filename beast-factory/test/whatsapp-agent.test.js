@@ -82,7 +82,7 @@ test("agent: no key honest; parse shapes", async () => {
     { id: "a", timestamp: null, type: "text", text: "hal", from: "creator" });
 });
 
-test("agent: key paste encrypted+masked, clear, poll endpoint open", async () => {
+test("agent: key paste encrypted+masked, clear, poll endpoint login-gated", async () => {
   const store = new Store(null);
   const env = { BEAST_ACCESS_KEY: "k", BEAST_VAULT_SECRET: "vault-secret-test" };
   const { server } = createApp({ store, env, fetchImpl: async (url) =>
@@ -91,7 +91,7 @@ test("agent: key paste encrypted+masked, clear, poll endpoint open", async () =>
   const base = `http://127.0.0.1:${server.address().port}`;
   const H = { "content-type": "application/json", "x-access-key": "k" };
   let r = await fetch(`${base}/api/whatsapp/agent/poll`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
-  assert.notEqual(r.status, 401, "open access: poll not auth-gated"); await r.text();
+  assert.equal(r.status, 401, "poll endpoint needs login"); await r.text();
   r = await fetch(`${base}/api/settings/whatsapp-agent-key`, { method: "POST", headers: H, body: JSON.stringify({ apiKey: KEY }) });
   const j = await r.json(); assert.equal(j.hint, "••••1234"); assert.ok(!JSON.stringify(j).includes(KEY));
   assert.ok(store.data.settings.whatsappAgentKeyCipher && !store.data.settings.whatsappAgentKeyCipher.includes(KEY));

@@ -53,7 +53,8 @@ test("server: module ui descriptor served, app.js controller intact", async () =
     const ui = await fetch(base + "/modules/whatsapp/ui.js");
     assert.equal(ui.status, 200); assert.match(await ui.text(), /whatsapp/);
     assert.equal((await fetch(base + "/modules/nope/ui.js")).status, 404);
-    assert.equal((await fetch(base + "/api/state")).status, 200, "open access");
+    assert.equal((await fetch(base + "/api/state")).status, 401, "login required");
+    assert.equal((await fetch(base + "/api/state", { headers: { "x-access-key": "k" } })).status, 200, "key header works");
     const health = await (await fetch(base + "/healthz", { headers: { "x-access-key": "k" } })).json();
     assert.deepEqual(health, { ok: true, service: "beast-factory", skillRegistryLoaded: 25 });
   });

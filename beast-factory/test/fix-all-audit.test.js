@@ -82,19 +82,19 @@ test("BF-04 whatsapp dedupe separate from trimmed history", () => {
   assert.equal(claimDedupe(store, "cloud:wamid.1"), false, "replay still blocked");
 });
 
-test("BF-05/09 http errors, open access, minimal healthz", async () => {
+test("BF-05/09 http errors, login fail-closed in prod, minimal healthz", async () => {
   assert.equal(httpStatusForError(new Error("mission not found")), 404);
   assert.equal(httpStatusForError(new Error("illegal transition done -> queued")), 409);
   assert.equal(httpStatusForError(new Error("quota cap: brain")), 429);
   assert.equal(httpStatusForError(new Error("Postgres unreachable")), 503);
   assert.equal(httpStatusForError(new Error("something exploded")), 500);
-  // Access key removed 2026-12-28 (owner order): production opens too.
+  // Step 1 login 2026-12-30: production without key fails closed.
   const app = createApp({ store: new Store(null), env: { VERCEL: "1", BEAST_MOCK: "1" } });
   await withServer(app, async (base) => {
     const pub = await (await fetch(base + "/healthz")).json();
     assert.deepEqual(pub, { ok: true, service: "beast-factory", skillRegistryLoaded: 25 }, "healthz liveness only, no diagnostics leak");
     const st = await fetch(base + "/api/state");
-    assert.equal(st.status, 200, "open access: state without any key");
+    assert.equal(st.status, 503, "prod without BEAST_ACCESS_KEY: state refused, never open");
     assert.ok(st.headers.get("x-request-id"));
   });
 });
@@ -114,7 +114,7 @@ test("BF-11 artifact registry versioned hash parent + download endpoint", async 
     const dl = await fetch(`${base}/api/artifacts/${a2.id}/download`, { headers: H });
     assert.equal(dl.status, 200); assert.equal(await dl.text(), "v2 longer");
     assert.equal(dl.headers.get("x-artifact-sha256"), a2.sha256);
-    assert.equal((await fetch(`${base}/api/artifacts/${a2.id}/download`)).status, 200, "open access download");
+    assert.equal((await fetch(`${base}/api/artifacts/${a2.id}/download`)).status, 401, "download needs login");
   });
 });
 

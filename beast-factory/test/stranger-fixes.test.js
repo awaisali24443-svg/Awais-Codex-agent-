@@ -148,7 +148,7 @@ test("stranger 9: stepper labels distinct and clear", () => {
   assert.ok(!js.includes('st.replace("-approval", " ✓")'), "no duplicate spec/spec ✓");
 });
 
-test("stranger: access key stays removed", () => {
-  assert.ok(!html.includes("access key") && !html.includes("Welcome back"));
-  assert.ok(!js.includes("x-access-key"));
+test("stranger: login screen present (Step 1, 2026-12-30)", () => {
+  assert.ok(html.includes('id="loginForm"') && html.includes('id="accessKey"'));
+  assert.ok(js.includes("showLogin") && !js.includes('localStorage.setItem("beastAccessKey"'), "key never stored");
 });

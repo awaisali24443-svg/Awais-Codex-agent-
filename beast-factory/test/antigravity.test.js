@@ -126,7 +126,7 @@ test("antigravity: poll endpoint + files proxy + failed interaction blocks", asy
   assert.equal(store.get("missions", m.id).requestCount, 2);
 });
 
-test("antigravity: HTTP poll/files routes, open access, UI markers", async () => {
+test("antigravity: HTTP poll/files routes, login required, UI markers", async () => {
   const { selectSkills } = await import("../src/skills.js");
   const store = new Store(null); const engine = new Engine(store);
   const skills = selectSkills(store, "code").map((s) => s.name);
@@ -147,7 +147,9 @@ test("antigravity: HTTP poll/files routes, open access, UI markers", async () =>
     assert.equal(res.status, 200);
     const pr = await res.json(); assert.equal(pr.ok, true);
     assert.equal(store.get("missions", mission.id).requestCount, 1, "HTTP poll spends no request");
-    res = await fetch(`${base}/api/missions/${mission.id}/files`); // open access, no key
+    res = await fetch(`${base}/api/missions/${mission.id}/files`); // no login: refused
+    assert.equal(res.status, 401, "sandbox files download needs login");
+    res = await fetch(`${base}/api/missions/${mission.id}/files`, { headers: H });
     assert.equal(res.status, 200);
     assert.equal(await res.text(), "sandbox-files");
     assert.match(res.headers.get("content-disposition"), /attachment/);

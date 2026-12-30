@@ -51,17 +51,17 @@ test("ui-audit: js behaviour — tabs, error classes, drafts, guards, voice life
     assert.ok(js.includes(m), `js marker ${m}`);
   for (const gone of ["data-copy-webhook", "data-team-node", "data-team-timeline", "teamNodeFilter"])
     assert.ok(!js.includes(gone), `clean front removed ${gone}`);
-  assert.ok(!js.includes("showLogin") && !html.includes("Welcome back"), "no sign-in screen anywhere");
+  assert.ok(js.includes("showLogin") && html.includes('id="loginForm"'), "login screen present (Step 1)");
   // classifyApiError for real
   const fn = js.match(/function classifyApiError\(status\) \{[^}]*\}/)[0];
   const classify = new Function(`${fn}; return classifyApiError;`)();
-  assert.equal(classify(429), "rate"); assert.equal(classify(401), "net");
+  assert.equal(classify(429), "rate"); assert.equal(classify(401), "auth");
   for (const st of [0, 403, 404, 500, 503, undefined]) assert.equal(classify(st), "net", String(st));
   // runVoiceCommand error handling kept
   assert.match(js, /Voice command failed/);
 });
 
-test("ui-audit: boot smoke — HTML markers served, open access", async () => {
+test("ui-audit: boot smoke — HTML markers served, login required", async () => {
   const { server } = createApp({ store: new Store(null), env: { BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1" } });
   await new Promise((res) => server.listen(0, res));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -74,7 +74,7 @@ test("ui-audit: boot smoke — HTML markers served, open access", async () => {
     const cssRes = await fetch(base + "/styles.css");
     assert.equal(cssRes.status, 200);
     assert.ok((await cssRes.text()).includes("safe-area-inset-bottom"));
-    assert.equal((await fetch(base + "/api/state")).status, 200, "open access, no key");
+    assert.equal((await fetch(base + "/api/state")).status, 401, "login required, no key refused");
     const health = await (await fetch(base + "/healthz", { headers: { "x-access-key": "k" } })).json();
     assert.deepEqual(health, { ok: true, service: "beast-factory", skillRegistryLoaded: 25 });
   } finally { server.close(); }

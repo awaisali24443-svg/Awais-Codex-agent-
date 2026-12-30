@@ -117,10 +117,10 @@ test("quota burn guards: refresh version-only+throttled, save burst coalesced to
   assert.equal(db.row.value.missions.length, 5);
 });
 
-function invoke(app, url, { method = "GET", body = null } = {}) {
+function invoke(app, url, { method = "GET", body = null, headers = {} } = {}) {
   return new Promise((resolve) => {
     const req = new EventEmitter();
-    req.url = url; req.method = method; req.headers = {};
+    req.url = url; req.method = method; req.headers = headers;
     const chunks = [];
     const res = { status: null, writableEnded: false,
       writeHead(code) { this.status = code; },
@@ -134,7 +134,7 @@ function invoke(app, url, { method = "GET", body = null } = {}) {
 test("server quota: healthz/state/mutation serve degraded fallback, disclosed, no 503", async () => {
   const { db, fetchImpl } = fakeNeon();
   db.quota = true;
-  const app = createApp({ env: { DATABASE_URL: URL_, VERCEL: "1", BEAST_MOCK: "1",
+  const app = createApp({ env: { DATABASE_URL: URL_, VERCEL: "1", BEAST_MOCK: "1", BEAST_ACCESS_KEY: "k",
     BEAST_FALLBACK_DATA: tmpFallback() }, fetchImpl });
   const health = await invoke(app, "/healthz");
   assert.equal(health.status, 200);
@@ -142,10 +142,10 @@ test("server quota: healthz/state/mutation serve degraded fallback, disclosed, n
   assert.equal(h.ok, true); assert.equal(h.degraded, true);
   assert.equal(h.storage, "postgres-degraded-fallback");
   assert.ok(!health.body.includes("s3cret-pw"));
-  const created = await invoke(app, "/api/missions", { method: "POST",
+  const created = await invoke(app, "/api/missions", { method: "POST", headers: { "x-access-key": "k" },
     body: { factory: "research", title: "quota mission", objective: "work during database quota outage" } });
   assert.equal(created.status, 201);
-  const state = await invoke(app, "/api/state");
+  const state = await invoke(app, "/api/state", { headers: { "x-access-key": "k" } });
   assert.equal(state.status, 200);
   const s = JSON.parse(state.body);
   assert.equal(s.server.storage, "postgres-degraded-fallback");

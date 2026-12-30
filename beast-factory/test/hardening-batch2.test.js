@@ -46,8 +46,8 @@ test("hardening2-1: token bucket refills; run-next 429 + retry-after after cap; 
     assert.notEqual((await post(app.base, "/api/projects/nope/github-push", { dryRun: true })).status, 429);
     assert.notEqual((await post(app.base, "/api/projects/nope/github-push", { dryRun: true })).status, 429);
     assert.equal((await post(app.base, "/api/projects/nope/github-push", { dryRun: true })).status, 429);
-    // Open access: no key needed, but the rate limiter still applies.
-    assert.equal((await post(app.base, "/api/run-next", {}, { "content-type": "application/json" })).status, 429, "limiter applies without any key");
+    // Login required: no key = 401 before the limiter (auth first).
+    assert.equal((await post(app.base, "/api/run-next", {}, { "content-type": "application/json" })).status, 401, "no login refused");
   } finally { app.close(); }
 });
 
@@ -216,7 +216,7 @@ test("hardening2-5: agent poll caps 20 + truncation note; base https-only; graph
 test("hardening2-6: /api/catalogue cacheable; light state excludes skills, measurably smaller; clean UI polls light only", async () => {
   const app = await serve({ BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1" });
   try {
-    assert.equal((await fetch(app.base + "/api/catalogue")).status, 200, "catalogue open");
+    assert.equal((await fetch(app.base + "/api/catalogue")).status, 401, "catalogue needs login");
     const catRes = await fetch(app.base + "/api/catalogue", { headers: H });
     assert.equal(catRes.headers.get("cache-control"), "public, max-age=3600");
     const catText = await catRes.text(); const cat = JSON.parse(catText);
