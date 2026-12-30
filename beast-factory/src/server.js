@@ -242,8 +242,16 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
                 err.plannerFatal = true; throw err;
               }
               try {
+                let lastThinkFlush = 0;
                 const text = await callPlannerModel({ apiKey: key, modelId, prompt, fetchImpl, env,
-                  timeoutMs: attemptTimeoutMs });
+                  timeoutMs: attemptTimeoutMs,
+                  onThought: (thought) => { // live thinking on the card
+                    const now = Date.now(); if (now - lastThinkFlush < 1500) return; lastThinkFlush = now;
+                    try { store.update("missions", mission.id, { liveThinking: {
+                      model: apiModelFor(entry, env), text: String(thought).slice(-4000),
+                      at: new Date().toISOString(), live: true } });
+                      store.flush().catch(() => {}); } catch {}
+                  } });
                 store.update("quotaLedger", row.id, { status: "spent", phase: "confirmed", outcome: "provider_ok" });
                 return text;
               } catch (e) {
