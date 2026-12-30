@@ -66,6 +66,12 @@ export function selectSupervisorCandidate(missions, { now = Date.now(), inFlight
   const scored = [];
   for (const m of missions) {
     if (m.parentMissionId || m.archivedAt || inFlight.has(m.id)) continue;
+    // Respect recorded backoff for every class. Stale-sandbox priority
+    // previously bypassed nextResumeAt and re-entered every 5s tick,
+    // multiplying whole-document writes during a storage outage.
+    if (m.orchestration?.nextResumeAt && ts(m.orchestration.nextResumeAt) > now
+        && !(m.status === "queued" && isStalePlanning(m, now))) continue;
+    if (m.nextRetryAt && ts(m.nextRetryAt) > now && ["blocked", "failed"].includes(m.status)) continue;
     let priority = null, reason = null;
     const children = missions.filter((c) => c.rootMissionId === m.id || c.parentMissionId === m.id);
     const staleSandbox = children.some((c) => isStaleSandbox(c, now)) || isStaleSandbox(m, now);
