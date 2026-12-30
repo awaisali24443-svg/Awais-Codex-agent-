@@ -28,6 +28,7 @@ import { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   adversarialVerifierBrief, scoreGolden, selectWaveSingleWriter, acquireLease, releaseLeases, loopDetector, contextWSCI, mastLabel, routeStep } from "./gaps.js";
 import { fullQaGate, previewPerRun, scoreGoldenV2, approvalView } from "./better.js";
 import { playwrightGate } from "./browser-gate.js";
+import { isLeaseLive, recoveryEligible, PROVIDER_RETRY_CAP } from "../missions/backend.js";
 export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, executionGate, GOLDEN_EVALS_V2 } from "./better.js";
 export { playwrightGate, BROWSER_VIEWPORTS } from "./browser-gate.js";
 export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
@@ -253,13 +254,13 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   // auto-resume starts the next window in seconds, not after ~10 silent
   // minutes (code-audit P1; live Task 1 sat 13m at 2/6). Heartbeat stops
   // with the window, so shortening cannot expose a running supervisor.
-  const pauseLease = (reason) => {
+  const pauseLease = (reason, delayMs = 0) => {
     try {
       const m = store.get("missions", rootId);
       if (m?.status === "running" && m.lease?.owner === supervisorOwner) {
         const t = Date.now(); // real clock: lease expiry is compared by UI/other windows in real time
         root = store.update("missions", rootId, { lease: { ...m.lease, heartbeatAt: t, expiresAt: t - 1 }, // already expired: next window claims immediately
-          orchestration: { ...orch, nextResumeAt: new Date(t).toISOString(), nextResumeReason: reason } });
+          orchestration: { ...orch, nextResumeAt: new Date(t + Math.max(0, delayMs)).toISOString(), nextResumeReason: reason } });
         orch.nextResumeAt = root.orchestration.nextResumeAt; orch.nextResumeReason = reason;
       }
     } catch {}
@@ -301,7 +302,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     // child not actually running -> back to pending (attempt not spent).
     for (const s of steps.filter((x) => x.status === "running")) {
       const child = s.childMissionId ? store.get("missions", s.childMissionId) : null;
-      const childRunning = child?.status === "running" && child.lease?.expiresAt >= nowMs();
+      const childRunning = isLeaseLive(child, nowMs());
       if (!childRunning && !engine.inFlight?.has(child?.id)) {
         s.status = "pending"; if (s.attempts > 0 && child?.status !== "blocked" && child?.status !== "failed") s.attempts--;
       }
@@ -359,14 +360,17 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     const waveResults = await Promise.all(wave.map((step) => runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline, nowMs })));
     save();
     try { await store.flush?.(); } catch {}
-    if (waveResults.some((r) => r?.waiting)) {
-      // Child could not claim (parallel cap / lease held): step is back
-      // to pending with attempt unspent. Pause this window with a short
-      // lease so auto-resume retries in seconds — never busy-loop here
-      // and never sit silent behind the 600s root lease.
-      orch.state = "running"; save(); pauseLease("claim_wait");
-      return { ok: true, state: "running", reason: "claim_wait",
-        detail: "A step child could not be claimed yet (parallel cap or lease held) — auto-resume retries shortly; no attempt or quota was spent.",
+    const waiting = waveResults.find((r) => r?.waiting);
+    if (waiting) {
+      // Claim/provider wait: step is pending with repair attempt unspent.
+      // Visible nextResumeAt/backoff prevents busy auto-resume loops and
+      // Postgres write-conflict storms; no manual Reclaim is needed.
+      const waitReason = waiting.reason || "claim_wait";
+      const delayMs = waiting.delayMs ?? (waitReason === "provider_wait" ? 60000 : 15000);
+      orch.state = "running"; orch.providerWaits = (orch.providerWaits || 0) + (waitReason === "provider_wait" ? 1 : 0);
+      save(); pauseLease(waitReason, delayMs);
+      return { ok: true, state: "running", reason: waitReason,
+        detail: waiting.detail || "A step child could not be claimed yet (parallel cap or lease held) — auto-resume retries shortly; no attempt or quota was spent.",
         done: steps.filter((x) => x.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
     }
   }
@@ -527,7 +531,7 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       context: (handoffContext(root, step, orch.steps) + repairNote + (guidance ? `\n\n${guidance}` : "")).slice(0, 20000),
       parentMissionId: root.id, rootMissionId: root.id, teamDepth: 1,
       teamService: `orchestration.step-${step.n}`,
-      idempotencyKey: `orch:${root.id}:step${step.n}:attempt${step.attempts}`,
+      idempotencyKey: `orch:${root.id}:step${step.n}:attempt${step.attempts}:provider${step.providerAttempts || 0}`,
     });
     const child = created.mission;
     step.childMissionId = child.id; save();
@@ -604,6 +608,29 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       makeCheckpoint(orch, step); releaseLeases(orch, step);
       event("orchestration_step_done", { step: step.n, owner: step.owner, attempts: step.attempts });
       save(); return;
+    }
+    // Provider quota/input failure is NOT a quality repair round. Queue
+    // visibly with backoff and rotate on the next window; bounded by
+    // providerAttempts + model-call/cost caps, never manual Reclaim.
+    const providerKind = after.providerFailure?.kind || null;
+    if (["blocked", "failed"].includes(after.status)
+        && (providerKind || recoveryEligible(after, { now: nowMs() }))) {
+      step.providerAttempts = (step.providerAttempts || 0) + 1;
+      step.attempts = Math.max(0, step.attempts - 1); // repair cap unspent
+      step.error = cap(step.error || after.blockedReason || `provider ${providerKind || "failure"}`, 800);
+      releaseLeases(orch, step);
+      if (step.providerAttempts > PROVIDER_RETRY_CAP) {
+        step.status = "failed"; step.finishedAt = now(); save(); return;
+      }
+      step.status = "pending";
+      const retryAt = after.nextRetryAt ? Date.parse(after.nextRetryAt) : NaN;
+      const delayMs = Number.isFinite(retryAt) ? Math.min(900000, Math.max(15000, retryAt - nowMs()))
+        : [15000, 60000, 180000, 480000][Math.min(step.providerAttempts - 1, 3)];
+      recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "provider_wait", detail: step.error });
+      event("orchestration_step_provider_wait", { step: step.n, owner: step.owner, providerAttempts: step.providerAttempts, delayMs, error: cap(step.error, 300) });
+      save();
+      return { waiting: true, reason: "provider_wait", delayMs,
+        detail: `Step ${step.n} (${step.owner}) provider ${providerKind || "failure"} — queued automatically with backoff, fallback model rotates next window; no manual Reclaim needed.` };
     }
     // Failed/blocked: capped repair with the exact defect, else visible fail.
     step.error = cap(step.error || after.blockedReason || `child mission ${after.status}`, 800);
