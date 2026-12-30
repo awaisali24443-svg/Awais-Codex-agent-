@@ -59,3 +59,37 @@ No other files. Do not delete live tasks. After push: verify Vercel Ready,
    Verify & close moves DONE column. One blocked/manual resume/blank
    preview = FAIL, count 0, freeze evidence before next fix.
 5. Phone checks by Awais per QA matrix; look verdict is his.
+
+## Round-2 rerun failure fix (local, 457/457 tests gate-off)
+Evidence: fresh Task 1 planning died >90s, QUEUED, manual Replan & run,
+0 steps; old tasks interfered via parallel cap/lease; auto-resume toast
+Playwright executable missing; Gemini 503.
+Fixes:
+1. Stale planning auto-replans from UI poll (priority 0, freshest first),
+   bounded 3 planning windows, then deterministic fallback honestly
+   labelled. No manual Replan button; submit wait no longer calls Run
+   into a planning 409 toast.
+2. Parallel cap counts real worker missions only; coordination/supervisor
+   roots (orchestration steps or orchestrator lease) excluded in
+   claimMission + claimNext. Fresh queued/planned roots auto-resume before
+   old stuck roots.
+3. Playwright package present but Chromium executable missing returns
+   available:false (no throw); orchestration records browser NOT run;
+   UI suppresses auto-resume failure toast for gate-unavailable.
+4. Planner Gemini 503/timeout: bounded exponential backoff + jitter
+   between ladder models + one fast-model retry, then deterministic
+   fallback. Provider-blocked missions auto-recover via run-next when
+   backoff due (existing bounded ladder cap 6, model rotation).
+Browser-push list (repo paths):
+- beast-factory/src/server.js
+- beast-factory/modules/planner/backend.js
+- beast-factory/modules/missions/backend.js
+- beast-factory/modules/orchestration/backend.js
+- beast-factory/modules/orchestration/browser-gate.js
+- beast-factory/public/app.js
+- beast-factory/test/phase0-rerun-round2.test.js
+- beast-factory/test/phase0-stability.test.js
+- beast-factory/docs/PHASE0-RERUN.md
+- beast-factory/STRATEGY-A-TO-Z.md
+No other files. Do not delete live tasks. Rerun count from 0, tab visible,
+zero Resume/Reclaim/Run/Replan taps.
