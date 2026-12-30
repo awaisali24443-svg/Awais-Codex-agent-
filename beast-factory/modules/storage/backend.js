@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, statSync } from "node:fs";
 // (renameSync also quarantines a corrupt store file — see constructor)
 import { dirname } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { redactSecrets } from "../security/backend.js";
 // Static import (not dynamic) so Vercel's function bundler always traces
 // and ships pg; a dynamic import that nft misses would only fail live.
@@ -154,10 +154,15 @@ export function pgPoolConfig(databaseUrl) {
   return {
     connectionString: u.toString(),
     ssl,
-    max: 2, // per serverless instance; Supabase pooler does the real pooling
-    idleTimeoutMillis: 10000,
-    connectionTimeoutMillis: 8000,
-    query_timeout: 15000,
+    max: 2, // whole-document store: more clients only multiply conflicts
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 5000,
+    query_timeout: 12000,
+    statement_timeout: 10000,
+    lock_timeout: 5000,
+    idle_in_transaction_session_timeout: 10000,
+    keepAlive: true,
+    maxUses: 100,
     allowExitOnIdle: true,
   };
 }
@@ -393,6 +398,17 @@ export function mergeStates(base, local, remote) {
 // fallback writes until recovery merge. UI/health disclose degraded.
 export const isQuotaDbError = (e) =>
   e?.status === 402 || /Postgres error 402|exceeded the quota|quota.*exceeded/i.test(String(e?.message || e || ""));
+// Transient connectivity/pool failures get the same circuit-breaker as
+// quota once we have a loaded cache or fallback snapshot. Auth/config
+// errors deliberately do NOT degrade: hiding them would fake health.
+export const isTransientDbError = (e) => {
+  const code = String(e?.code || "");
+  if (["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ECONNRESET", "EPIPE",
+    "08000", "08001", "08003", "08004", "08006", "53300", "57P01", "57P02", "57P03", "57014"].includes(code)) return true;
+  return /Postgres unreachable|timeout exceeded when trying to connect|query read timeout|connection timeout|statement timeout|too many clients|cannot connect now|connection (?:terminated|reset|closed)|server closed the connection|getaddrinfo|socket hang up/i
+    .test(String(e?.message || e || ""));
+};
+export const isDegradedDbError = (e) => isQuotaDbError(e) || isTransientDbError(e);
 
 export class PostgresStore extends Store {
   // per-table shadow (strangler): see per-table.js, flag BEAST_PER_TABLE=shadow
@@ -409,6 +425,12 @@ export class PostgresStore extends Store {
     this.pgQueryImpl = pgQueryImpl;     // tests inject (sql, params) => rows
     this.pgPool = null; this.pgPoolPromise = null;
     this.path = fallbackPath; // JSON fallback/snapshot file (Store.save)
+    // Snapshot identity (host/db/user hash, never password): a shared
+    // /tmp fallback from another DATABASE_URL must not be served/merged.
+    try { const u = parseDatabaseUrl(databaseUrl);
+      this.dbFingerprint = createHash("sha256").update(`${u.hostname}:${u.port}${u.pathname}:${decodeURIComponent(u.username || "")}`).digest("hex");
+    } catch { this.dbFingerprint = null; }
+    this.fallbackUsable = false; this.fallbackIdentityVerified = false;
     this.now = now;
     this.probeMs = probeMs; this.refreshTtlMs = refreshTtlMs; this.coalesceMs = coalesceMs; this.sleepImpl = sleepImpl; this.random = random; this.conflictCount = 0; this.lastConflictAt = null;
     this.version = null;      // row version our cache is based on
@@ -428,30 +450,71 @@ export class PostgresStore extends Store {
     this.lastFallbackWriteAt = 0;
     this.shadowBase = null; // last snapshot the per-table shadow confirmed
     this.shadowError = null; this.shadowResult = null;
-    this.fallbackLoaded = false;
+    this.fallbackLoaded = false; this.fallbackMtime = null; this.fallbackSerialized = null;
+    this.degradedKind = null; this.degradedFailures = 0;
+    this.refreshPromise = null; this.refreshForceQueued = false;
+    this.loadPromise = null; this.persistPromise = null;
   }
 
   status() {
     return { kind: this.kind, driver: this.driver, degraded: this.degraded,
+      degradedKind: this.degraded ? this.degradedKind : null,
+      failures: this.degradedFailures,
       reason: this.degraded ? this.degradedReason : null,
       nextProbeAt: this.degraded ? new Date(this.nextProbeAt).toISOString() : null };
   }
 
+  canDegrade(err = null) {
+    if (this.loaded) return true;
+    // Quota proves the configured DB exists; serving disclosed empty
+    // fallback is the established outage behaviour. A cold transient
+    // failure may instead be a bad DATABASE_URL, so it needs a verified
+    // snapshot for THIS database before health can claim degraded-ok.
+    if (err && isQuotaDbError(err)) return Boolean(this.path);
+    if (!this.path) return false;
+    if (!this.fallbackUsable) this.readFallbackFile();
+    return this.fallbackUsable && this.fallbackIdentityVerified;
+  }
   enterDegraded(err) {
-    if (!this.degraded) { this.probeBackoffMs = this.probeMs; }
-    this.degraded = true;
+    if (!this.canDegrade(err)) return false;
+    const kind = isQuotaDbError(err) ? "quota" : "transient";
+    const t = this.now();
+    // Concurrent failures while the breaker is open must not keep
+    // pushing the probe out or rewriting the whole fallback document.
+    if (this.degraded && t < this.nextProbeAt) {
+      this.degradedReason = redactDbError(err, this.databaseUrl);
+      this.degradedKind = kind; this.degradedFailures++;
+      return true;
+    }
+    if (!this.degraded) this.probeBackoffMs = kind === "quota" ? this.probeMs : Math.min(15000, this.probeMs);
+    this.degraded = true; this.degradedKind = kind; this.degradedFailures++;
     this.degradedReason = redactDbError(err, this.databaseUrl);
-    this.nextProbeAt = this.now() + this.probeBackoffMs;
-    this.probeBackoffMs = Math.min(this.probeBackoffMs * 2, 600000);
+    this.nextProbeAt = t + this.probeBackoffMs;
+    this.probeBackoffMs = Math.min(this.probeBackoffMs * 2, kind === "quota" ? 600000 : 300000);
     this.loadFallback();
     this.writeFallback(true); // preserve cache to disk before instance dies
+    return true;
   }
   readFallbackFile() {
     if (!this.path || !existsSync(this.path)) return null;
     try {
+      const metaPath = `${this.path}.meta.json`;
+      if (existsSync(metaPath)) {
+        const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+        if (meta?.dbFingerprint && this.dbFingerprint && meta.dbFingerprint !== this.dbFingerprint) {
+          this.fallbackUsable = false; this.fallbackIdentityVerified = false; this.fallbackSerialized = null; this.fallbackMtime = null;
+          return null;
+        }
+      }
+    } catch { return null; }
+    try {
       const raw = JSON.parse(readFileSync(this.path, "utf8"));
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-      return normalizeState(raw);
+      const state = normalizeState(raw);
+      try { this.fallbackMtime = statSync(this.path).mtimeMs; } catch {}
+      this.fallbackSerialized = JSON.stringify(state);
+      this.fallbackUsable = true;
+      return state;
     } catch { return null; } // corrupt snapshot: never crash the fallback
   }
   loadFallback() {
@@ -479,9 +542,16 @@ export class PostgresStore extends Store {
     // Union with whatever is already in the file first: a stale/empty
     // cache (cold instance, throttled refresh) must never overwrite the
     // snapshot and erase missions/history it simply had not seen.
-    const fileState = this.readFallbackFile();
-    if (fileState) this.data = mergeStates(this.base, this.data, fileState);
-    try { super.save(); this.fallbackLoaded = true;
+    let mtime = null;
+    try { mtime = statSync(this.path).mtimeMs; } catch {}
+    if (mtime !== null && mtime !== this.fallbackMtime) {
+      const fileState = this.readFallbackFile();
+      if (fileState) this.data = mergeStates(this.base, this.data, fileState);
+    }
+    const serialized = JSON.stringify(this.data);
+    if (serialized === this.fallbackSerialized && mtime !== null && this.fallbackIdentityVerified) return;
+    try { super.save(); this.fallbackLoaded = true; this.fallbackUsable = true; this.fallbackIdentityVerified = true; this.fallbackSerialized = serialized;
+      try { writeFileSync(`${this.path}.meta.json`, JSON.stringify({ dbFingerprint: this.dbFingerprint })); } catch {}
       try { this.fallbackMtime = statSync(this.path).mtimeMs; } catch {}
     } catch (e) { this.lastError = e; }
   }
@@ -494,7 +564,7 @@ export class PostgresStore extends Store {
         if (this.pgPoolFactory) pool = await this.pgPoolFactory(pgPoolConfig(this.databaseUrl));
         else pool = new pg.Pool(pgPoolConfig(this.databaseUrl));
         // Idle-client errors must never crash the function instance.
-        pool.on?.("error", (e) => { this.lastError = e; });
+        pool.on?.("error", (e) => { this.lastError = e; if (isTransientDbError(e)) this.enterDegraded(e); });
         this.pgPool = pool;
         return pool;
       })().catch((e) => { this.pgPoolPromise = null; throw e; });
@@ -523,7 +593,7 @@ export class PostgresStore extends Store {
           || /timeout|unreachable|getaddrinfo|SSL connection|certificate/i.test(String(e?.message || ""));
         const err = new Error(`${unreachable ? "Postgres unreachable" : "Postgres error"}: ${redactDbError(e, this.databaseUrl)}`);
         err.code = e?.code; err.status = e?.status;
-        if (isQuotaDbError(err) || isQuotaDbError(e)) this.enterDegraded(err);
+        if (isDegradedDbError(err) || isDegradedDbError(e)) this.enterDegraded(err);
         throw err;
       }
     }
@@ -536,7 +606,10 @@ export class PostgresStore extends Store {
         signal: AbortSignal.timeout(8000),
       });
     } catch (e) {
-      throw new Error(`Postgres unreachable: ${redactDbError(e, this.databaseUrl)}`);
+      const err = new Error(`Postgres unreachable: ${redactDbError(e, this.databaseUrl)}`);
+      err.code = e?.code; err.status = e?.status;
+      this.enterDegraded(err);
+      throw err;
     }
     const text = await res.text();
     let data = null;
@@ -544,7 +617,7 @@ export class PostgresStore extends Store {
     if (!res.ok) {
       const err = new Error(`Postgres error ${res.status}: ${redactDbError(data?.message || text, this.databaseUrl)}`);
       err.status = res.status;
-      if (isQuotaDbError(err)) this.enterDegraded(err);
+      if (isDegradedDbError(err)) this.enterDegraded(err);
       throw err;
     }
     return data?.rows || [];
@@ -553,7 +626,13 @@ export class PostgresStore extends Store {
   // Load remote document, merging any local/fallback edits onto it.
   // One SELECT on the happy path (was CREATE+INSERT+SELECT every cold
   // start — quota burn); create/seed only when the row/table is absent.
-  async loadFromDb() {
+  loadFromDb() {
+    if (!this.loadPromise) {
+      this.loadPromise = this.loadFromDbOnce().finally(() => { this.loadPromise = null; });
+    }
+    return this.loadPromise;
+  }
+  async loadFromDbOnce() {
     let rows;
     try {
       rows = await this.query(`SELECT value, version FROM beast_store WHERE key = $1`, [STATE_KEY]);
@@ -578,7 +657,7 @@ export class PostgresStore extends Store {
     this.base = clone(remote);
     this.dirty = !same(this.data, remote);
     this.loaded = true;
-    this.degraded = false; this.degradedReason = null;
+    this.degraded = false; this.degradedReason = null; this.degradedKind = null; this.degradedFailures = 0;
     this.probeBackoffMs = this.probeMs;
     this.lastRefreshAt = this.now(); this.wroteSinceRefresh = false;
     this.writeFallback(true); // snapshot for a later quota cold start
@@ -591,7 +670,7 @@ export class PostgresStore extends Store {
       this.initPromise = (async () => {
         try { await this.loadFromDb(); }
         catch (e) {
-          if (isQuotaDbError(e)) { this.loadFallback(); return; } // serve degraded, not 503
+          if (isDegradedDbError(e) && this.canDegrade(e)) { this.enterDegraded(e); this.loadFallback(); return; } // serve degraded, not 503
           throw e;
         }
       })().catch((e) => { this.initPromise = null; throw e; })
@@ -605,25 +684,39 @@ export class PostgresStore extends Store {
   // quota/egress burn), throttled, and never flushing coalesced writes
   // just to poll. A write since last refresh (claim/quota arbitration
   // flushes first) always forces a real check.
-  async refresh(force = false) {
+  refresh(force = false) {
+    if (this.refreshPromise) {
+      if (!force) return this.refreshPromise;
+      if (!this.refreshForceQueued) {
+        this.refreshForceQueued = true;
+        this.refreshPromise = this.refreshPromise.catch(() => {})
+          .then(() => this.refreshOnce(true))
+          .finally(() => { this.refreshPromise = null; this.refreshForceQueued = false; });
+      }
+      return this.refreshPromise;
+    }
+    this.refreshPromise = this.refreshOnce(force).finally(() => { this.refreshPromise = null; });
+    return this.refreshPromise;
+  }
+  async refreshOnce(force = false) {
     if (this.degraded) {
       this.loadFallback(); // missions may have landed in the snapshot file
       if (this.now() < this.nextProbeAt) return;
       try { await this.loadFromDb(); if (this.dirty) await this.persist(); }
-      catch (e) { if (!isQuotaDbError(e)) { this.lastError = e; this.enterDegraded(e); } }
+      catch (e) { this.lastError = e; if (isDegradedDbError(e)) this.enterDegraded(e); else throw e; }
       return;
     }
     await this.ready();
     if (this.degraded) return;
     const t = this.now();
-    if (!force && !this.wroteSinceRefresh && t - this.lastRefreshAt < this.refreshTtlMs) return;
+    if (!force && t - this.lastRefreshAt < this.refreshTtlMs) return; // writes do not bypass cache: polls/supervisor share one version check
     let rows;
     try { rows = await this.query(`SELECT version FROM beast_store WHERE key = $1`, [STATE_KEY]); }
-    catch (e) { if (isQuotaDbError(e)) return; throw e; } // degraded: serve cache
+    catch (e) { if (isDegradedDbError(e) && this.degraded) return; throw e; } // degraded: serve cache
     this.lastRefreshAt = t; this.wroteSinceRefresh = false;
     if (!rows.length || Number(rows[0].version) === this.version) return;
     try { await this.loadFromDb(); }
-    catch (e) { if (!isQuotaDbError(e)) throw e; }
+    catch (e) { if (!(isDegradedDbError(e) && this.degraded)) throw e; }
   }
 
   save() { // sync API: mark dirty, coalesce burst into one UPDATE
@@ -633,16 +726,24 @@ export class PostgresStore extends Store {
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
-      this.chain = this.chain.then(() => this.persist()).catch((e) => { this.lastError = e; });
+      this.persist().catch((e) => { this.lastError = e; });
     }, this.coalesceMs);
     this.saveTimer.unref?.();
   }
 
-  async persist() {
+  persist() {
+    // Serialize whole-document writes. Direct callers, coalesced saves,
+    // heartbeat flushes and supervisor flushes previously raced the pool.
+    const run = this.chain.then(() => this.persistOnce());
+    this.chain = run.catch(() => {});
+    this.persistPromise = run;
+    return run.finally(() => { if (this.persistPromise === run) this.persistPromise = null; });
+  }
+  async persistOnce() {
     if (!this.dirty) return;
     if (this.degraded) {
       if (this.now() < this.nextProbeAt) { this.writeFallback(true); return; }
-      try { await this.loadFromDb(); } catch (e) { if (isQuotaDbError(e)) { this.writeFallback(true); return; } throw e; }
+      try { await this.loadFromDb(); } catch (e) { if (isDegradedDbError(e) && this.degraded) { this.writeFallback(true); return; } throw e; }
       if (!this.dirty) return;
     }
     if (this.version === null) await this.ready();
@@ -656,7 +757,7 @@ export class PostgresStore extends Store {
            WHERE key = $2 AND version = $3 RETURNING version`,
           [JSON.stringify(snapshot), STATE_KEY, this.version]);
       } catch (e) {
-        if (isQuotaDbError(e)) { this.writeFallback(true); return; } // degraded, edits kept
+        if (isDegradedDbError(e) && this.degraded) { this.writeFallback(true); return; } // degraded, edits kept
         throw e;
       }
       if (rows.length) {
@@ -704,8 +805,7 @@ export class PostgresStore extends Store {
     await this.chain;
     if (this.degraded && this.now() < this.nextProbeAt) { this.writeFallback(true); return; }
     if (this.dirty || this.lastError) {
-      this.chain = this.chain.then(() => this.persist());
-      await this.chain.catch((e) => { this.lastError = e; });
+      await this.persist().catch((e) => { this.lastError = e; });
     }
     if (this.degraded) { this.writeFallback(true); return; }
     if (this.dirty) throw this.lastError || new Error("Postgres write did not land");
