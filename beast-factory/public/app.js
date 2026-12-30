@@ -79,7 +79,8 @@ function retryWaitMs(nextRetryAt, now = Date.now()) {
 // State polling cadence: fast only while something is running/verify.
 function pollDelayMs(st) {
   const ms = st?.missions || [];
-  return ms.some((m) => m.liveThinking?.live || m.submission?.state === "planning") ? 3000
+  return ms.some((m) => m.liveThinking?.live) ? 1000
+    : ms.some((m) => m.submission?.state === "planning") ? 3000
     : ms.some((m) => m.status === "running") ? 4000
     : ms.some((m) => m.status === "verify") ? 15000 : 60000;
 }
@@ -438,7 +439,9 @@ function missionTimeline(m) {
   const stateLabel = { awaiting_approval: "⏸ Waiting for your approval", running: "◐ Team working", done: "✓ Team done", blocked: "✗ Blocked — reason on card" }[o.state] || o.state;
   const doneN = o.steps.filter((x) => x.status === "done").length;
   const started = o.startedAt ? Date.parse(o.startedAt) : null;
-  const elapsed = started && o.state === "running" ? ` · ${Math.max(0, Math.round((Date.now() - started) / 1000))}s elapsed` : "";
+  const endMs = o.state === "running" ? Date.now() : (o.finishedAt ? Date.parse(o.finishedAt) : null);
+  const elapsedSec = started && endMs ? Math.max(0, Math.round((endMs - started) / 1000)) : null;
+  const elapsed = elapsedSec !== null ? ` · ${elapsedSec >= 60 ? Math.floor(elapsedSec/60) + "m " + (elapsedSec%60) + "s" : elapsedSec + "s"} elapsed` : "";
   const bar = `<div class="tl-bar" role="progressbar" aria-valuenow="${doneN}" aria-valuemax="${o.steps.length}" aria-label="Team progress ${doneN} of ${o.steps.length} steps"><span style="transform:scaleX(${o.steps.length ? (doneN / o.steps.length).toFixed(3) : 0})"></span></div>`;
   return liveThinkingHtml(m) + bar + `<details class="timeline" data-details-key="${esc(m.id)}:timeline" ${o.state === "awaiting_approval" ? "open" : ""}><summary>${esc(stateLabel)} · ${doneN}/${o.steps.length} steps${esc(elapsed)}</summary><ol class="tl-list">${rows}</ol></details>`;
 }
@@ -458,8 +461,14 @@ function missionArtifacts(m) {
   const refIds = new Set((m.evidence?.artifactRefs || []).map((r) => r.id));
   const seenNames = new Map();
   for (const a of state?.artifacts || [])
-    if (a.missionId === m.id || childIds.has(a.missionId) || refIds.has(a.id)) seenNames.set(a.name, a);
-  const registry = [...seenNames.values()];
+    if (a.missionId === m.id || childIds.has(a.missionId) || refIds.has(a.id)) {
+      const cur = seenNames.get(a.name);
+      // Pin evidence refs (primary) and highest version; never arbitrary
+      // last-in-list (preview opened the wrong/shrunk file).
+      const rank = (x) => (refIds.has(x.id) ? 1e9 : 0) + (x.version || 1) * 1e6 + (x.bytes || 0);
+      if (!cur || rank(a) > rank(cur)) seenNames.set(a.name, a);
+    }
+  const registry = [...seenNames.values()].sort((a,b) => (refIds.has(b.id)-refIds.has(a.id)) || (b.bytes||0)-(a.bytes||0));
   const names = new Set(registry.map((a) => a.name));
   const fmtB = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
   const rows = registry.map((a) => `<div class="artifact-row"><span class="artifact-name">${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small>${a.truncated ? ` <span class="btn-reason warn">⚠ Truncated — stored file is incomplete (${esc(a.originalChars || "?")} chars originally).</span>` : ""}</span>
@@ -499,9 +508,10 @@ function downloadArtifact(name, body) {
   const fileName = /\.[a-z0-9]+$/i.test(safe) ? safe : safe + ".txt";
   const blob = new Blob([body], { type: isHtmlArtifact(fileName, body) ? "text/html" : "text/plain" });
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob); a.download = fileName; a.click();
+  a.href = URL.createObjectURL(blob); a.download = fileName;
+  document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  toast(`Downloaded ${fileName}.`);
+  toast(`Downloaded ${fileName} (${body.length} bytes).`);
 }
 let previewArtifact = null; // {id, name, body, versions} currently in the modal
 let previewOpener = null;
@@ -932,7 +942,10 @@ const orchResumeAt = new Map();
 function maybeAutoResume() {
   if (!state || window.__orchResuming) return false;
   const stuckRoot = state.missions.find((m) => {
-    if (m.parentMissionId || !m.orchestration?.steps?.length) return false;
+    if (m.parentMissionId) return false;
+    if (!m.orchestration?.steps?.length)
+      return m.status === "queued" && m.plan?.steps?.length && m.submission?.state !== "planning"
+        && Date.now() - (orchResumeAt.get(m.id) || 0) >= 60000;
     if (!["running", "blocked"].includes(m.orchestration.state)) return false;
     if (!["running", "blocked", "queued"].includes(m.status)) return false;
     if (m.orchestration.steps.every((st) => st.status === "done")) return false;
