@@ -178,7 +178,7 @@ test("batch2-7/8: handover DRAFT, push missing list, PR/prError rendering", () =
 
 test("batch2-8/9: /api/github/test (open, login/redacted error) + state slice 200/total + poll cadence", async () => {
   const pollDelayMs = extract("pollDelayMs");
-  assert.equal(pollDelayMs({ missions: [{ status: "running" }] }), 4000);
+  assert.equal(pollDelayMs({ missions: [{ status: "running" }] }), 2500);
   assert.equal(pollDelayMs({ missions: [{ status: "running", liveThinking: { live: true } }] }), 1000, "live thinking polls fast");
   assert.equal(pollDelayMs({ missions: [{ status: "verify" }] }), 15000);
   assert.equal(pollDelayMs({ missions: [{ status: "done" }, { status: "queued" }] }), 60000);

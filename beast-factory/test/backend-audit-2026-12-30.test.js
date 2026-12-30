@@ -138,7 +138,7 @@ test("audit30 orchestration: concurrent supervisor refused, effort budget blocks
     runOrchestration(engine, root.id, { runMission: slowRun, env: {} }),
     runOrchestration(engine, root.id, { runMission: slowRun, env: {} })]);
   assert.ok([r1, r2].some((r) => r.reason === "already_running"));
-  assert.equal(calls, 3, "one supervisor, three steps, no duplicates");
+  assert.equal(calls, 2, "one supervisor, specialist steps only (main-office deterministic), no duplicates");
 });
 
 test("audit30 QA: verify-reject then provider 503 keeps recovery path", () => {

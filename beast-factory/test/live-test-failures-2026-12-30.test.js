@@ -44,7 +44,7 @@ test("supervisor lease refreshed on resume and heartbeated", async () => {
   assert.equal(r.ok, true, r.detail);
   assert.match(orch, /engine\.heartbeat\(rootId, "main-office:orchestrator"\)/);
   assert.match(orch, /setInterval\(\(\) => \{[\s\S]*?main-office:orchestrator/);
-  assert.match(orch, /deadlineMs = 45000/);
+  assert.match(orch, /deadlineMs = 52000/);
   assert.match(orch, /pollWindowMs = Math\.max\(3000, Math\.min\(30000, deadline - nowMs\(\) - 5000\)\)/);
 });
 
