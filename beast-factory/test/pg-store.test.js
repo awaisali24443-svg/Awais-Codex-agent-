@@ -137,12 +137,15 @@ test("server: DATABASE_URL -> storage postgres in state, healthz minimal, mutati
   assert.ok(!state.body.includes("s3cret-pw"));
 });
 
-test("server: bad DATABASE_URL -> health 503 honest, api 503, no fake ok", async () => {
+test("server: bad DATABASE_URL -> healthz 200 degraded disclosed, readyz/api 503, no fake ready", async () => {
   const env = { DATABASE_URL: "postgresql://u:p@ep-nowhere.aws.neon.tech/db", BEAST_ACCESS_KEY: "k" };
   const app = createApp({ env, fetchImpl: async () => { throw new Error("ENOTFOUND"); } });
   const health = await invoke(app, "/healthz");
-  assert.equal(health.status, 503);
-  assert.equal(JSON.parse(health.body).ok, false);
+  assert.equal(health.status, 200, "liveness always 200 so deploy can promote");
+  const h = JSON.parse(health.body);
+  assert.equal(h.ok, true); assert.equal(h.ready, false); assert.equal(h.degraded, true);
+  const ready = await invoke(app, "/readyz");
+  assert.equal(ready.status, 503); assert.equal(JSON.parse(ready.body).ready, false);
   const state = await invoke(app, "/api/state", { headers: { "x-access-key": "k" } });
   assert.equal(state.status, 503);
 });
