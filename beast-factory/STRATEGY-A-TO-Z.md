@@ -962,3 +962,9 @@ connector Allow cards — see docs/BROWSER-PUSH.md (limits documented).
 Tests 357/357.
 
 - 2026-12-30 orchestrated artifacts fix: aggregate evidence now registerEvidenceArtifacts under root (was {name,content} objects -> "[object Object]", no preview/download); UI heals legacy object entries + child registry; Full result details keyed not index; auto-resume on first load + poll with 60s guard. Tests 361/361.
+
+## Cycle 2026-12-30 speed/evidence/thinking
+- normalizeEvidence coerces shape slips (recorded), salvaged HTML wrapper, no responseSchema (catalogue 400 risk)
+- child thinking mirrors to root + UI aggregate, progress bar/elapsed, poll 4s running
+- inline JS syntax blocker in executable QA, compact artifact instruction, upstream body budget halved, sandbox poll 2.5s
+- Tests 366/366. Code step 15min is Antigravity sandbox inherent; prompt/retry waste cut, not sandbox time.
