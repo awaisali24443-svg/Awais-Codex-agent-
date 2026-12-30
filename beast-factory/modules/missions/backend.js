@@ -110,6 +110,15 @@ export const isStalePlanning = (m, now = Date.now()) => isPlanningMission(m)
   && now - (Date.parse(m.submission?.at || "") || 0) >= PLANNING_STALE_MS;
 export const isLeaseExpired = (m, now = Date.now()) => m?.status === "running"
   && (!m.lease || !(m.lease.expiresAt >= now));
+// Supervisor roots coordinate; they spend no model call. Counting their
+// leases toward the worker parallel cap let old stuck roots starve a
+// fresh task's children (round-2 rerun). Actual worker/child missions
+// still count, so the studio cap remains a real model-work cap.
+export const isCoordinationRoot = (m) => Boolean(m && !m.parentMissionId
+  && (m.orchestration?.steps?.length || String(m.lease?.owner || "").startsWith("main-office:orchestrator")));
+export const runningWorkCount = (missions, now = Date.now(), excludeIds = new Set()) => missions.filter((m) =>
+  !excludeIds.has(m.id) && !isCoordinationRoot(m)
+  && m.status === "running" && m.lease?.expiresAt >= now).length;
 const TRANSITIONS = { queued: ["running", "blocked", "superseded"], running: ["verify", "queued", "blocked", "failed"], verify: ["done", "queued", "failed", "superseded"], blocked: ["queued", "superseded"], failed: ["queued", "superseded"], done: [], superseded: [] };
 export const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
 
@@ -321,7 +330,7 @@ export class Engine {
     const now = Date.now();
     // Bounded parallelism (research: cap 3): never run more than
     // maxParallel missions at once, quota/document conflicts multiply.
-    const running = this.store.all("missions", (m) => m.status === "running" && m.lease?.expiresAt >= now).length;
+    const running = runningWorkCount(this.store.all("missions"), now);
     if (running >= AUTONOMY_CAPS.maxParallel) return null;
     const candidates = this.store.all("missions", (m) =>
       (!factory || m.factory === factory) &&
@@ -356,9 +365,8 @@ export class Engine {
     // root is coordination, not model work (live Task 1: Design child
     // could not claim while root+stale roots filled the cap). Other
     // roots/children still count toward the studio cap.
-    const runningOthers = this.store.all("missions", (x) => x.id !== m.id
-      && x.id !== m.parentMissionId && x.id !== m.rootMissionId
-      && x.status === "running" && x.lease?.expiresAt >= now).length;
+    const runningOthers = runningWorkCount(this.store.all("missions"), now,
+      new Set([m.id, m.parentMissionId, m.rootMissionId].filter(Boolean)));
     if (!ignoreParallelCap && runningOthers >= AUTONOMY_CAPS.maxParallel) return null;
     if (isPlanningMission(m)) return null; // plan-first, never unplanned
     if (!(m.status === "queued" || (m.status === "running" && (!m.lease || m.lease.expiresAt < now)))) return null;
