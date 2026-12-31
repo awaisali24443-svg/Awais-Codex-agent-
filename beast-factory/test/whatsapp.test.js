@@ -2,6 +2,7 @@
 // allowlist, deterministic commands, honest outbox, mission notifications.
 // No live Meta calls: fetch is faked, env is test-only.
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { Store } from "../src/db.js";
@@ -16,7 +17,7 @@ async function serve(env, fetchImpl) {
   const store = new Store(null);
   const { server, engine } = createApp({ store, env, fetchImpl });
   await new Promise((r) => server.listen(0, r));
-  return { store, engine, base: `http://127.0.0.1:${server.address().port}`, close: () => server.close() };
+  return { store, engine, base: `http://127.0.0.1:${server.address().port}`, close: () => { server.closeAllConnections?.(); server.close(); } };
 }
 
 test("whatsapp: signature verify (valid, invalid, unset=honest null)", () => {
@@ -147,6 +148,7 @@ test("whatsapp: mission done/blocked notifications queued once, deduped", async 
 test("whatsapp: server transition hook notifies on verify-done via API", async () => {
   const env = { BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1", WHATSAPP_ALLOWED_NUMBERS: AWAIS };
   const app = await serve(env);
+  try {
   const H = { "content-type": "application/json", "x-access-key": "k" };
   await fetch(`${app.base}/api/missions`, { method: "POST", headers: H, body: JSON.stringify({ factory: "research", title: "WA notify", objective: "x" }) });
   await fetch(`${app.base}/api/run-next`, { method: "POST", headers: H, body: JSON.stringify({ factory: "research" }) });
@@ -161,7 +163,7 @@ test("whatsapp: server transition hook notifies on verify-done via API", async (
   assert.ok(st.whatsapp.missing.includes("WHATSAPP_TOKEN"));
   assert.equal(st.whatsapp.recentOutbox[0].to, maskNumber(AWAIS));
   assert.doesNotMatch(JSON.stringify(st.whatsapp), new RegExp(AWAIS));
-  app.close();
+  } finally { app.close(); } // a failed assert must not leak the listening server (hung the whole test file)
 });
 
 test("whatsapp: config honesty + no UI panel on clean front", async () => {
@@ -170,7 +172,7 @@ test("whatsapp: config honesty + no UI panel on clean front", async () => {
   assert.equal(whatsappConfig({ WHATSAPP_TOKEN: "t", WHATSAPP_PHONE_NUMBER_ID: "1", WHATSAPP_ALLOWED_NUMBERS: AWAIS }).configured, true);
   const { readFileSync } = await import("node:fs");
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const js = readAppJs();
   // Clean front: no WhatsApp settings panel clutter. Backend config
   // honesty above (missing names, no secret values in state) stands;
   // whatsappPanelState remains an API/state surface, not a UI panel.

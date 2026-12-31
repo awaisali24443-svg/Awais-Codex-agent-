@@ -1,6 +1,7 @@
 // Phase 0 rerun round 2: planning died >90s requiring manual Replan,
 // old roots starved fresh task, Playwright executable toast, Gemini 503.
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
@@ -10,8 +11,8 @@ import { playwrightGate } from "../modules/orchestration/browser-gate.js";
 import { FACTORIES } from "../modules/factories/registry.js";
 import { createApp } from "../src/server.js";
 
-const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-const serverSrc = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
+const app = readAppJs();
+const serverSrc = ["../src/server/planner.js", "../src/server/routes-missions.js"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8")).join("\n");
 const validPlan = JSON.stringify({ goal: "g", summary: "s", steps: [
   { title: "Scope", owner: "main-office", detail: "scope it", check: "scoped" },
   { title: "Build artifact", owner: "code", detail: "build the working artifact index.html", check: "artifact exists" },

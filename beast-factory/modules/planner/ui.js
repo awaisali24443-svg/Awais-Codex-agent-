@@ -1,7 +1,7 @@
-// Planner — UI descriptor. Live controller stays public/app.js (plan shown
+// Planner — UI descriptor. Live controller stays public/app-js/main.js (plan shown
 // on the mission card / result stream). Served at /modules/planner/ui.js
 // for future extraction.
-export const UI = { module: "planner", surface: "mission plan in public/app.js", controller: "public/app.js",
+export const UI = { module: "planner", surface: "mission plan in public/app-js/main.js", controller: "public/app-js/main.js",
   states: ["hydrogen", "helium", "flash-lite-3-5", "structured-fallback", "mock"] };
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 export const renderPlan = (plan) => !plan ? "" :

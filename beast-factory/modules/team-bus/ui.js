@@ -1,7 +1,7 @@
-// Team Bus — UI descriptor. Live controller stays public/app.js (#teamCard:
+// Team Bus — UI descriptor. Live controller stays public/app-js/main.js (#teamCard:
 // working/waiting/blocked/idle per factory, service requests, who helped
 // whom). Served at /modules/team-bus/ui.js for future extraction.
-export const UI = { module: "team-bus", surface: "#teamCard in public/app.js", controller: "public/app.js",
+export const UI = { module: "team-bus", surface: "#teamCard in public/app-js/main.js", controller: "public/app-js/main.js",
   states: ["working", "waiting", "blocked", "idle"] };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 export const renderTeamStatus = (status = []) =>

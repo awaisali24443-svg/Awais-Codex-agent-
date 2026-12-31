@@ -6,7 +6,6 @@
 // never import the workers module directly.
 import { selectSkills as selectFactorySkills } from "../skills/backend.js";
 import { resolveModel as resolveFactoryModel } from "../models/backend.js";
-import { buildContextPack as buildPack, buildPrompt as promptFromPack } from "../evidence/backend.js";
 
 export function assertNoCrossFactoryImports(source, ownSlug) {
   const imports = [...String(source).matchAll(/from\s+["']([^"']+)["']/g)].map((m) => m[1]);
@@ -16,23 +15,6 @@ export function assertNoCrossFactoryImports(source, ownSlug) {
       throw new Error(`cross-factory import forbidden: ${ownSlug} imports ${m[1]} (${spec}) — factories talk only through Main Office`);
   }
   return true;
-}
-
-export function createFactoryBackend(factory) {
-  return {
-    factory,
-    selectSkills: (store) => selectFactorySkills(store, factory.slug),
-    resolveModel: (store, mission = null, env = process.env) =>
-      resolveFactoryModel(store, { factory: factory.slug, mission }, env),
-    buildContextPack: (store, mission, env = process.env) => buildPack(store, mission, env),
-    buildPrompt: (pack) => promptFromPack(pack),
-    // run via injected execution: ctx = { engine, runNext, env, fetchImpl }
-    async run(ctx, { projectId = null } = {}) {
-      if (!ctx?.engine || typeof ctx.runNext !== "function")
-        throw new Error(`${factory.slug}.run requires injected { engine, runNext } from the composition root`);
-      return ctx.runNext(ctx.engine, { factory: factory.slug, projectId, env: ctx.env, fetchImpl: ctx.fetchImpl });
-    },
-  };
 }
 
 // Route table for one factory. ctx injected by server composition root:

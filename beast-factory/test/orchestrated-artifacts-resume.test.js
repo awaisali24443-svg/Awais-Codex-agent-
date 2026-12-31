@@ -1,8 +1,8 @@
 // Orchestrated artifacts [object Object] / no preview-download,
 // auto-resume on open, Full result disclosure dead (2026-12-30).
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
 import { Engine } from "../modules/missions/backend.js";
 import { runOrchestration } from "../modules/orchestration/backend.js";
@@ -10,7 +10,7 @@ import { runMission } from "../modules/workers/backend.js";
 import { deterministicPlan } from "../modules/planner/backend.js";
 import { FACTORIES } from "../modules/factories/registry.js";
 
-const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const app = readAppJs();
 
 test("orchestrated root registers artifacts: strings+refs, preview/download rows exist", async () => {
   const store = new Store(null); const engine = new Engine(store);
@@ -41,7 +41,10 @@ test("UI: Full result disclosure keyed, survives poll re-render", () => {
   assert.match(app, /data-details-key="\$\{esc\(m\.id\)\}:full"/);
   assert.match(app, /details\[data-details-key\]/);
   assert.doesNotMatch(app, /d\.open \? i : -1/); // index restore gone
-  assert.match(app, /"BUTTON", "SUMMARY"/);
+  // F7: deferral is editable-controls only — BUTTON/SUMMARY focus froze
+  // the board + footer warning after every tap.
+  assert.match(app, /\["INPUT", "TEXTAREA", "SELECT"\]/);
+  assert.doesNotMatch(app, /"BUTTON", "SUMMARY"/);
 });
 
 test("UI: auto-resume on open + poll, guarded retry", () => {

@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store, mergeStates, normalizeState } from "../modules/storage/backend.js";
@@ -93,7 +94,7 @@ test("research P0-5/P2-10: whatsapp signature + voice confirm markers", () => {
   const sig = "sha256=" + createHmac("sha256", "secret").update(raw).digest("hex");
   assert.equal(verifySignature(raw, sig, "secret"), true);
   assert.equal(verifySignature(raw, sig, "wrong"), false);
-  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const app = readAppJs();
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   assert.ok(app.includes("pendingVoiceCommand") && app.includes("voiceConfirmBtn"));
   assert.ok(html.includes('value="ur-PK"') && html.includes('value="en-US"'));

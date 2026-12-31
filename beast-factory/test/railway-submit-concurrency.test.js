@@ -1,12 +1,12 @@
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
 import { Engine } from "../modules/missions/backend.js";
 import { archiveStaleRoots } from "../modules/supervisor/backend.js";
 import { createApp } from "../src/server.js";
 
-const appJs = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const appJs = readAppJs();
 const H = { "x-access-key": "k", "content-type": "application/json" };
 
 test("supervisor beforeSubmit: newest lease-expired root archived, fresh planning kept", () => {

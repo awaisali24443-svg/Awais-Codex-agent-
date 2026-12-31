@@ -1,0 +1,237 @@
+// Mission report/create/run-next routes (split from src/server.js).
+import { evalChecklist, finalReportMarkdown, runTrace } from "../../modules/evals/backend.js";
+import { isLeaseExpired, isPlanningMission, isStalePlanning, recoveryEligible } from "../../modules/missions/backend.js";
+import { validateModelChoice } from "../../modules/models/backend.js";
+import { orchestrationView, runOrchestration } from "../../modules/orchestration/backend.js";
+import { claimIdempotency, completeIdempotency, confirmIdempotency, failIdempotency } from "../../modules/reliability/backend.js";
+import { redactSecrets } from "../../modules/security/backend.js";
+import { redactDbError } from "../../modules/storage/backend.js";
+import { runMission, runNext } from "../../modules/workers/backend.js";
+import { factoryBySlug } from "../config.js";
+import { isServerless } from "./http-helpers.js";
+
+export async function handleMissionRoutes(ctx, req, res, url, path) {
+  const { store, env, fetchImpl, engine, broadcast, publicMission, publicEvidence, planningInFlight, MAX_PLANNING_ATTEMPTS, planMission, supervisorTick, secHeaders, reqCtx, json, body } = ctx;
+  const missionReportMatch = path.match(/^\/api\/missions\/([\w-]+)\/(report|trace)$/);
+  if (missionReportMatch && req.method === "GET") {
+    const m = store.get("missions", missionReportMatch[1]);
+    if (!m) return json(res, 404, { error: "mission not found" });
+    if (missionReportMatch[2] === "trace")
+      return json(res, 200, { trace: runTrace(store, m), evals: evalChecklist(store, m) });
+    if (url.searchParams.get("format") === "md") {
+      res.writeHead(200, { "content-type": "text/markdown; charset=utf-8",
+        "content-disposition": `attachment; filename="wais-report-${m.id.slice(0, 8)}.md"`,
+        "cache-control": "no-store", ...secHeaders(req) });
+      return res.end(finalReportMarkdown(store, m));
+    }
+    return json(res, 200, { report: finalReportMarkdown(store, m), trace: runTrace(store, m), evals: evalChecklist(store, m) });
+  }
+  if (path === "/api/missions" && req.method === "POST") {
+    const b = await body(req);
+    // Hydrogen planner (2026-12-28): EVERY user task (no projectId,
+    // plan !== false) is planned BEFORE its mission is created.
+    // Project/pipeline missions and explicit plan:false keep the old
+    // direct path. Deduplicated tasks return the existing mission +
+    // its plan with NO new planner call.
+    if (b.plan === false || b.projectId) {
+      const r = engine.createMission(b);
+      // Cross-instance dedupe gate before the supervisor can run a
+      // freshly created mission: a losing duplicate is superseded
+      // and the survivor returned (null = degraded storage;
+      // supervisor pauses until recovery, card stays queued).
+      const dedupe = r.deduplicated ? null : await engine.confirmMissionDedupe(r.mission.id);
+      const mission = dedupe?.mission || r.mission;
+      const deduplicated = r.deduplicated || dedupe?.deduplicated === true;
+      broadcast("mission", publicMission(mission));
+      return json(res, deduplicated ? 200 : 201, { ...r, deduplicated, mission: publicMission(mission) });
+    }
+    // Validate BEFORE spending a planner call (createMission re-checks).
+    const requestedFactory = b.factory || "main-office";
+    if (!factoryBySlug(requestedFactory)) return json(res, 400, { error: `unknown factory: ${redactSecrets(String(b.factory ?? ""))}` });
+    if (typeof b.title !== "string" || !b.title.trim()) return json(res, 400, { error: "title is required" });
+    if (typeof b.objective !== "string" || !b.objective.trim()) return json(res, 400, { error: "objective is required" });
+    if (b.title.trim().length > 200) return json(res, 400, { error: "title too long (max 200 characters)" });
+    if (b.objective.trim().length > 4000) return json(res, 400, { error: "objective too long (max 4000 characters)" });
+    if (b.context != null && typeof b.context !== "string") return json(res, 400, { error: "context must be text" });
+    if (typeof b.context === "string" && b.context.length > 20000) return json(res, 400, { error: "context too long (max 20000 characters)" });
+    if (b.kind != null && !["task", "change-request", "regression", "team-service"].includes(b.kind))
+      return json(res, 400, { error: `unknown mission kind: ${b.kind}` });
+    if (b.idempotencyKey != null && (typeof b.idempotencyKey !== "string" || b.idempotencyKey.length > 200))
+      return json(res, 400, { error: "bad idempotencyKey" });
+    validateModelChoice(b.modelId ?? null); // allowlist, before any spend
+    // Dedupe key is anchored to the REQUESTED factory (the mission's
+    // factory becomes the plan's lead owner), so a resubmission finds
+    // the existing mission before any planner call is made.
+    const dedupeKey = b.idempotencyKey ||
+      `${requestedFactory}:${b.title.trim().toLowerCase()}:${b.objective.trim().toLowerCase()}:${b.clientId || "personal"}`;
+    const dupCands = store.all("missions", (m) => m.idempotencyKey === dedupeKey);
+    const dup = dupCands.find((m) => ["queued", "running", "verify"].includes(m.status)) || dupCands[dupCands.length - 1];
+    if (dup && (b.idempotencyKey || ["queued", "running", "verify"].includes(dup.status))) {
+      // Killed planning resume (P0-4): same-key retry of a STALE
+      // planning mission replans it instead of returning the dead
+      // planning card forever. Fresh planning returns as-is (the
+      // planner is still working in another request).
+      if (dup.status === "queued" && isStalePlanning(dup) && !planningInFlight.has(dup.id)) {
+        const r = await planMission(dup, { requestedFactory, objective: dup.objective, context: dup.context || "" });
+        if (r.storageWait) return json(res, 202, { mission: publicMission(r.mission), deduplicated: true, accepted: true, reason: "storage_wait", plan: null,
+          detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
+        return json(res, 200, { mission: publicMission(r.mission), deduplicated: true, replanned: true, plan: r.plan });
+      }
+      return json(res, 200, { mission: publicMission(dup), deduplicated: true, plan: dup.plan || null });
+    }
+    // CORE-FLOW FIX (2026-12-28 Noor Coffee silent fail): create +
+    // persist the mission BEFORE the planner call. Previously the
+    // card existed only after up to 55s of planning, so a client
+    // timeout / killed function left NO card, NO error, nothing.
+    // Now the queued card is durable first; planning updates it.
+    const created = engine.createMission({ ...b, factory: requestedFactory,
+      context: b.context || "", idempotencyKey: dedupeKey });
+    if (created.deduplicated) {
+      const existing = created.mission;
+      if (existing.status === "queued" && isStalePlanning(existing) && !planningInFlight.has(existing.id)) {
+        const r = await planMission(existing, { requestedFactory, objective: existing.objective, context: existing.context || "" });
+        if (r.storageWait) return json(res, 202, { mission: publicMission(r.mission), deduplicated: true, accepted: true, reason: "storage_wait", plan: null,
+          detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
+        return json(res, 200, { mission: publicMission(r.mission), deduplicated: true, replanned: true, plan: r.plan });
+      }
+      return json(res, 200, { mission: publicMission(existing), deduplicated: true, plan: existing.plan || null });
+    }
+    let mission = store.update("missions", created.mission.id,
+      { submission: { state: "planning", at: new Date().toISOString(), firstAt: new Date().toISOString(), attempt: 0, maxAttempts: MAX_PLANNING_ATTEMPTS } });
+    try { await store.flush(); }
+    catch (e) {
+      return json(res, 503, { error: `task saved locally but storage write failed: ${redactDbError(e, env.DATABASE_URL)} — retry with the same submission; it will find this task instead of duplicating`,
+        code: "storage_write_failed", mission: publicMission(mission) });
+    }
+    // Cross-instance dedupe gate before planning/supervisor spend:
+    // a losing duplicate is superseded and never planned or run;
+    // the survivor is returned deduplicated. Degraded storage
+    // (null) pauses as storage_wait, exactly like planMission.
+    const dedupe = await engine.confirmMissionDedupe(mission.id);
+    if (!dedupe) return json(res, 202, { mission: publicMission(mission), deduplicated: false, accepted: true, reason: "storage_wait", plan: null,
+      detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
+    if (!dedupe.confirmed) {
+      const existing = dedupe.mission;
+      if (existing.status === "queued" && isStalePlanning(existing) && !planningInFlight.has(existing.id)) {
+        const r = await planMission(existing, { requestedFactory, objective: existing.objective, context: existing.context || "" });
+        if (r.storageWait) return json(res, 202, { mission: publicMission(r.mission), deduplicated: true, accepted: true, reason: "storage_wait", plan: null,
+          detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
+        return json(res, 200, { mission: publicMission(r.mission), deduplicated: true, replanned: true, plan: r.plan });
+      }
+      return json(res, 200, { mission: publicMission(existing), deduplicated: true, plan: existing.plan || null });
+    }
+    mission = dedupe.mission;
+    // Railway/long-lived: ack the durable card immediately and let the
+    // server supervisor plan+run. Holding POST through planning caused
+    // the false 65s "submission failed" card while work continued.
+    const asyncSubmit = reqCtx.getStore()?.submitQueueOnly
+      || (!isServerless(env) && (env.BEAST_ASYNC_SUBMIT === "1"
+      || env.RAILWAY_ENVIRONMENT || env.RAILWAY_PROJECT_ID || env.NODE_ENV === "production"));
+    if (asyncSubmit) {
+      supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(e.message)));
+      return json(res, 202, { mission: publicMission(mission), deduplicated: false, plan: null,
+        accepted: true, detail: reqCtx.getStore()?.submitQueueOnly ? "Task accepted and queued — live work is at capacity, stale work was archived, and the supervisor will plan/run this without a Retry tap." : "Task saved. Server supervisor is planning and running it; no open tab or Retry tap is needed." });
+    }
+    const planned = await planMission(mission, { requestedFactory, objective: b.objective, context: b.context || "" });
+    if (planned.storageWait) return json(res, 202, { mission: publicMission(planned.mission), deduplicated: false, accepted: true, reason: "storage_wait", plan: null,
+      detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
+    return json(res, 201, { mission: publicMission(planned.mission), deduplicated: false, plan: planned.plan });
+  }
+  if (path === "/api/run-next" && req.method === "POST") {
+    const b = await body(req);
+    if (store.degraded) {
+      const target = typeof b.missionId === "string" ? store.get("missions", b.missionId) : null;
+      return json(res, 202, { ok: true, accepted: true, reason: "storage_wait",
+        detail: "Postgres is temporarily unavailable — no child was claimed and no quota was spent. Server supervisor retries automatically after the storage probe.",
+        mission: target ? publicMission(target) : null,
+        nextProbeAt: store.nextProbeAt ? new Date(store.nextProbeAt).toISOString() : null });
+    }
+    // Run-on-running (audit 2026-12-28): clear reason, no second run,
+    // no quota spent. Checked before idempotency so a refused run
+    // never leaves a pending idempotency record behind.
+    if (typeof b.missionId === "string" && b.missionId) {
+      let existing = store.get("missions", b.missionId);
+      if (existing && isPlanningMission(existing) && !isStalePlanning(existing)) {
+        const detail = "Task is still being planned by Hydrogen — the card is saved. It runs automatically when planning finishes; if planning died, auto-replan starts after 65 seconds with bounded attempts, then deterministic fallback. No manual Replan tap is needed and it never runs unplanned.";
+        return json(res, 409, { ok: false, reason: "planning_in_progress", code: "planning_in_progress", error: detail, detail, mission: publicMission(existing) });
+      }
+      if (existing && existing.status === "queued" && isStalePlanning(existing) && !planningInFlight.has(existing.id)) {
+        // Plan-first: replan the killed planning, then run below.
+        const planned = await planMission(existing, { requestedFactory: existing.factory, objective: existing.objective, context: existing.context || "" });
+        if (planned.storageWait) return json(res, 202, { ok: true, accepted: true, reason: "storage_wait",
+          detail: "Postgres is temporarily unavailable — planning paused before quota spend; server supervisor retries automatically after the storage probe.",
+          mission: publicMission(planned.mission) });
+        existing = planned.mission;
+      }
+      // Gemini 503/provider block: auto-recovery requeue (bounded
+      // ladder + backoff in the engine), no manual recovery tap.
+      if (existing && ["blocked", "failed"].includes(existing.status)
+          && !(existing.plan?.steps?.length >= 3 && !existing.projectId)
+          && recoveryEligible(existing)) {
+        existing = engine.requeueMission(existing.id, {});
+      }
+      const orchResumable = existing?.plan?.steps?.length >= 3 && !existing.projectId
+        && existing.orchestration?.state !== "done" && ["running", "blocked"].includes(existing.status);
+      if (existing && !orchResumable && existing.status !== "queued" && !isLeaseExpired(existing)
+        && (!b.factory || existing.factory === b.factory)
+        && (typeof b.projectId !== "string" || existing.projectId === b.projectId)) {
+        const running = existing.status === "running";
+        const reason = running ? "already_running" : "mission_not_queued";
+        const detail = running
+          ? "Mission is already running (lease still valid) — a second run was not started and no quota was spent. Wait for it to finish, or poll the sandbox if it is an Antigravity build. If the runner died, Run becomes Reclaim once the lease expires."
+          : `Mission is ${existing.status}, not queued — run only starts queued (or lease-expired running) missions. No run was started and no quota was spent.`;
+        return json(res, 409, { ok: false, reason, code: reason, error: detail, detail, mission: publicMission(existing) });
+      }
+    } else {
+      // Generic run: a stale-planning queued mission at the head is
+      // replanned first instead of being skipped/run unplanned forever.
+      const stale = store.all("missions", (m) => m.status === "queued" && isStalePlanning(m)
+        && (!b.factory || m.factory === b.factory)
+        && (typeof b.projectId !== "string" || m.projectId === b.projectId)
+        && !planningInFlight.has(m.id))
+        .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")))[0]; // freshest first: old stuck roots must not starve a fresh task
+      if (stale) {
+        const plannedStale = await planMission(stale, { requestedFactory: stale.factory, objective: stale.objective, context: stale.context || "" });
+        if (plannedStale.storageWait) return json(res, 202, { ok: true, accepted: true, reason: "storage_wait",
+          detail: "Postgres is temporarily unavailable — planning paused before quota spend; server supervisor retries automatically after the storage probe.",
+          mission: publicMission(plannedStale.mission) });
+      }
+    }
+    const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey, scope: "run-next", payload: b });
+    if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
+    const confirmedIdem = await confirmIdempotency(store, idem);
+    if (confirmedIdem.replay) return json(res, 200, { ...confirmedIdem.result, idempotentReplay: true });
+    // Internal orchestration (2026-12-30): a planned user task runs as
+    // supervisor-dispatched step missions (parallel waves, handoffs,
+    // QA/Security cross-checks), resumable across windows. Project
+    // pipeline missions keep their own pipeline path.
+    try {
+    const orchTarget = typeof b.missionId === "string" && b.missionId ? store.get("missions", b.missionId) : null;
+    if (orchTarget && !orchTarget.projectId && orchTarget.plan?.steps?.length >= 3
+      && orchTarget.orchestration?.state !== "done"
+      && ["queued", "running", "blocked"].includes(orchTarget.status)) {
+      const r = await runOrchestration(engine, orchTarget.id, { runMission, env, fetchImpl });
+      broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: orchTarget.id });
+      const out = { ok: r.ok, reason: r.reason || null, detail: r.detail || null,
+        state: r.state || null, done: r.done ?? null, total: r.total ?? null,
+        mission: publicMission(r.mission || store.get("missions", orchTarget.id)),
+        evidence: publicEvidence(r.evidence), orchestration: orchestrationView(store.get("missions", orchTarget.id), store) };
+      completeIdempotency(store, idem.record, out);
+      return json(res, 200, out);
+    }
+    // missionId = run THAT queued mission (409 if not queued, via runNext).
+    const r = await runNext(engine, { factory: b.factory || null,
+      projectId: typeof b.projectId === "string" ? b.projectId : null,
+      missionId: typeof b.missionId === "string" && b.missionId ? b.missionId : null, env, fetchImpl });
+    broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: r.mission?.id || null });
+    const detail = r.detail || (r.reason === "queue_empty"
+      ? "No queued mission to run — add a task first. Nothing was started and no quota was spent."
+      : r.reason === "already_running"
+      ? "Mission is already running — a second run was not started and no quota was spent."
+      : null);
+    const out = { ok: r.ok, reason: r.reason || null, detail, mission: publicMission(r.mission) || null, evidence: publicEvidence(r.evidence) };
+    completeIdempotency(store, idem.record, out);
+    return json(res, 200, out);
+    } catch (e) { failIdempotency(store, idem.record, e); throw e; }
+  }
+}

@@ -1,0 +1,50 @@
+// WAIS Studio — section nav (Studio/Projects/Settings) + legacy hash routing.
+import { $, canonicalizeHash, current, setCurrentFactory, state } from "./state.js";
+import { restoreDraft, saveDraft } from "./composer.js";
+import { render } from "./render.js";
+
+function goFactory(slug) {
+  setActiveTab("work"); // any legacy specialist link opens Studio
+  setCurrentFactory(slug); canonicalizeHash(current); if (state) render();
+}
+window.addEventListener("hashchange", () => {
+  const slug = "main-office"; // legacy #/factory/* -> Studio
+  setCurrentFactory(slug);
+  canonicalizeHash(slug);
+  setActiveTab("work");
+  if (state) render();
+});
+setCurrentFactory("main-office");
+canonicalizeHash(current); // initial load: bare "/" -> #/factory/main-office
+let activeTab = "work";
+// Hero heading/subtitle/chips follow the open section.
+const SECTION_CONTEXT = {
+  work: { heading: "What should WAIS Studio do?", tagline: "Write your task — WAIS completes it.", chips: true },
+  projects: { heading: "Client projects", tagline: "Track each project from intake to handover.", chips: false },
+  setup: { heading: "Settings", tagline: "API keys for WAIS and each agent.", chips: false },
+};
+function applySectionContext() {
+  const ctx = SECTION_CONTEXT[activeTab] || SECTION_CONTEXT.work;
+  const h = $("#factoryName"); if (h) h.textContent = ctx.heading;
+  const t = $("#heroTagline"); if (t) t.textContent = ctx.tagline;
+  const chips = $("#starterRow"); if (chips) chips.classList.toggle("hidden", !ctx.chips);
+}
+function setActiveTab(tab) {
+  saveDraft(); // composer draft survives every navigation
+  activeTab = ["work", "projects", "setup"].includes(tab) ? tab : "work";
+  document.querySelectorAll("[data-panel]").forEach((el) => el.classList.toggle("hidden", el.dataset.panel !== activeTab));
+  document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => {
+    b.setAttribute("aria-selected", String(b.dataset.tab === activeTab));
+    b.classList.toggle("active", b.dataset.tab === activeTab);
+  });
+  applySectionContext();
+  if (activeTab === "work") restoreDraft(current);
+  // render() now builds only the active panel (hidden panels were rebuilt
+  // on every 2s thinking poll); switching must paint the newly shown one.
+  if (state) render();
+}
+document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => b.onclick = () => setActiveTab(b.dataset.tab));
+const closeDrawer = () => {}; // no drawer on the clean front; legacy calls stay safe
+setActiveTab("work");
+
+export { activeTab, applySectionContext, closeDrawer, goFactory, setActiveTab };

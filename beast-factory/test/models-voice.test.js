@@ -1,5 +1,6 @@
 // Model switching + voice A-to-Z (Awais, 2026-12-24).
 import test from "node:test";
+import { APP_JS_MODULES } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { Store } from "../src/db.js";
 import { Engine } from "../src/engine.js";
@@ -184,7 +185,7 @@ test("http: model/voice settings APIs, catalogue, clean UI markers, voice note",
       assert.ok(html.includes(marker), `UI marker ${marker}`);
     for (const gone of ["missionModel", "globalModel", "factoryModel", "ttsVoice", "autoRead", "modelChip", "logToggle"])
       assert.ok(!html.includes(gone), `clean front removed ${gone}`);
-    const js = await (await fetch(base + "/app.js")).text();
+    const js = (await Promise.all(APP_JS_MODULES.map(async (n) => (await fetch(base + "/app-js/" + n)).text()))).join("\n"); // frontend modules (was /app.js)
     for (const marker of ["SpeechRecognition", "speechSynthesis", "MediaRecorder",
       "factoryFromHash", "hashchange", "document.title", "data-recover", "data-expand", "aria-pressed"])
       assert.ok(js.includes(marker), `JS marker ${marker}`);

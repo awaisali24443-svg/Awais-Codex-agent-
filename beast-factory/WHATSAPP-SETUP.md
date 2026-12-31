@@ -18,7 +18,7 @@ business number, koi webhook nahi chahiye.
 4. WAIS Studio kholo → Settings → WhatsApp → **Agent API key paste**
    karo → Save. Key server par AES-256-GCM encrypted save hoti hai,
    sirf aakhri 4 digits (••••last4) dikhte hain. **Key chat/git mein
-   kabhi mat bhejna.** (Chaho to Vercel env `WHATSAPP_AGENT_API_KEY`
+   kabhi mat bhejna.** (Chaho to host env (live: Railway Variables) `WHATSAPP_AGENT_API_KEY`
    mein bhi dal sakte ho — env wali key paste wali par bhaari hai.)
 5. **Poll now** dabao, phir WhatsApp mein WAIS Studio agent ko `status`
    bhejo. Jawab aana hi live saboot hai.
@@ -30,7 +30,7 @@ business number, koi webhook nahi chahiye.
   **Official public dev docs nahi hain** — ye shape do integrators ki
   reports se hai, tumhari asal key ke pehle live poll tak unverified.
 - Background: parent Muse cron har minute poll endpoint call karega.
-  Page khula ho to Settings mein **auto-poll toggle** bhi hai.
+  Settings mein **Poll now** button hai (auto-poll toggle current UI mein nahi hai).
 - Agent sirf tumhein (creator ko) message kar sakta hai, is liye
   allowlist nahi chahiye. Duplicate updates dobara nahi chalte.
 - ⚠️ **Agent wali chat end-to-end encrypted NAHI hai.** Commands theek
@@ -49,7 +49,7 @@ Unofficial QR/linked-device bridges (whatsapp-web.js, Baileys waghera)
 permanent ban lag sakta hai. Apna asal personal number kabhi kisi
 unofficial bridge par mat lagana.
 
-## Awais ko kya dena hai (5 env values, Vercel mein)
+## Awais ko kya dena hai (5 env values, host env mein — live: Railway Variables)
 | Env name | Kya hai | Kahan se milega |
 |---|---|---|
 | `WHATSAPP_PHONE_NUMBER_ID` | Business number ki ID (number khud nahi) | Meta app → WhatsApp → API Setup |
@@ -58,7 +58,7 @@ unofficial bridge par mat lagana.
 | `WHATSAPP_VERIFY_TOKEN` | Tumhari apni chuni hui secret string | Khud banao, Meta webhook form mein wahi likho |
 | `WHATSAPP_ALLOWED_NUMBERS` | Jin numbers se commands chalengi | Apna number country code ke saath, misal `92300XXXXXXX` (comma se zyada numbers) |
 
-Values chat/git mein kabhi nahi — sirf Vercel env (Production) mein.
+Values chat/git mein kabhi nahi — sirf host env mein (live deploy: Railway Variables; Vercel sirf optional alternative hai).
 Optional: `WHATSAPP_GRAPH_VERSION` (default `v21.0`; Meta ki current
 version setup ke waqt check kar lena).
 
@@ -77,16 +77,16 @@ version setup ke waqt check kar lena).
 5. **App secret**: App → Settings → Basic → App Secret → Show. Ye
    `WHATSAPP_APP_SECRET` hai.
 6. **Webhook**: App → WhatsApp → Configuration → Webhook → Edit:
-   - Callback URL: `https://beast-factory.vercel.app/api/whatsapp/webhook`
+   - Callback URL: `https://<live-host>/api/whatsapp/webhook` (live host Railway hai — apni Railway service ka domain lagao)
    - Verify token: wahi jo `WHATSAPP_VERIFY_TOKEN` mein rakha
    - **Verify and save** (hamara server challenge wapas bhejta hai —
-     env pehle Vercel mein dal kar redeploy kar lena, warna 503 aayega)
+     env pehle host (Railway Variables) mein dal kar redeploy/restart kar lena, warna 503 aayega)
    - Webhook fields mein **`messages`** subscribe karo.
 7. **Apna number test list mein** (test number use kar rahe ho to):
    API Setup → "To" field mein apna number add + verify karo. Test number
    sirf 5 verified numbers ko bhej sakta hai.
-8. Vercel → beast-factory → Settings → Environment Variables → upar wale
-   5 env Production mein dalo → **Redeploy**.
+8. Railway → apni WAIS Studio service → Variables → upar wale 5 env
+   dalo → **Redeploy/restart**. (Vercel par ho to wahan ke env mein.)
 9. WhatsApp se business/test number par **`status`** bhejo. Jawab aana
    chahiye. Control room Settings → WhatsApp panel mein inbound/outbox
    log dikhega.

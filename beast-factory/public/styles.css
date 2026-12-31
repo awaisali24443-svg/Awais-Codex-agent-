@@ -53,6 +53,9 @@ html,body{margin:0;padding:0;background:var(--bg);color:var(--text);
   font:400 15px/1.55 var(--font-ui);overflow-x:hidden;-webkit-tap-highlight-color:transparent;
   transition:background-color var(--d-med) var(--ease-out),color var(--d-med) var(--ease-out)}
 body{min-height:100dvh}
+/* [hidden] must beat class display rules (.voice-row{display:flex} showed
+   Confirm/Cancel with no voice command pending — F7 root cause). */
+[hidden]{display:none!important}
 .hidden{display:none!important}.muted{color:var(--muted);font-size:13px;line-height:1.5}
 .err{color:var(--danger)}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
@@ -228,11 +231,14 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
   border-radius:10px;padding:10px 12px;min-height:48px;color:var(--ink-2)}
 .palette-item small{color:var(--ink-3);margin-left:auto;font-family:var(--font-mono);font-size:11px}
 .palette-item.sel{background:var(--accent-soft);color:var(--ink)}
-.latest-pill{position:fixed;left:50%;bottom:calc(84px + env(safe-area-inset-bottom));z-index:44;
-  transform:translate(-50%,8px);opacity:0;pointer-events:none;visibility:hidden;background:var(--ink);color:var(--bg);
+/* Right edge, not centre: a centred pill sat on top of card text (F7). */
+.latest-pill{position:fixed;right:16px;bottom:24px;z-index:44;
+  transform:translateY(8px);opacity:0;pointer-events:none;visibility:hidden;background:var(--ink);color:var(--bg);
   border:0;box-shadow:var(--shadow-float);min-height:44px;padding:9px 16px;
   transition:transform var(--d-med) var(--ease-out),opacity var(--d-med) var(--ease-out)}
-.latest-pill.show{transform:translate(-50%,0);opacity:1;pointer-events:auto;visibility:visible}
+.latest-pill.show{transform:translateY(0);opacity:1;pointer-events:auto;visibility:visible}
+/* Toast and pill never stack over each other / the bottom nav. */
+body.toast-open .latest-pill{opacity:0;pointer-events:none;visibility:hidden}
 /* wider screens */
 @media(min-width:640px){
   .sk-cards{grid-template-columns:repeat(3,1fr)}
@@ -450,3 +456,14 @@ pre.log{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--surface-2);
 #loginBtn{min-height:48px}
 .login-error{color:var(--danger,#c0392b);font-size:14px;line-height:1.5;margin:0}
 #logoutBtn{min-height:40px}
+
+/* F7/F8 (2026-12-31): mobile toast/pill clearance + stale/empty states.
+   This block is last on purpose: the earlier @media toast offset sat
+   BEFORE the base .toast rule, so equal specificity + later order made
+   the base bottom:14px win and the toast covered the bottom nav. */
+@media (max-width:859px){
+  .toast{bottom:calc(84px + env(safe-area-inset-bottom))}
+  .latest-pill{right:14px;bottom:calc(84px + env(safe-area-inset-bottom))}
+}
+.stale-line{color:var(--warning);font-weight:600;font-size:13px;line-height:1.5;margin-top:8px;overflow-wrap:anywhere}
+.col-empty{color:var(--muted);font-size:13px;line-height:1.55;margin:6px 0}

@@ -1,4 +1,5 @@
 import test from "node:test"; import assert from "node:assert/strict";
+import { readAppJs } from "./app-js-source.js";
 import { readFileSync } from "node:fs";
 import { previewAssert, fullQaGate, previewPerRun, GOLDEN_EVALS_V2, scoreGoldenV2, approvalView } from "../modules/orchestration/better.js";
 import { changedRecords, parityReport, perTableMode } from "../modules/storage/per-table.js";
@@ -24,8 +25,8 @@ test("better: golden evals expanded to 20, score checks",()=>{
 test("better: approval view + frontend button + timeline wired",()=>{
   const v=approvalView({steps:[{n:3,owner:"deploy",title:"Deploy site",detail:"publish",requiresApproval:true,approved:false,status:"pending"}]});
   assert.equal(v.length,1); assert.match(v[0].why,/approval/);
-  const app=readFileSync(new URL("../public/app.js",import.meta.url),"utf8");
-  const srv=readFileSync(new URL("../src/server.js",import.meta.url),"utf8");
+  const app=readAppJs();
+  const srv=readFileSync(new URL("../src/server/routes-mission-actions.js",import.meta.url),"utf8");
   const css=readFileSync(new URL("../public/styles.css",import.meta.url),"utf8");
   assert.match(app,/data-orch-approve/); assert.match(app,/missionTimeline/);
   assert.match(app,/Approval needed/); assert.match(srv,/orchestration\\\/approve/);

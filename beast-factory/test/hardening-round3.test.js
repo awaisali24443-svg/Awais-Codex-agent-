@@ -2,6 +2,7 @@
 // duplicate queued Deploy task (project 6/7, Deploy "2 active"); desktop
 // specialist list hidden/covered under Sections menu.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
@@ -10,7 +11,7 @@ import { createClientProject, planMissions, reconcileProjectDuplicates, runProje
 import { canTransition } from "../modules/missions/backend.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
 
 function project(store, engine) {

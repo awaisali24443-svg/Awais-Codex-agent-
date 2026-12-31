@@ -1,5 +1,5 @@
 import test from "node:test"; import assert from "node:assert";
-import { readFileSync } from "node:fs";
+import { readAppJs } from "./app-js-source.js";
 import { createApp } from "../src/server.js";
 async function withServer(fn){ const {server}=createApp({env:{BEAST_MOCK:"1",BEAST_DATA:"/tmp/wais-cycle-speed-test.json"}}); await new Promise(r=>server.listen(0,r)); try{ await fn(`http://127.0.0.1:${server.address().port}`);} finally{ server.close(); } }
 
@@ -24,7 +24,7 @@ test("gzip JSON identical body, repeat poll still 304", async () => withServer(a
 }));
 
 test("UI: wake polls immediately, one timer, render sig is ETag not whole-state stringify", () => {
-  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const app = readAppJs();
   assert.match(app, /visibilitychange/);
   assert.match(app, /addEventListener\("online"/);
   assert.match(app, /clearTimeout\(pollTimer\)/);

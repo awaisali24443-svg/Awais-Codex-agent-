@@ -1,5 +1,5 @@
 import test from "node:test"; import assert from "node:assert";
-import { readFileSync } from "node:fs";
+import { readAppJs } from "./app-js-source.js";
 import { createApp } from "../src/server.js";
 async function withServer(fn){ const {server}=createApp({env:{BEAST_MOCK:"1",BEAST_DATA:"/tmp/wais-etag-test.json"}}); await new Promise(r=>server.listen(0,r)); try{ await fn(`http://127.0.0.1:${server.address().port}`);} finally{ server.close(); } }
 test("unchanged /api/state poll answers 304 no body (mobile data)", async () => withServer(async (base) => {
@@ -13,7 +13,7 @@ test("unchanged /api/state poll answers 304 no body (mobile data)", async () => 
   assert.equal(r3.status,200); await r3.text();
 }));
 test("client sends if-none-match and skips render on 304", () => {
-  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const app = readAppJs();
   assert.match(app, /__stateEtag/);
   assert.match(app, /"if-none-match": globalThis.__stateEtag/);
   assert.match(app, /__notModified/);

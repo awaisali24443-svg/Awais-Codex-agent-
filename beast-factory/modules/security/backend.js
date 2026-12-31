@@ -22,8 +22,17 @@ export function redactSecrets(input, extraSecrets = []) {
     .replace(/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[redacted]")
     .replace(/\bsk-[A-Za-z0-9_-]{16,}\b/g, "[redacted]")
     .replace(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,}\b/g, "[redacted]") // JWT
-    .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
-    .replace(/(api[_-]?key|x-goog-api-key|x-access-key|access[_-]?key|authorization|token|secret|password)\s*[:=]\s*"?[^\s"',}]+/gi, "$1=[redacted]");
+    // Bounded charset: \S+ ate the rest of a JSON document after
+    // "authorization":"Bearer x","token_type":"Bearer",... destroying
+    // token_type/name and malforming the JSON completeIdempotency parses.
+    .replace(/Bearer\s+[^\s"',}\]]+/gi, "Bearer [redacted]")
+    // JSON-quoted shapes: {"token":"...","api_key":"..."} — the generic
+    // key[:=]value pattern below cannot cross the quote before the colon,
+    // so provider/model JSON echoes leaked verbatim without these.
+    .replace(/("(?:api[_-]?key|apikey|x-goog-api-key|x-access-key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|authorization|token|secret|password|passwd)"\s*:\s*")(?:\\.|[^"\\])*(")/gi, "$1[redacted]$2")
+    .replace(/('(?:api[_-]?key|apikey|x-goog-api-key|x-access-key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|authorization|token|secret|password|passwd)'\s*:\s*')(?:\\.|[^'\\])*(')/gi, "$1[redacted]$2")
+    .replace(/("(?:api[_-]?key|apikey|x-goog-api-key|x-access-key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|authorization|token|secret|password|passwd)"\s*:\s*)(?![{\[])[^\s,}\]]+/gi, '$1"[redacted]"')
+    .replace(/(api[_-]?key|apikey|x-goog-api-key|x-access-key|access[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|authorization|token|secret|password|passwd)\s*[:=]\s*"?[^\s"',}]+/gi, "$1=[redacted]");
 }
 
 // Token bucket per key (usually client IP): `capacity` burst, refills

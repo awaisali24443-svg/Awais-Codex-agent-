@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { buildDag, runOrchestration, orchestrationView } from "../modules/orchestration/backend.js";
@@ -67,7 +68,7 @@ test("previewPerRun: registry hash gives link, missing gives null (no fake URL)"
 });
 
 test("ui speed markers: fast poll/resume, preview chips, primary result", () => {
-  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const app = readAppJs();
   const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
   assert.match(app, /status === "running"\) \? 2500/);
   assert.match(app, /childPollDue \? 5000 : 15000/);

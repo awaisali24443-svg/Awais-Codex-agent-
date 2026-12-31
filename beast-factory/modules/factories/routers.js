@@ -20,4 +20,3 @@ export async function handleFactoryRoute(method, path, body, ctx) {
       if (route.method === method && route.path === path) return route.handler(body || {});
   return null;
 }
-export const FACTORY_ROUTE_COUNT = MOUNTERS.length;

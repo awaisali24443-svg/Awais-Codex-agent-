@@ -1,5 +1,10 @@
 # Phase 0 failure fix + rerun plan (2026-12-30 night)
 
+> **Historical (marked 2026-12-31).** File lists below name
+> `public/app.js` (now `public/app-js/*` modules, entry `main.js`) and
+> Vercel verification (live host is now Railway); test counts are as of
+> 2026-12-30 (baseline 488 on 2026-12-31 before that day's fix batches).
+
 ## Frozen evidence
 - Login works.
 - Preliminary chai: 5/5 steps, root stayed running, DONE 0 after reload, steps reset.

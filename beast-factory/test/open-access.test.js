@@ -2,8 +2,8 @@
 // access-key removal): production refuses data without login; the
 // shell shows the login screen first. Full gate proof: step1-login.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { createApp } from "../src/server.js";
 import { Store } from "../src/db.js";
 
@@ -27,7 +27,7 @@ test("login-required: prod shell shows login, API refused without key, healthz l
     assert.match(home.headers.get("content-security-policy") || "", /default-src 'self'/);
     assert.equal(home.headers.get("x-frame-options"), "DENY");
   } finally { server.close(); }
-  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const js = readAppJs();
   assert.ok(js.includes("showLogin") && js.includes('api("/api/auth/login"'), "login wiring in app.js");
   assert.ok(!js.includes('localStorage.setItem("beastAccessKey"'), "key never stored in browser");
 });

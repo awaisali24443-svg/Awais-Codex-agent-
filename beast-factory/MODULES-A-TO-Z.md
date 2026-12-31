@@ -1,5 +1,35 @@
 # WAIS Studio — Modules A to Z (chhote chhote modules)
 
+## Current layout (2026-12-31 correction — this section wins)
+Verified against the code on 2026-12-31; everything below this section is
+the 2026-12-26 plan/history and its "Current:"/"target" lines are
+superseded where they differ.
+- Backend: small single-responsibility files under `modules/<name>/`
+  (missions, workers, orchestration, pipeline, storage, evidence, models,
+  skills, voice, whatsapp, auth, auth-vault, github, planner, reliability,
+  security, supervisor, thinking, evals, antigravity, preview-deploy,
+  repo-edit, skill-loader, team-bus, factories/<slug>). Each
+  `modules/<name>/backend.js` is a thin re-export shim over its sibling
+  files. The old 5-file `{data,backend,api,ui,test}.js` stub layout is
+  deleted (api/data/ui/test stubs removed) except real files: factory
+  `data/api/ui/test.js`, team-bus `data/ui/test.js`, planner/skill-loader
+  `test.js`, and real `ui.js` descriptors.
+- Server: `src/server.js` thin entry, implementation in `src/server/*`
+  (app, auth-gate, routes-*, supervisor, boot). Other `src/*.js` are
+  2-line compatibility shims; `src/config.js` is lanes/registry wiring.
+- Frontend: `public/index.html` + `public/styles.css` + ES modules in
+  `public/app-js/` (entry `public/app-js/main.js`: state, nav, api,
+  missions, poll, composer, load, settings, preview, render, voice,
+  projects, chrome). `public/app.js` is deleted; the ESM cutover is done,
+  not deferred.
+- Hosting/login: live on Railway (long-lived process + supervisor tick);
+  Vercel (`api/index.js` + `vercel.json`) and Render (`render.yaml`) are
+  optional alternatives. Login gate is ON: `BEAST_ACCESS_KEY` required in
+  production, unset = data requests refused 503 (fail closed).
+- Tests: `npm test` (node --test). Baseline was 488 on 2026-12-31 before
+  that day's fix batches; counts in the historical sections below are
+  as-of their dates, not current.
+
 Source: Helium breakdown in Google AI Studio, 2026-12-26 (correct branch
 `beast-factory`, Awais ki order: har module ka apna UI, apna backend, sab
 kuch A to Z, small small modules). **ADOPTED 2026-12-26 owner-review merge:** asal code `modules/<storage,auth-vault,models,skills,missions,evidence,workers,antigravity,pipeline,voice,whatsapp>/{data,backend,api,ui,test}.js` mein hai, `src/*.js` shims hain, `src/server.js` thin composition root hai. Naam mapping: M1=auth-vault, M2=models, M3=skills, M4=missions, M5=evidence, M6=workers+antigravity, M7=pipeline, M8=voice, M9=whatsapp, M10=public/app.js (live controller, ESM cutover deferred), M11=hosting/boilerplate, Shared=storage+src/config.js. UI descriptors `/modules/<slug>/ui.js` par served hain. Har module ke saath: aaj ki asal files (current) aur

@@ -34,8 +34,12 @@
    "source": "/styles.css"
   },
   {
-   "destination": "/api/index.js?__path=/app.js",
-   "source": "/app.js"
+   "destination": "/api/index.js?__path=/app-js/main.js",
+   "source": "/app-js/main.js"
+  },
+  {
+   "destination": "/api/index.js?__path=/app-js/:path*",
+   "source": "/app-js/:path*"
   },
   {
    "destination": "/api/index.js?__path=/manifest.webmanifest",

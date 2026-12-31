@@ -3,7 +3,10 @@ services:
     name: beast-factory
     runtime: node
     plan: free
-    buildCommand: echo "zero dependencies, nothing to build"
+    # pg is a real dependency (statically imported by the Postgres store),
+    # so the build must install production deps or the server crashes
+    # at import time.
+    buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /healthz
     envVars:
@@ -12,6 +15,22 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: BEAST_VAULT_SECRET
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GITHUB_TOKEN
+        sync: false
+      - key: WHATSAPP_AGENT_API_KEY
+        sync: false
+      - key: WHATSAPP_VERIFY_TOKEN
+        sync: false
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
+      - key: WHATSAPP_ALLOWED_NUMBERS
         sync: false
       # Render sits behind its proxy: trust x-forwarded-for for auth lockout
       - key: BEAST_TRUST_PROXY

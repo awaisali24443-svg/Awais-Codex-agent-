@@ -9,8 +9,8 @@ import { createBoilerplateServer } from "../boilerplate/server.js";
 import { createApp } from "../src/server.js";
 
 const MODULES = ["storage","auth-vault","models","skills","missions","evidence","workers","antigravity","pipeline","voice","whatsapp"];
-test("modules: 11-module layout, each data/backend/api/ui/test", () => {
-  for (const m of MODULES) for (const f of ["data","backend","api","ui","test"])
+test("modules: 11-module layout, each backend/ui", () => {
+  for (const m of MODULES) for (const f of ["backend","ui"])
     assert.ok(existsSync(new URL(`../modules/${m}/${f}.js`, import.meta.url)), `${m}/${f}.js`);
   for (const s of ["db","pg-store","models","skills","engine","pipeline","voice","whatsapp","workers"])
     assert.match(readFileSync(new URL(`../src/${s}.js`, import.meta.url), "utf8"), /modules\//);

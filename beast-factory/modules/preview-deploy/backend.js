@@ -9,7 +9,6 @@ import { createHash } from "node:crypto";
 
 export const isHtmlName = (name) => /\.html?$/i.test(String(name || ""));
 export const looksHtml = (body) => /<!doctype html|<html[\s>]/i.test(String(body || "").slice(0, 2000));
-export const artifactKind = (a) => (isHtmlName(a?.name) || looksHtml(a?.content)) ? "html" : "text";
 // Legacy stub (pre-sprint v7, 896 bytes): prose summary was stored AS
 // content of an .html artifact. An HTML-named artifact whose content is
 // not HTML is summary-only, whatever summaryOnly says — preview/download

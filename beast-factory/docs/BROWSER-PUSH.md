@@ -14,7 +14,8 @@ through the signed-in GitHub web UI in the browser avoids those cards.
    folders use the folder's "Add file → Upload files" so paths land right.
 4. Upload the staged files (drag-drop/file picker), commit message =
    the prepared message, "Commit directly to the beast-factory branch".
-5. Verify: branch head commit on GitHub + Vercel deploy + healthz +
+5. Verify: branch head commit on GitHub + Railway deploy (live host;
+   Vercel only if that optional target is in use) + healthz +
    changed-file marker live. Report commit + live link.
 
 ## Honest limits (checked against how GitHub web upload behaves)
@@ -23,7 +24,7 @@ through the signed-in GitHub web UI in the browser avoids those cards.
 - Binary files upload fine in browser (better than connector, which
   rejects binary), but very large files (>25MB web limit) do not.
 - No atomic multi-file commit guarantee across separate uploads; each
-  upload is its own commit and Vercel may deploy an intermediate state.
+  upload is its own commit and the host (Railway live) may deploy an intermediate state.
   Order uploads so intermediate states still run (additive files first,
   wiring last), or accept brief intermediate deploy.
 - Deletions/renames cannot be done by upload; use web editor per file

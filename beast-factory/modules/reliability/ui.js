@@ -1,1 +1,1 @@
-export const UI = { module: "reliability", controller: "public/app.js" };
+export const UI = { module: "reliability", controller: "public/app-js/main.js" };

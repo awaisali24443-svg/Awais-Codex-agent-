@@ -3,6 +3,7 @@
 // stuck 2/5, duplicate submitting card, voice confirm leftover,
 // contradictory status.
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { plannerTimeoutMs, PLANNER_ATTEMPT_TIMEOUT_MS, buildPlannerPrompt } from "../modules/planner/backend.js";
@@ -13,9 +14,9 @@ import { runMission } from "../modules/workers/backend.js";
 import { deterministicPlan } from "../modules/planner/backend.js";
 import { FACTORIES } from "../modules/factories/registry.js";
 
-const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
-const orch = readFileSync(new URL("../modules/orchestration/backend.js", import.meta.url), "utf8");
+const app = readAppJs();
+const server = ["../src/server/planner.js", "../src/server/routes-missions.js"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8")).join("\n");
+const orch = ["supervisor.js", "step-runner.js"].map((f) => readFileSync(new URL(`../modules/orchestration/${f}`, import.meta.url), "utf8")).join("\n");
 
 test("planner ladder reserves time so Flash-Lite always gets a turn", () => {
   const total = 55000;

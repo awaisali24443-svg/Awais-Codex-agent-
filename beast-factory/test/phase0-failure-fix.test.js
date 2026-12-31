@@ -2,8 +2,8 @@
 // root stayed running (DONE 0), steps reset after reload; exact Task 1
 // 2/6 Design child could not claim (parallel cap/lease), preview menu blank.
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { Store, mergeStates, emptyState } from "../modules/storage/backend.js";
 import { Engine } from "../modules/missions/backend.js";
 import { runOrchestration } from "../modules/orchestration/backend.js";
@@ -12,7 +12,7 @@ import { deterministicPlan } from "../modules/planner/backend.js";
 import { FACTORIES } from "../modules/factories/registry.js";
 import { fullQaGate, executionGate } from "../modules/orchestration/better.js";
 
-const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const app = readAppJs();
 async function rootWithPlan(engine, store, objective) {
   const { mission } = engine.createMission({ factory: "main-office", title: objective.slice(0, 80), objective });
   store.update("missions", mission.id, {

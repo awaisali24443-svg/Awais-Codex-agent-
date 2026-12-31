@@ -1,6 +1,7 @@
 // Phase 0 rerun round 3: planning cycles, stale leases, write conflicts,
 // Code attempt-3 Gemini 429 / Antigravity input limit, identical cards.
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store, PostgresStore, mergeStates, emptyState } from "../modules/storage/backend.js";
@@ -10,8 +11,8 @@ import { classifyProviderError, compactPack, runNext } from "../modules/workers/
 import { runOrchestration } from "../modules/orchestration/backend.js";
 import { FACTORIES } from "../modules/factories/registry.js";
 
-const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-const serverSrc = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
+const app = readAppJs();
+const serverSrc = ["../src/server/planner.js"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8")).join("\n");
 const validPlan = JSON.stringify({ goal: "g", summary: "s", steps: [
   { title: "Scope", owner: "main-office", detail: "scope", check: "scoped" },
   { title: "Build", owner: "code", detail: "build index.html", check: "exists" },

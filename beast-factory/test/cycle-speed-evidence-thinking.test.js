@@ -1,4 +1,5 @@
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { normalizeEvidence, validateEvidence, EVIDENCE_SCHEMA } from "../modules/evidence/backend.js";
@@ -24,7 +25,7 @@ test("inline script syntax is a blocker, valid script passes", () => {
   assert.equal(good.ok, true);
 });
 test("UI: child thinking aggregates, progress bar, faster poll, open preview", () => {
-  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const app = readAppJs();
   assert.match(app, /rootMissionId === m\.id/);
   assert.match(app, /tl-bar/); assert.match(app, /think-dot/);
   assert.match(app, /elapsed/); assert.match(app, /\/preview\/\$\{esc\(a\.id\)\}/);
@@ -33,7 +34,7 @@ test("UI: child thinking aggregates, progress bar, faster poll, open preview", (
   assert.match(css, /thinkPulse/); assert.match(css, /prefers-reduced-motion/);
 });
 test("workers: schema sent, salvage wrapper, thinking mirrors to root", () => {
-  const w = readFileSync(new URL("../modules/workers/backend.js", import.meta.url), "utf8");
+  const w = ["provider-call.js", "run.js", "evidence-finish.js"].map((f) => readFileSync(new URL(`../modules/workers/${f}`, import.meta.url), "utf8")).join("\n");
   assert.match(w, /no responseSchema/);
   assert.match(w, /salvagedWrapper/);
   assert.match(w, /rootMissionId !== missionId/);

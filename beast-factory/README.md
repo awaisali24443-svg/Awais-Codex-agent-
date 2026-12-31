@@ -1,23 +1,17 @@
 # WAIS Studio — the building (engine + control room)
 10 factories, one Main Office, one maidan (website). Deterministic pipeline,
-probabilistic workers, one request = one mission. Zero dependencies, Node >= 20.
+probabilistic workers, one request = one mission. Node >= 20; one runtime
+dependency (`pg`, Postgres driver) plus Playwright as a devDependency.
 
 ## Run locally
 ```bash
 BEAST_ACCESS_KEY=choose-a-key BEAST_MOCK=1 npm start   # demo mode, no model calls
-# open http://localhost:4173  (mobile-first; sidebar switches factories)
-npm test    # 179 tests: queue/lease/resume, quota caps, gates, tenancy, auth, pipeline,
-            # skills-applied injection/rejection, one-request proof, repair 2nd request,
-            # Vercel handler/auth/SSE-replay//tmp-store,
-            # model catalogue/allowlist/precedence/one-request recording,
-            # voice command parser (EN + Roman Urdu)/settings/voice notes,
-            # real-user audit regressions (test/audit.test.js),
-            # evidence reliability (test/evidence.test.js),
-            # WhatsApp webhook/allowlist/commands/outbox (test/whatsapp.test.js) +
-            # Personal Agent poll/dedupe/409/401/key-vault (test/whatsapp-agent.test.js),
-            # Helium findings: artifact-chaining pipeline/no-self-certify + defects (test/pipeline-helium.test.js),
-            # team bus: service catalogue/routing/lifecycle/deadlock/quota/timeline (modules/team-bus/test.js),
-            # Hydrogen UI audit: tabs/mobile nav/net-error/drafts/filters (test/ui-audit-mobile.test.js)
+# open http://localhost:4173  (mobile-first; Studio/Projects/Settings tabs)
+npm test    # full suite (node --test): queue/lease/resume, quota caps, gates,
+            # auth/login gate, pipeline, skills-applied, voice, WhatsApp,
+            # team bus, UI audits, hosting adapters. Count changes as
+            # regression tests land — run it, don't trust a number here.
+            # (Baseline 488 on 2026-12-31 before that day's fix batches.)
 npm run demo  # clinic SaaS end-to-end in mock mode
 ```
 Live mode: set `GEMINI_API_KEY` (ONE global key for all factories) and drop
@@ -28,8 +22,8 @@ Settings if `BEAST_VAULT_SECRET` is set (stored AES-256-GCM encrypted, only
 a ••••last4 hint is ever shown).
 
 ## Env vars (names only)
-`PORT` · `BEAST_ACCESS_KEY` (required; without it API refuses unless
-`BEAST_ALLOW_NO_AUTH=1` local dev) · `GEMINI_API_KEY` · `BEAST_VAULT_SECRET` ·
+`PORT` · `BEAST_ACCESS_KEY` (owner login key, gate ON: required in
+production — unset = every data request refused 503, fail closed) · `GEMINI_API_KEY` · `BEAST_VAULT_SECRET` ·
 `BEAST_MOCK` · `BEAST_DATA` (JSON store path) · `DATABASE_URL`
 (Postgres — see Persistent storage below) ·
 `GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY` (optional lane
@@ -41,18 +35,29 @@ from MODEL-LANES.md checked 2026-12-24) ·
 door — see WHATSAPP-SETUP.md; unset = panel shows exactly what is missing,
 replies recorded not-configured, never fake-sent).
 
-## Layout
-- `src/config.js` lanes + 10 factory contracts · `src/db.js` JSON store + `src/pg-store.js` Postgres store
-  (Neon HTTP, zero deps) · `src/engine.js` state machine, leased idempotent
-  queue, checkpoint/resume, quota scheduler · `src/workers.js` context packs,
-  evidence validation, Gemini call, vault, mock · `src/pipeline.js` client
-  pipeline + maintenance loop · `src/whatsapp.js` WhatsApp front door
-  (Personal Agents API poll + official Cloud API webhook) · `src/server.js` auth/API/SSE/static
-- `MODULES-A-TO-Z.md` Helium's 11-module breakdown (plan only, current vs
-  target files; full modular rewrite not done) · `STRATEGY-A-TO-Z.md` strategy
-- `public/` mobile-first control room · `data/skills.json` 118 curated GitHub
-  skills + 17 mines · `src/skills.js` skills-applied selection/injection ·
-  `boilerplate/` golden SaaS template · `test/` suite
+## Layout (verified against code 2026-12-31)
+- Real code lives in small modules under `modules/<name>/` (missions,
+  workers, orchestration, pipeline, storage, evidence, models, skills,
+  voice, whatsapp, auth, auth-vault, github, planner, reliability,
+  security, supervisor, thinking, evals, antigravity, preview-deploy,
+  repo-edit, skill-loader, team-bus, factories/<slug>). Each module's
+  `backend.js` is a thin re-export shim over its small sibling files
+  (e.g. `modules/missions/{engine,lease,quota,transitions}.js`,
+  `modules/storage/{state,store,merge,pg,postgres,persist,…}.js`); the old
+  5-file `{data,backend,api,ui,test}.js` stub layout is deleted except
+  where a file is real (factory `data/api/ui/test.js`, team-bus, planner
+  and skill-loader tests).
+- `src/server.js` is the thin entry; implementation is `src/server/*`
+  (app, auth-gate, routes-*, supervisor, boot). Other `src/*.js`
+  (db/engine/models/pipeline/skills/voice/whatsapp/workers/pg-store) are
+  2-line compatibility shims re-exporting `modules/*/backend.js`;
+  `src/config.js` holds lanes + factory registry wiring.
+- `public/` mobile-first control room: `index.html` + `styles.css` +
+  ES modules in `public/app-js/` (entry `public/app-js/main.js`; there is
+  no `public/app.js` any more). `data/skills.json` curated skills catalogue
+  · `boilerplate/` golden SaaS template · `test/` suite.
+- `MODULES-A-TO-Z.md` module map (2026-12-26 plan + 2026-12-31 current-layout
+  correction at the top) · `STRATEGY-A-TO-Z.md` strategy/history.
 
 ## Skills applied + one request per complete task (Awais, 2026-12-24)
 Every mission runs WITH its factory's skills: adopted shelf markings win,
@@ -107,25 +112,32 @@ requester's next context pack. Deadlock protection: `self_loop`,
 `cycle_deadlock`, `max_depth` (4) all 409. API: `GET /api/team/services|
 status|requests`, `POST /api/team/requests[/:id/accept|complete|block|
 execute]`, `GET /api/missions/:id/timeline`, per-factory `GET
-/api/factories/:slug/services` + `POST .../request-service`; control room
-`#teamCard` shows working/waiting/blocked/idle. Honest limits: triggers
+/api/factories/:slug/services` + `POST .../request-service`. (The old
+`#teamCard` UI panel was removed in the clean-front shell; team state is
+on the mission cards/timeline.) Honest limits: triggers
 are explicit (API/UI), not autonomous mid-mission; UI click-through not
 yet browser/phone verified.
 
 ## Deploy notes
-Any free Node host works (`npm start`, platform healthcheck `/healthz` = liveness, always 200 with degraded storage disclosed; `/readyz` = readiness, 503 until state is servable). Render free tier
-was suspended for usage limits (2026-12-24); Koyeb wound down. Vercel is the
-next free host — the app is adapted for it (below) and local/Render mode is
-unchanged. Missions survive suspension: leases expire, checkpoints resume,
-quota never double-spends.
+**Live host is Railway** (long-lived Node process, `npm start`; the
+server-side supervisor tick runs there, so an open browser tab is not
+required for planning/orchestration/recovery). Set env vars in Railway
+Variables — `BEAST_ACCESS_KEY` first: the login gate is ON and production
+without it refuses every data request (503, fail closed). Platform
+healthcheck `/healthz` = liveness, always 200 with degraded storage
+disclosed; `/readyz` = readiness, 503 until state is servable. Render
+(`render.yaml`) and Vercel (below) remain optional alternative hosts.
+Missions survive restarts: leases expire, checkpoints resume, quota never
+double-spends.
 
-### Vercel (serverless)
+### Vercel (optional, serverless)
 `api/index.js` exports the same handler as `src/server.js`; `vercel.json`
 rewrites `/`, `/api/*`, `/healthz`, `/readyz` and static assets (`/styles.css`,
-`/app.js`, `/manifest.webmanifest`) to it, passing the original path as
-`?__path=`. `public/**` and `data/skills.json` are bundled via
-`includeFiles`. Function `maxDuration` is 60s (one mission = one model
-request).
+`/app-js/main.js`, `/app-js/*`, `/manifest.webmanifest`) to it, passing the
+original path as `?__path=`. `public/**` and `data/skills.json` are bundled
+via `includeFiles`. Function `maxDuration` is 60s (one mission = one model
+request). Serverless limits: no supervisor interval (tab/poll driven),
+ephemeral `/tmp` store unless `DATABASE_URL` is set.
 Steps: import the repo in Vercel (framework: Other, root = this folder),
 set env vars, deploy, open the URL and enter the access key.
 Env vars (names only): `BEAST_ACCESS_KEY` (required), `GEMINI_API_KEY`
@@ -141,8 +153,8 @@ Honest serverless limits:
   `/healthz` (`storage: json-ephemeral`) say so honestly.
 - **SSE degrades gracefully:** `/api/events` replays the run log from the
   offset, sends `event: done` with `nextOffset`, and closes instead of
-  hanging the function; the UI polls `/api/state` every 20s as the live
-  fallback (skips hidden tabs and while typing).
+  hanging the function; the UI polls `/api/state` as the live fallback
+  (2–3s while work runs, 15s in Verify, 60s idle; skips hidden tabs).
 - **One mission per request still holds**, but a model call slower than the
   function limit (60s configured; plan limits apply) fails that run — the
   lease/checkpoint design lets it resume without double quota spend.
@@ -154,7 +166,7 @@ lane default**: per-task selector on the mission form, per-factory selector
 and global selector in Settings. Changing a model immediately updates the
 "Effective now" text + model chip and toasts the new model. The factory
 page and every mission card show the effective model, RPD, source and the
-exact API ID it calls. Catalogue (`src/models.js`, 17 entries; IDs verified
+exact API ID it calls. Catalogue (`modules/models/backend.js`, 17 entries; IDs verified
 in the Google AI Studio picker 2026-12-24): Antigravity
 `antigravity-preview-09-2026` (managed sandbox agent, wired 2026-12-26 via
 the Interactions API — see below; Builder lane default, live-verified
@@ -192,7 +204,8 @@ model is used for the mission's ONE request, recorded on request + quota
 ledger, and quota charges the selected model's lane (same API model under
 two catalogue ids shares one per-model RPD). `GEMINI_MODEL_*` env overrides
 still win lane-wide when set.
-UI fix round 2 also: hash routing `#/factory/<slug>` (back/forward/
+UI fix round 2 also (historical — current shell is Studio/Projects/Settings,
+Main Office only; per-factory pages/hash routing were removed): hash routing `#/factory/<slug>` (back/forward/
 deep-link/refresh keep factory, `document.title` per factory; final round:
 bare `/`/empty or invalid hash renders Main Office and canonicalizes via
 `replaceState` to `#/factory/main-office` without breaking deep links,
@@ -207,7 +220,7 @@ active state, 52px tap targets, `aria-pressed`), readable quota bars
 ## Voice A-to-Z (Awais, 2026-12-24)
 Browser-native, zero quota: dictation into the task box (Urdu ur-PK /
 English en-US toggle, live transcript, edit before submit), spoken commands
-parsed deterministically in code (`src/voice.js`, English + Roman Urdu:
+parsed deterministically in code (`modules/voice/backend.js`, English + Roman Urdu:
 "open Code Factory", "Research factory kholo", "create task …",
 "task banao …", "run task", "agla task chalao", "status batao",
 "awaz band karo") with recognized command + action shown, unknown commands
@@ -219,7 +232,7 @@ browser recognition only — **transcription never burns model quota**.
 Honest limits: speech recognition availability varies by browser (best in
 Chrome/Edge; unsupported browsers get a disabled button with the reason,
 typing always works), mic permission denial is messaged plainly, and on
-Vercel voice-note audio lives in the ephemeral store until
+On serverless/ephemeral storage voice-note audio lives in the ephemeral store until
 `DATABASE_URL` (Postgres) is set.
 
 ## Real-user audit + fix loop (2026-12-24)
@@ -243,26 +256,27 @@ blocked/failed status badges, voice-note dataUrl validation (stored-XSS
 shape rejected), junk skill-state records, invalid-JSON/body-size handling,
 corrupt store recovery, quota day in Asia/Karachi, ephemeral-storage
 banner in UI, model used-today counters, favicon/manifest icons +
-vercel.json rewrites for them, mobile overflow/tap-target/focus CSS.
+host rewrites for them, mobile overflow/tap-target/focus CSS.
 Boundaries unchanged: one global key, per-factory key UI inactive, no
 fake features. Live-verified 2026-12-24: Helium + 3.5 Flash Lite work on
 the free key; Hydrogen 503/timeout and Gemma 4 31B 503x2 observed (defaults
 moved, both still selectable). Still honestly untestable locally: real
 microphone/speech in Awais's browser, free-quota behaviour of 3.8/3.6
-Flash, Vercel cold-start state reset when `DATABASE_URL` is unset.
+Flash, serverless cold-start state reset when `DATABASE_URL` is unset.
 
 ## Persistent storage — Postgres via DATABASE_URL (2026-12-26)
-Set `DATABASE_URL` and the whole state document (missions, quota ledger,
-settings, skill markings, voice notes) lives in Postgres, surviving Vercel
-cold starts and redeploys. Driver is picked by host: `*.neon.tech` uses
-Neon's serverless HTTP API; every other Postgres (Supabase pooler/direct
-included) uses the real `pg` driver (`npm install` installs it; Vercel
-installCommand does the same). Connection string is never logged — errors
+Set `DATABASE_URL` and state (missions, quota ledger, settings, skill
+markings, voice notes) lives in Postgres, surviving restarts/redeploys on
+Railway (live) or cold starts on serverless. Driver is picked by host:
+`*.neon.tech` uses Neon's serverless HTTP API; every other Postgres
+(Supabase pooler/direct included) uses the real `pg` driver (the one
+runtime dependency in `package.json`). Connection string is never logged — errors
 are redacted. `/api/state` reports `server.storageDriver` (`pg`|`neon-http`).
 - **Setup (Supabase or Neon free):** create a project, copy its Postgres
   connection string (Supabase: `postgresql://postgres.<ref>:<pass>@aws-0-<region>.pooler.supabase.com:6543/postgres`;
   Neon: `postgresql://user:pass@ep-….neon.tech/db?sslmode=require`), set
-  it as `DATABASE_URL` in Vercel env (Production), redeploy. The
+  it as `DATABASE_URL` in the host env (Railway Variables on the live
+  deploy), redeploy/restart. The
   `beast_store(key, value jsonb, version, updated_at)` table is auto-created
   on first request; `/healthz` then reports `storage: "postgres"`.
 - **Migration:** none needed for a fresh start — first boot seeds an empty
@@ -331,7 +345,7 @@ message id, replies quoted, non-text gets an honest text-only reply,
 Agent only messages its creator (no allowlist needed); agent chats are
 NOT end-to-end encrypted. Background trigger: parent Muse cron calls the
 poll endpoint every minute; UI auto-poll chains it while the page is open
-(25s long-poll fits Vercel's 60s limit). Setup steps in WHATSAPP-SETUP.md.
+(25s long-poll; on optional Vercel hosting it fits the 60s function limit). Setup steps in WHATSAPP-SETUP.md.
 **Cloud API route alongside:** Official WhatsApp Business Cloud API — no QR/linked-device bridge
 (number-ban risk, documented in WHATSAPP-SETUP.md). Built without Awais's
 number/token: `GET/POST /api/whatsapp/webhook` (hub challenge against

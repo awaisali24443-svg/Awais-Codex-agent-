@@ -2,8 +2,8 @@
 // API only — no live calls. One background interaction = one request;
 // polling/resume never spends quota or increments requestCount.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { Store } from "../src/db.js";
 import { Engine } from "../src/engine.js";
 import { runNext, pollAntigravityMission, interactionState, interactionOutputText, summarizeSteps } from "../src/workers.js";
@@ -154,7 +154,7 @@ test("antigravity: HTTP poll/files routes, login required, UI markers", async ()
     assert.equal(await res.text(), "sandbox-files");
     assert.match(res.headers.get("content-disposition"), /attachment/);
   } finally { server.close(); }
-  const ui = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const ui = readAppJs();
   // Clean front: no model/lane picker naming the sandbox agent; the card
   // still offers poll/files with the no-extra-request honesty.
   for (const marker of ["data-poll", "data-files", "Sandbox files",

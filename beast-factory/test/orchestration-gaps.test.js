@@ -65,7 +65,7 @@ test("gaps e2e: approval interrupt blocks deploy step until approved", async () 
   const r = await runOrchestration(engine, mission.id, { runMission, env: { BEAST_MOCK: "1" } });
   assert.equal(r.state, "awaiting_approval", r.detail);
   const stepN = store.get("missions", mission.id).orchestration.steps.find((s) => s.requiresApproval).n;
-  assert.equal(approveOrchestrationStep(engine, mission.id, stepN).ok, true);
+  assert.equal(approveOrchestrationStep(engine, mission.id, stepN, "approve").ok, true);
   const r2 = await runOrchestration(engine, mission.id, { runMission, env: { BEAST_MOCK: "1" } });
   assert.equal(r2.ok, true, r2.detail);
   const after = store.get("missions", mission.id);

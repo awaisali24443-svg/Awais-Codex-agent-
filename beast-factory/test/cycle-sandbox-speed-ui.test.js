@@ -1,11 +1,12 @@
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { liveThinkingWriter } from "../modules/workers/backend.js";
 import { previewAssert } from "../modules/orchestration/better.js";
 
 test("thinking writer: no forced flush, throttled (DB quota)", () => {
-  const src = readFileSync(new URL("../modules/workers/backend.js", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../modules/workers/provider-call.js", import.meta.url), "utf8");
   const writer = src.slice(src.indexOf("liveThinkingWriter"), src.indexOf("mockEvidence"));
   assert.doesNotMatch(writer, /\.flush\(/, "thinking tick must not force whole-document DB write");
   let updates = 0;
@@ -16,7 +17,7 @@ test("thinking writer: no forced flush, throttled (DB quota)", () => {
 });
 
 test("sandbox poll: adaptive interval, persist throttled, lease heartbeat rare", () => {
-  const src = readFileSync(new URL("../modules/workers/backend.js", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../modules/workers/poll.js", import.meta.url), "utf8");
   assert.match(src, /age < 30000 \? 1500/, "fast early poll");
   assert.match(src, /lastPersistAt >= 15000/, "progress persist throttled");
   assert.match(src, /expiresAt - Date\.now\(\) < 10000/, "heartbeat only near lease expiry");
@@ -36,7 +37,7 @@ test("QA: broken in-page anchor + missing meta description caught", () => {
 });
 
 test("UI: sandbox progress in plain words with last-check time", () => {
-  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const js = readAppJs();
   assert.match(js, /checked \$\{st\.progress\.polls/);
   assert.doesNotMatch(js, /· polls \$\{st\.progress/);
 });

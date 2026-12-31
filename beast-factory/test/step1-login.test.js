@@ -2,6 +2,7 @@
 // login — reads and downloads included, not just mutations. WhatsApp
 // webhook keeps its own HMAC + sender-allowlist check (fail closed).
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -148,7 +149,7 @@ test("step1: WhatsApp webhook — signature + sender allowlist, no session neede
 });
 
 test("step1: UI wiring — login form, 401 shows login, key never stored", () => {
-  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const js = readAppJs();
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
   assert.ok(html.includes('id="loginForm"') && html.includes('id="logoutBtn"'));
   assert.ok(js.includes('api("/api/auth/login"') && js.includes("showLogin"));

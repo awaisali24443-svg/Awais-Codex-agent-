@@ -1,4 +1,5 @@
 import test from "node:test"; import assert from "node:assert/strict";
+import { readAppJs } from "./app-js-source.js";
 import { selectPrimaryArtifact } from "../modules/orchestration/backend.js";
 import { fullQaGate } from "../modules/orchestration/better.js";
 import fs from "node:fs";
@@ -15,11 +16,11 @@ test("QA gate blocks test-report-as-landing and stub", () => {
   assert.equal(fullQaGate([{name:"index.html",content:page(500)}],"Build a landing page").ok,true);
 });
 test("UI pins refs, auto-runs queued, elapsed persists, download toast", () => {
-  const app=fs.readFileSync(new URL("../public/app.js",import.meta.url),"utf8");
+  const app=readAppJs();
   assert.match(app,/refIds\.has\(x\.id\)/); assert.match(app,/m\.status === "queued" && m\.plan/);
   assert.match(app,/o\.finishedAt/); assert.match(app,/Downloaded \$\{fileName\} \(\$\{body\.length\} bytes\)/);
   assert.match(app,/liveThinking\?\.live\) \? 2000/);
-  const orch=fs.readFileSync(new URL("../modules/orchestration/backend.js",import.meta.url),"utf8");
+  const orch=fs.readFileSync(new URL("../modules/orchestration/step-runner.js",import.meta.url),"utf8")+fs.readFileSync(new URL("../modules/orchestration/supervisor.js",import.meta.url),"utf8");
   assert.match(orch,/qa.*-report\.html|report\.html/); assert.match(orch,/gateFailed/);
-  assert.match(orch,/root\.orchestration\?\.startedAt/);
+  assert.match(orch,/prior\?\.startedAt/);
 });

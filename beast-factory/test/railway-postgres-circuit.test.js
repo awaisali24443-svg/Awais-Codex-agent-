@@ -3,6 +3,7 @@
 // breaker, serve disclosed fallback, pause before claim/quota spend, and
 // recover/merge automatically. Fake pg only — no network/secrets.
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -152,8 +153,8 @@ test("server degraded: health 200, state serves, run-next storage_wait, tick pau
 });
 
 test("Railway fallback + UI storage pause are wired", () => {
-  const server = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
-  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const server = ["../src/server/storage-health.js", "../src/server/supervisor.js"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8")).join("\n");
+  const app = readAppJs();
   assert.match(server, /Fallback snapshot on EVERY Postgres deployment/);
   assert.match(server, /reason: "storage_wait"/);
   assert.match(app, /state\.server\?\.storageDegraded/);

@@ -3,6 +3,7 @@
 // poll cap + base/graph validation, catalogue split, bounded auto-QA
 // team trigger, store growth metrics. Fake fetch only, fake key shapes.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
@@ -230,7 +231,7 @@ test("hardening2-6: /api/catalogue cacheable; light state excludes skills, measu
     const saved = Buffer.byteLength(fullText) - Buffer.byteLength(lightText);
     assert.ok(saved > 10_000, `light poll saves ${saved} bytes (full ${Buffer.byteLength(fullText)}, light ${Buffer.byteLength(lightText)}, catalogue ${Buffer.byteLength(catText)} once)`);
   } finally { app.close(); }
-  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const js = readAppJs();
   // Clean front needs no catalogue (no skills/model/lane pages): the UI
   // polls light state only. The catalogue endpoint above stays cacheable
   // for API consumers; light state still excludes the skills bulk.

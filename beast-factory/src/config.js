@@ -14,5 +14,3 @@ export const LANES = {
 
 // FACTORIES: each worker owns modules/factories/<slug>/ (data/backend/api/ui/test);
 // registry.js composes them. LANES stay shared core here.
-
-export const modelForLane = (lane, env = process.env) => env[LANES[lane]?.envModel] || LANES[lane]?.defaultModel;

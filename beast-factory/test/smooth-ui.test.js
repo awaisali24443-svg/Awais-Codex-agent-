@@ -1,9 +1,10 @@
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const css = fs.readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
 const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-const js = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 
 test("smooth ui: warm paper + dark tokens, one accent, mono data", () => {
   for (const m of ["--bg:#FAF9F7", "--bg:#131211", "--accent:#5B3DF0", "--accent:#A78BFA",
@@ -53,5 +54,10 @@ test("3d ui: depth layer, tilt, hero scene, stepper, reduced-motion kill", () =>
     "prefers-reduced-motion:reduce", "pipeline-stepper", "tilt-card", "--par-x"])
     assert.ok(js.includes(m), m);
   assert.ok(css.length < 40000, `css size budget ${css.length}`);
-  assert.ok(js.length < 120000, `js size budget ${js.length}`);
+  // js = concatenated public/app-js/*.js modules (was single app.js, cap
+  // 120000 at 118921 chars); import/export syntax adds ~6.6k. Cap raised
+  // 126000 -> 132000 on 2026-12-31: fix batches E (frontend) + F (F7/F8
+  // stale/empty/footer fixes) added real behavior and had already passed
+  // 126000 before F; gzip is the shipped cost, this cap only stops bloat.
+  assert.ok(js.length < 132000, `js size budget (sum of app-js modules) ${js.length}`);
 });

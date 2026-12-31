@@ -3,12 +3,13 @@
 // specialist rename, English UI + plain lane labels, Ready badge,
 // model picker note once, distinct stepper labels. No access key.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-const js = fs.readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 const config = fs.readFileSync(new URL("../src/config.js", import.meta.url), "utf8");
-const wa = fs.readFileSync(new URL("../modules/whatsapp/backend.js", import.meta.url), "utf8");
+const wa = fs.readFileSync(new URL("../modules/whatsapp/panel.js", import.meta.url), "utf8");
 
 function extractFn(name) {
   const start = js.indexOf(`function ${name}(`);

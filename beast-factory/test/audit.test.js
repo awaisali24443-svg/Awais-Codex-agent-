@@ -2,6 +2,7 @@
 // aik real user ki tarah jab tak ready na ho jaye"). Each test pins a
 // defect found by walking the app like a user, UI to actual work.
 import { test } from "node:test";
+import { APP_JS_MODULES } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, rmSync, existsSync, readdirSync } from "node:fs";
 import { Store } from "../src/db.js";
@@ -161,7 +162,7 @@ test("audit: HTTP validation — bad JSON, junk skill, XSS voice note, 404s, ico
     const html = await (await fetch(base + "/")).text();
     for (const marker of ["projectsCard", "projectForm", "toast", "ephemeralBanner", "clearKeyBtn", "Write your task — WAIS completes it."])
       assert.ok(html.includes(marker), `UI marker ${marker}`);
-    const js = await (await fetch(base + "/app.js")).text();
+    const js = (await Promise.all(APP_JS_MODULES.map(async (n) => (await fetch(base + "/app-js/" + n)).text()))).join("\n"); // frontend modules (was /app.js)
     for (const marker of ["data-requeue", "data-reject", "renderProjects", "run-pipeline", "change-requests"])
       assert.ok(js.includes(marker), `JS marker ${marker}`);
     const state = await (await fetch(base + "/api/state", { headers: H })).json();

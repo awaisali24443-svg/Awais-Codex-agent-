@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
@@ -7,8 +8,8 @@ import { archiveStaleRoots, selectSupervisorCandidate, isStaleSandbox } from "..
 import { runOrchestration } from "../modules/orchestration/backend.js";
 import { createApp } from "../src/server.js";
 
-const appJs = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
-const serverJs = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
+const appJs = readAppJs();
+const serverJs = ["../src/server/supervisor.js", "../src/server/routes-missions.js", "../src/server/boot.js"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8")).join("\n");
 
 test("supervisor: stale old roots archived, fresh root kept and selected first", () => {
   const store = new Store(null), engine = new Engine(store), now = Date.now();

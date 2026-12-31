@@ -1,10 +1,12 @@
 # WAIS Studio — Strategy A to Z (har step)
 
-Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: https://beast-factory.vercel.app
+Owner: Awais Ali. Commander/PA: WAIS (Main Office). Live: Railway (long-lived process; Vercel is an optional serverless alternative, not the live host)
 App code: `~/workspace/beast-factory-app/` · System files: `~/workspace/beast-system/`
-Last updated: 2026-12-26 (Fix 1-4 live/code, Helium findings + modules + factory modules + team bus + Hydrogen UI overhaul adopted locally 148/148 — deploy parent ke paas; MODULES-A-TO-Z.md). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
+Last updated: 2026-12-31 (correction note below; dated entries under it are history as of their dates). Har step ke saath status: ✅ done/live-verified · 🔄 chal raha hai · ⏳ baqi · 🔒 boundary (nahi hoga).
 
-> **Step 1 login (2026-12-30, Awais order — 2026-12-28 access-key removal ulta):** Server har data request bina login refuse karta hai (state/projects read, download/bundle, preview/app, settings, GitHub push, agent poll — sirf mutations nahi). `BEAST_ACCESS_KEY` Vercel env (Production + Preview) mein lazmi hai; production mein unset = fail closed 503, kabhi silently open nahi. Session = HttpOnly HMAC cookie 7 din, key rotate = sab sessions khatam, login guessing 10/min/IP rate-limit. WhatsApp webhook session se exempt hai lekin apni HMAC signature + sender allowlist par fail-closed hai. Push se pehle Vercel mein nayi key set karna lazmi hai warna Awais khud lock ho jayega. 🔄 local code+tests, push/live verify baqi.
+> **Correction (2026-12-31):** Live host Railway hai (supervisor tick wahan chalta hai); Vercel/Render optional alternatives hain — neeche purani entries mein "Vercel live/env" us waqt ki baat hai. Frontend ab `public/app-js/main.js` ES modules hai (`public/app.js` deleted, ESM cutover done). Backend chhote modules `modules/<name>/` mein hai, `backend.js` files re-export shims hain, purana 5-file stub layout deleted hai. Test baseline 2026-12-31 fix batches se pehle 488 tha; neeche ke counts apni date ke hain.
+>
+> **Step 1 login (2026-12-30, Awais order — 2026-12-28 access-key removal ulta):** Login gate ON hai. Server har data request bina login refuse karta hai (state/projects read, download/bundle, preview/app, settings, GitHub push, agent poll — sirf mutations nahi). `BEAST_ACCESS_KEY` host env mein lazmi hai (live: Railway Variables); production mein unset = fail closed 503, kabhi silently open nahi. Session = HttpOnly HMAC cookie 7 din, key rotate = sab sessions khatam, login guessing rate-limit. WhatsApp webhook session se exempt hai lekin apni HMAC signature + sender allowlist par fail-closed hai.
 
 ---
 
@@ -577,7 +579,9 @@ behind hero only, z-index -1/-2, pointer-events none), >=44px targets
 unchanged, zero layout transitions test-enforced, CSS/JS size budgets
 in tests. Look verdict is Awais's phone check — not claimed here.
 
-## Access key removed — open access (2026-12-28, owner decision)
+## Access key removed — open access (2026-12-28, owner decision) — SUPERSEDED 2026-12-30
+> Historical only: Step 1 login (top of this file) reversed this. The
+> `BEAST_ACCESS_KEY` gate is ON; do not treat the URL as open access.
 Awais ordered "access key mukammal remove karo" AFTER an explicit risk
 warning (anyone with the link can use Gemini quota, create projects,
 and trigger Push to GitHub into his account) and confirmed again

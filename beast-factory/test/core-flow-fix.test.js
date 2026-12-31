@@ -1,6 +1,6 @@
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
 import { Engine } from "../modules/missions/backend.js";
 import { registerArtifact, publicArtifact, validateEvidence, salvageArtifactBodies } from "../modules/evidence/backend.js";
@@ -9,7 +9,7 @@ import { runMission } from "../modules/workers/backend.js";
 import { createApp } from "../src/server.js";
 
 const HTML = `<!doctype html><html><head><title>Noor Coffee</title></head><body><h1>Noor Coffee</h1>${"<p>menu</p>".repeat(120)}</body></html>`;
-const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 const tmpStore = () => new Store(`/tmp/wais-core-${Date.now()}-${Math.random()}.json`);
 async function serve(opts = {}) {
   const store = opts.store || tmpStore();

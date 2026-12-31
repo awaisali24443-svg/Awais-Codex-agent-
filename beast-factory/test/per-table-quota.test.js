@@ -1,4 +1,5 @@
 import test from "node:test"; import assert from "node:assert/strict";
+import { readAppJs } from "./app-js-source.js";
 import { readFileSync } from "node:fs";
 import { shadowSync, deletedRecords, parityReport } from "../modules/storage/per-table.js";
 import { emptyState, NeonStore } from "../modules/storage/backend.js";
@@ -33,12 +34,12 @@ test("per-table quota: pruned records deleted from shadow, parity counts extras"
 });
 
 test("per-table quota: failed shadow keeps shadowBase so diff retries", async () => {
-  const src = readFileSync(new URL("../modules/storage/backend.js", import.meta.url), "utf8");
+  const src = readFileSync(new URL("../modules/storage/persist.js", import.meta.url), "utf8");
   assert.match(src, /this\.shadowBase \?\? this\.base/);
   assert.match(src, /this\.shadowBase = snapshot; this\.shadowError = null/);
   // defaults: refresh version-check throttled 4s, save burst coalesced 800ms
   const s = new NeonStore("postgres://u:p@host/db", { fetchImpl: async () => { throw new Error("x"); } });
   assert.equal(s.refreshTtlMs, 4000); assert.equal(s.coalesceMs, 800);
-  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const app = readAppJs();
   assert.match(app, /liveThinking\?\.live\) \? 2000/); // thinking poll 2s, mobile-data friendly
 });

@@ -1,6 +1,7 @@
 // Audit P0/P1 regressions (2026-12-28). Auth NOT re-added (owner decision;
 // risk noted in STRATEGY). No live calls: mock/fake fetch only.
 import { test } from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store, mergeStates, emptyState } from "../modules/storage/backend.js";
@@ -14,10 +15,10 @@ import { registryStatus } from "../modules/skill-loader/backend.js";
 import { createApp } from "../src/server.js";
 
 const HTML = `<!doctype html><html><body><h1>Shop</h1>${"<p>x</p>".repeat(60)}</body></html>`;
-const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
-const serverSrc = readFileSync(new URL("../src/server.js", import.meta.url), "utf8");
+const serverSrc = ["../src/server/http-helpers.js", "../src/server/routes-whatsapp.js"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8")).join("\n");
 const tmpStore = () => new Store(null);
 async function serve(opts = {}) {
   const store = opts.store || tmpStore();

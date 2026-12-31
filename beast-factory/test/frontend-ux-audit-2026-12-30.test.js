@@ -3,13 +3,14 @@
 // Latest pill, empty/search states, voice dead-button reasons,
 // two-tap key clears, tab roles, toast alert role.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createApp } from "../src/server.js";
 import { Store } from "../src/db.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
 
 test("ux-audit: WhatsApp config visible+honest in Settings, wired to real endpoints", () => {

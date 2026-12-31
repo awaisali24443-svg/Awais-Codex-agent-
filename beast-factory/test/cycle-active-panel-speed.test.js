@@ -1,9 +1,10 @@
 // Cycle UI/speed audit 2026-12-30 (2): active-panel render, load
 // coalescing, filter debounce, card content-visibility, light-poll trim.
 import test from "node:test"; import assert from "node:assert";
+import { readAppJs } from "./app-js-source.js";
 import { readFileSync } from "node:fs";
 import { createApp } from "../src/server.js";
-const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const app = readAppJs();
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
 
 test("light poll drops per-mission effectiveModel, full state keeps it", async () => {

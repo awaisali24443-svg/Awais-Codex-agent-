@@ -1,6 +1,6 @@
 // M1 Identity & Secrets Vault — per-cipher random salt v2 (repo fix kept;
 // AI Studio static-salt copy NOT adopted). Legacy ciphers still decrypt.
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:crypto";
 // ---- vault (global key only; per-factory keys are an INACTIVE phase) -----
 // Per-cipher random salt (Helium defect fix 2026-12-26: static salt).
 // New format v2.<salt>.<iv>.<tag>.<enc>; legacy 3-part ciphers (static
@@ -29,11 +29,4 @@ export function resolveApiKey(store, env = process.env) {
     try { return { key: decryptSecret(cipher, env.BEAST_VAULT_SECRET), source: "vault" }; } catch { return { key: null, source: "vault-error" }; }
   }
   return { key: null, source: "none" };
-}
-
-
-export function accessKeyOk(given, required) {
-  if (!required || !given) return false;
-  const a = Buffer.from(String(given)), b = Buffer.from(String(required));
-  return a.length === b.length && timingSafeEqual(a, b);
 }

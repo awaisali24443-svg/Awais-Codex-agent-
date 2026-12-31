@@ -1,5 +1,6 @@
 // Fix-all round (ChatGPT real-code audit BF-01..BF-14) regression tests.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { Store, mergeStates, emptyState } from "../modules/storage/backend.js";
 import { Engine } from "../modules/missions/backend.js";
@@ -119,8 +120,7 @@ test("BF-11 artifact registry versioned hash parent + download endpoint", async 
 });
 
 test("BF-13/14 factory descriptor integrated, safeUrl, caps", async () => {
-  const { readFileSync } = await import("node:fs");
-  const appJs = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const appJs = readAppJs();
   // Clean front: no specialist panel / skills page to load; every URL
   // rendered into href still goes through safeUrl (https only).
   assert.ok(!appJs.includes("loadFactoryPanel"), "no specialist panel on clean front");

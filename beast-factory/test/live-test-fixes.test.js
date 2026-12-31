@@ -1,6 +1,7 @@
 // Live-test blockers 2026-12-27: Security 503 recovery button missing,
 // Settings had no GitHub section, no Push to GitHub control in project UI.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
@@ -120,7 +121,7 @@ test("settings + project UI: githubConfigured surfaces in /api/state; Push butto
   } finally { server.close(); }
 
   const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-  const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const js = readAppJs();
   // Clean front: Settings is the per-agent API keys page; GitHub state
   // surfaces only where it gates the Push button (Projects).
   assert.ok(!html.includes('id="githubState"') && !html.includes("GitHub token settings"), "no Settings GitHub section");

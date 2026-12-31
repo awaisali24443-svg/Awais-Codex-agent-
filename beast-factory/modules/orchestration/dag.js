@@ -1,0 +1,88 @@
+// Split mechanically from backend.js/gaps.js (modularization M6, zero behavior change).
+// Effort scaling and plan -> DAG construction.
+
+import { cap, ORCH_CAPS } from "./shared.js";
+import { requiresApproval } from "./contracts.js";
+import { fileGlobsFor } from "./leases.js";
+
+// ---- P1 effort scaling ------------------------------------------------------
+export function classifyEffort(objective = "", plan = null) {
+  const text = `${objective} ${(plan?.steps || []).map((s) => s.title).join(" ")}`;
+  const steps = plan?.steps?.length || 0;
+  const complex = /\b(saas|payment|auth|login|database|multi|dashboard|ecommerce|billing|security)\b/i.test(text) || steps >= 7;
+  const trivial = steps <= 2 && !/\b(build|app|website|system)\b/i.test(text);
+  return trivial ? { tier: "trivial", maxParallel: 1, maxModelCalls: 6, qa: false }
+    : complex ? { tier: "complex", maxParallel: 3, maxModelCalls: 25, qa: true, security: true }
+    : { tier: "standard", maxParallel: 2, maxModelCalls: 15, qa: true };
+}
+
+const PARALLEL_OWNERS = new Set(["research", "design", "study", "architect"]);
+
+// ---- plan -> DAG -----------------------------------------------------------
+// Dependencies: explicit step.dependsOn (1-based step numbers from the
+// planner) wins. Otherwise sequential, EXCEPT consecutive independent
+// research/design/study/architect steps with different owners, which form
+// a parallel wave (they consume the brief, not each other's output).
+// A QA cross-check step is appended when the plan has none (another agent
+// must check the lead's work), Security too for sensitive objectives.
+export function buildDag(plan, objective = "") {
+  const raw = (Array.isArray(plan?.steps) ? plan.steps : []).slice(0, ORCH_CAPS.maxSteps);
+  const steps = raw.map((s, i) => ({
+    n: i + 1, title: cap(s.title, 160) || `Step ${i + 1}`, owner: s.owner || "main-office",
+    detail: cap(s.detail, 1200), check: cap(s.check, 500),
+    dependsOn: Array.isArray(s.dependsOn)
+      ? [...new Set(s.dependsOn.map(Number).filter((d) => d >= 1 && d < i + 1))]
+      : null,
+    status: "pending", attempts: 0, childMissionId: null, summary: null,
+    error: null, loadedSkills: [], startedAt: null, finishedAt: null,
+  }));
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i].dependsOn) continue;
+    if (i === 0) { steps[i].dependsOn = []; continue; }
+    const prev = steps[i - 1], cur = steps[i];
+    const parallel = PARALLEL_OWNERS.has(cur.owner) && PARALLEL_OWNERS.has(prev.owner)
+      && cur.owner !== prev.owner
+      && !/\b(build|implement|code|verify|check|report|deploy|fix)\b/i.test(`${cur.title} ${prev.title}`);
+    cur.dependsOn = parallel ? [...prev.dependsOn] : [prev.n];
+  }
+  // Speed: QA and Security are read-only gates over the SAME build —
+  // they must not queue behind each other (planner lists them
+  // sequentially, which added a whole model call of wall time).
+  // Rewire each gate to depend on the last build/writer step before it,
+  // and a final Main Office report to depend on every specialist step.
+  const isGate = (x) => ["qa", "security"].includes(x.owner);
+  steps.forEach((st, i) => {
+    if (isGate(st)) {
+      const build = [...steps.slice(0, i)].reverse().find((x) => !isGate(x) && x.owner !== "main-office");
+      if (build) st.dependsOn = [build.n];
+    }
+    if (st.owner === "main-office" && i > 0)
+      st.dependsOn = steps.slice(0, i).filter((x) => x.owner !== "main-office").map((x) => x.n);
+  });
+  for (const st of steps) { st.fileGlobs = fileGlobsFor(st); st.requiresApproval = requiresApproval(st); st.approved = false; }
+  const sensitive = /\b(password|payment|bank|login|auth|secret|personal data|cnic|nic)\b/i.test(String(objective));
+  const hasQa = steps.some((s) => s.owner === "qa");
+  const hasSecurity = steps.some((s) => s.owner === "security");
+  const lead = steps.find((s) => s.owner !== "main-office")?.owner;
+  if (!hasQa && lead && lead !== "qa" && steps.length < ORCH_CAPS.maxSteps) {
+    steps.push({ n: steps.length + 1, title: "Independent QA cross-check", owner: "qa",
+      detail: "QA checks the other agents' deliverables against the plan checks: run/observe what was built, name every defect exactly. Pass only with observable evidence.",
+      check: "Every plan check passes with evidence, or defects are named for repair.",
+      dependsOn: steps.filter((s) => s.owner !== "main-office").map((s) => s.n),
+      status: "pending", attempts: 0, childMissionId: null, summary: null, error: null,
+      loadedSkills: [], startedAt: null, finishedAt: null, gate: "qa",
+      fileGlobs: [], requiresApproval: false, approved: false });
+  }
+  if (sensitive && !hasSecurity && steps.length < ORCH_CAPS.maxSteps) {
+    steps.push({ n: steps.length + 1, title: "Security cross-check", owner: "security",
+      detail: "Security reviews the deliverables for exposed secrets, unsafe inputs and personal-data leaks. Name every finding exactly.",
+      check: "No secret or personal value exposed; findings named or explicitly none.",
+      dependsOn: steps.filter((s) => s.owner !== "main-office" && s.owner !== "qa").map((s) => s.n),
+      status: "pending", attempts: 0, childMissionId: null, summary: null, error: null,
+      loadedSkills: [], startedAt: null, finishedAt: null, gate: "security",
+      fileGlobs: [], requiresApproval: false, approved: false });
+  }
+  return steps;
+}
+export const readySteps = (steps) => steps.filter((s) =>
+  s.status === "pending" && s.dependsOn.every((d) => steps[d - 1]?.status === "done"));

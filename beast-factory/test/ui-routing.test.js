@@ -2,10 +2,10 @@
 // bare "/" must render Main Office with canonical #/factory/main-office,
 // and skills search must not leak across factory switches.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 
-const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 
 // Extract a top-level function from the browser bundle and run it for real.
 function extract(name, sandbox = {}) {

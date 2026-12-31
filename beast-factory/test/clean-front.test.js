@@ -5,6 +5,7 @@
 // skill-loader registry/routing/sanitize/no-exec, loadedSkills hook;
 // preview modal = sandboxed iframe + download, no public preview link.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createApp } from "../src/server.js";
@@ -23,7 +24,7 @@ import {
 } from "../modules/skill-loader/backend.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
 
 async function serve(env = { BEAST_MOCK: "1", BEAST_VAULT_SECRET: "vault-secret" }, fetchImpl) {

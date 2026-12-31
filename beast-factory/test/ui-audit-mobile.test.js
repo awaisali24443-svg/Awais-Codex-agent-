@@ -2,13 +2,14 @@
 // tabs/mobile nav instead of scroll wall, net-error != login, drafts,
 // filters, copy/show-hide, voice lifecycle, double-tap guards.
 import test from "node:test";
+import { APP_JS_MODULES, readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createApp } from "../src/server.js";
 import { Store } from "../src/db.js";
 
 const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
-const js = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+const js = readAppJs();
 const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
 
 test("ui-audit: simple main UI, menu tabs, net-error, filters, labels, no dead controls", () => {
@@ -69,7 +70,7 @@ test("ui-audit: boot smoke — HTML markers served, login required", async () =>
     const page = await (await fetch(base + "/")).text();
     for (const m of ["mobileNav", "netError", "boardFilter", "agentKeys", "previewModal"])
       assert.ok(page.includes(m), `served marker ${m}`);
-    const appJs = await (await fetch(base + "/app.js")).text();
+    const appJs = (await Promise.all(APP_JS_MODULES.map(async (n) => (await fetch(base + "/app-js/" + n)).text()))).join("\n"); // frontend modules (was /app.js)
     assert.ok(appJs.includes("setActiveTab") && appJs.includes("showNetError"));
     const cssRes = await fetch(base + "/styles.css");
     assert.equal(cssRes.status, 200);

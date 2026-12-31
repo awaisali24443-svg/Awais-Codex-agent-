@@ -5,6 +5,10 @@
 // Fallback: fetch fail / rate-limit -> keep existing cache if present,
 // otherwise skip + flag in the registry. Never crashes on a single entry.
 // Usage: node scripts/ingest-skills.mjs [path-to-source-list.md]
+// Test/ops overrides (defaults unchanged): INGEST_SKILLS_SOURCE,
+// INGEST_SKILLS_REGISTRY, INGEST_SKILLS_DIR. A missing/unreadable/empty
+// source ABORTS non-zero and leaves the existing registry untouched —
+// it must never wipe data/skills_registry.json and exit 0.
 import { readFile, writeFile, mkdir, access } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,9 +16,15 @@ import { fileURLToPath } from "node:url";
 const APP_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCE = process.argv[2]
   ? resolve(process.argv[2])
-  : resolve(APP_ROOT, "../user/files/Github_Orchestration_Skills_100plus.md");
-const SKILLS_DIR = join(APP_ROOT, "skills");
-const REGISTRY_PATH = join(APP_ROOT, "data", "skills_registry.json");
+  : process.env.INGEST_SKILLS_SOURCE
+    ? resolve(process.env.INGEST_SKILLS_SOURCE)
+    : resolve(APP_ROOT, "../user/files/Github_Orchestration_Skills_100plus.md");
+const SKILLS_DIR = process.env.INGEST_SKILLS_DIR
+  ? resolve(process.env.INGEST_SKILLS_DIR)
+  : join(APP_ROOT, "skills");
+const REGISTRY_PATH = process.env.INGEST_SKILLS_REGISTRY
+  ? resolve(process.env.INGEST_SKILLS_REGISTRY)
+  : join(APP_ROOT, "data", "skills_registry.json");
 
 // Curated orchestration core (~25 of 152): supervisor/orchestrate,
 // plan-delegate, parallel dispatch, subagent-driven, handoff/multi-agent
@@ -124,11 +134,18 @@ export function parseFrontmatter(md) {
 const exists = async (p) => { try { await access(p); return true; } catch { return false; } };
 
 async function main() {
+  // Validate the source BEFORE creating/writing anything: a missing,
+  // unreadable or empty source aborts (caller exits non-zero) with the
+  // existing registry byte-for-byte untouched.
+  let rows;
+  try { rows = parseSourceList(await readFile(SOURCE, "utf8")); }
+  catch (e) { throw new Error(`source list unreadable (${SOURCE}): ${e.message} — registry left untouched`); }
+  if (!rows.length)
+    throw new Error(`source list empty / no skill rows parsed (${SOURCE}) — registry left untouched`);
+  if (!CURATED.some((want) => rows.some((r) => r.url.includes(want.match))))
+    throw new Error(`source list has ${rows.length} row(s) but none match the curated set (${SOURCE}) — registry left untouched`);
   await mkdir(SKILLS_DIR, { recursive: true });
   await mkdir(dirname(REGISTRY_PATH), { recursive: true });
-  let rows = [];
-  try { rows = parseSourceList(await readFile(SOURCE, "utf8")); }
-  catch (e) { console.error(`source list unreadable (${SOURCE}): ${e.message}`); }
 
   const skills = [], skipped = [], seen = new Set();
   for (const want of CURATED) {
@@ -141,7 +158,7 @@ async function main() {
     if (seen.has(id)) { skipped.push({ id, source_url: row.url, status: "skipped", error: "duplicate id" }); continue; }
     seen.add(id);
     const localPath = `skills/${id}.md`;
-    const absPath = join(APP_ROOT, localPath);
+    const absPath = join(SKILLS_DIR, `${id}.md`); // honours INGEST_SKILLS_DIR override
     const entry = {
       id, name: row.label, description: row.description, triggers: [],
       category: want.category, local_path: localPath, source_url: row.url, status: "skipped",

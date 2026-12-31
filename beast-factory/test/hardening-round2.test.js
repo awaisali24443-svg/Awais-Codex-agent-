@@ -2,6 +2,7 @@
 // BLOCKED claiming approval awaited despite deploy gate approved, no
 // repair control, pipeline loop; desktop narrow column/overlap.
 import test from "node:test";
+import { readAppJs } from "./app-js-source.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { Store } from "../modules/storage/backend.js";
@@ -101,7 +102,7 @@ test("round2-3: worker repair cap 2 refuses third; human decision surfaced exact
 
 test("round2-4: desktop layout markers — clean centred nav, wide main, no sidebar", () => {
   const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
-  const app = readFileSync(new URL("../public/app.js", import.meta.url), "utf8");
+  const app = readAppJs();
   const desktop = css.slice(css.lastIndexOf("@media(min-width:860px)"));
   // Clean front (2026-12-28): no 300px specialist sidebar to clear; main
   // is a centred 980px column and the 3-item nav is a sticky pill.
