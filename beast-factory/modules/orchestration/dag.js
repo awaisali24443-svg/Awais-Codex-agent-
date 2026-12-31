@@ -4,6 +4,7 @@
 import { cap, ORCH_CAPS } from "./shared.js";
 import { requiresApproval } from "./contracts.js";
 import { fileGlobsFor } from "./leases.js";
+import { isSimpleOnePageBuild } from "../planner/fast-path.js";
 
 // ---- P1 effort scaling ------------------------------------------------------
 export function classifyEffort(objective = "", plan = null) {
@@ -11,6 +12,10 @@ export function classifyEffort(objective = "", plan = null) {
   const steps = plan?.steps?.length || 0;
   const complex = /\b(saas|payment|auth|login|database|multi|dashboard|ecommerce|billing|security)\b/i.test(text) || steps >= 7;
   const trivial = steps <= 2 && !/\b(build|app|website|system)\b/i.test(text);
+  // Fast path: one-page build = build + QA model calls; cap calls so a
+  // repair loop cannot silently spend a complex-task budget.
+  if (!complex && isSimpleOnePageBuild(objective))
+    return { tier: "simple-one-page", maxParallel: 2, maxModelCalls: 8, qa: true };
   return trivial ? { tier: "trivial", maxParallel: 1, maxModelCalls: 6, qa: false }
     : complex ? { tier: "complex", maxParallel: 3, maxModelCalls: 25, qa: true, security: true }
     : { tier: "standard", maxParallel: 2, maxModelCalls: 15, qa: true };
@@ -36,6 +41,7 @@ export function buildDag(plan, objective = "") {
     status: "pending", attempts: 0, childMissionId: null, summary: null,
     error: null, loadedSkills: [], startedAt: null, finishedAt: null,
   }));
+  const explicitDeps = new Set(steps.filter((x) => x.dependsOn).map((x) => x.n));
   for (let i = 0; i < steps.length; i++) {
     if (steps[i].dependsOn) continue;
     if (i === 0) { steps[i].dependsOn = []; continue; }
@@ -50,6 +56,19 @@ export function buildDag(plan, objective = "") {
   // sequentially, which added a whole model call of wall time).
   // Rewire each gate to depend on the last build/writer step before it,
   // and a final Main Office report to depend on every specialist step.
+  // Speed: independent brief-only steps (research/design/architect/
+  // study) BEFORE the first writer consume the brief, not each other —
+  // rewire them to the scope step so they form one parallel wave
+  // instead of queueing behind main-office/code predecessors. Design
+  // polish AFTER a writer keeps its dependency (it edits the artifact).
+  const firstWriter = steps.findIndex((x) => ["code", "deploy", "video"].includes(x.owner));
+  const scope = steps.find((x) => x.owner === "main-office");
+  steps.forEach((st, i) => {
+    if (firstWriter >= 0 && i >= firstWriter) return;
+    if (!PARALLEL_OWNERS.has(st.owner) || explicitDeps.has(st.n)) return;
+    if (/\b(verify|check|fix|polish|report)\b/i.test(st.title)) return;
+    st.dependsOn = scope && scope.n !== st.n ? [scope.n] : [];
+  });
   const isGate = (x) => ["qa", "security"].includes(x.owner);
   steps.forEach((st, i) => {
     if (isGate(st)) {

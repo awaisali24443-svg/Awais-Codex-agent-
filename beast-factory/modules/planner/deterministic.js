@@ -2,6 +2,7 @@
 import { PLANNER_MODEL, PLAN_CAPS, cap, normSkills, isBuildRequest } from "./prompt.js";
 import { leadFactoryFor } from "./validate.js";
 import { classifyIntent, clarifyBrief } from "./intent.js";
+import { isSimpleOnePageBuild } from "./fast-path.js";
 
 export function deterministicPlan({ objective = "", factories = [], skills = [],
   used = "structured-fallback", fallbacks = [], requestedFactory = null } = {}) {
@@ -11,6 +12,35 @@ export function deterministicPlan({ objective = "", factories = [], skills = [],
   const designy = /\b(design|ui|ux|look|style|beautiful|modern)\b/i.test(String(objective));
   const sensitive = /\b(password|payment|bank|login|auth|secret|personal data|nic|cnic)\b/i.test(String(objective));
   const skillNames = normSkills(skills).map((s) => s.name);
+  const fastPath = isSimpleOnePageBuild(objective);
+  if (fastPath) {
+    // Speed: scope (deterministic) -> Code builds designed page in ONE
+    // pass -> QA -> report (deterministic). Two model calls, not four:
+    // no separate design-polish / complete-and-polish rounds.
+    const steps = [
+      { title: "Scope the task and success criteria", owner: "main-office",
+        detail: `Main Office restates the task exactly as given ("${cap(objective, 300)}"), names the deliverable and constraints. Open questions are recorded as risks, not guessed.`,
+        check: "Goal, deliverable and acceptance checks match the user's words." },
+      { title: "Build the working artifact (code)", owner: "code",
+        detail: `Code builds the complete one-page artifact for: ${cap(objective, 400)}. One pass, finished and designed: layout, typography, spacing, colours, mobile layout, working buttons/forms and edge cases are part of THIS step — no separate design or polish round follows. Complete runnable index.html in evidence; a spec/plan document alone is a failure.${skillNames.length ? ` Apply skills: ${skillNames.join(", ")}.` : ""}`,
+        check: "A complete, designed, working one-page artifact exists (real file body), mobile and desktop." },
+      { title: "Independent verification", owner: "qa",
+        detail: "QA checks the page against the objective and acceptance checks: every requested section present, buttons/forms work, nothing placeholder. Failures go back for one repair round with the exact defect named.",
+        check: "Every acceptance check passes, or the exact failing check is named for repair." },
+      { title: "Report to Awais with evidence", owner: "main-office",
+        detail: "Main Office reports shortly: what was delivered, evidence it works, skills applied, remaining risks. No claim without proof.",
+        check: "Report names deliverable, evidence, skills applied and risks." },
+    ].map((x, i) => ({ n: i + 1, ...x }));
+    return { goal, summary: `${used === "mock" ? "[MOCK] " : ""}Fast-path one-page plan for: ${cap(objective, 300)}. Code builds the designed page in one pass, QA verifies, Main Office reports.`,
+      steps, checks: ["Deliverable matches the objective exactly as stated.",
+        "Observable evidence proves the page works, not just a claim.",
+        "No placeholder section; risks stated plainly."],
+      risks: ["Brief may miss a detail — assumptions stated, not hidden."],
+      skills: skillNames, intent: classifyIntent(objective), clarify: clarifyBrief(objective),
+      fastPath: "simple-one-page",
+      planner: { requested: PLANNER_MODEL, used, fallbacks, deterministic: true },
+      createdAt: new Date().toISOString() };
+  }
   const steps = [
     { title: "Scope the task and success criteria", owner: "main-office",
       detail: `Main Office restates the task exactly as given ("${cap(objective, 300)}"), names the deliverable, the constraints already stated, and anything missing that would change the work. No specialist work starts on a fuzzy brief; open questions are recorded as risks, not guessed.`,

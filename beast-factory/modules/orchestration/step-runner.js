@@ -219,7 +219,7 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
       step.status = "pending";
       const retryAt = after.nextRetryAt ? Date.parse(after.nextRetryAt) : NaN;
       const delayMs = Number.isFinite(retryAt) ? Math.min(90000, Math.max(5000, retryAt - nowMs()))
-        : [5000, 15000, 45000, 90000][Math.min(step.providerAttempts - 1, 3)]; // 503 rotation must land inside the 20m task window
+        : [3000, 8000, 20000, 45000][Math.min(step.providerAttempts - 1, 3)]; // transient 503/timeout: rotate sooner; explicit nextRetryAt (429) still honoured above
       recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "provider_wait", detail: step.error });
       event("orchestration_step_provider_wait", { step: step.n, owner: step.owner, providerAttempts: step.providerAttempts, delayMs, error: cap(step.error, 300) });
       save();

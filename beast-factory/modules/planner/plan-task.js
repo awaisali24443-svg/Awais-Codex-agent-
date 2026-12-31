@@ -6,6 +6,7 @@ import { PLANNER_MODEL, PLANNER_LADDER, PLAN_CAPS, cap, buildPlannerPrompt } fro
 import { parsePlan } from "./validate.js";
 import { deterministicPlan } from "./deterministic.js";
 import { classifyIntent, clarifyBrief } from "./intent.js";
+import { isSimpleOnePageBuild } from "./fast-path.js";
 // Auth/validation failures (401/403/400) will fail identically on every
 // ladder model (same key, same prompt shape) — retrying only burns quota
 // and time. Stop the ladder immediately; deterministic plan, honestly labelled.
@@ -31,7 +32,11 @@ export async function planTask({ objective, context = "", factories = [], skills
       fallbacks: [{ model: PLANNER_MODEL, error: "no model caller configured" }] });
   }
   const prompt = buildPlannerPrompt({ objective, context, factories, skills, requestedFactory });
-  const ladder = (Array.isArray(ladderOverride) && ladderOverride.length ? ladderOverride : PLANNER_LADDER).slice(0, Math.max(1, maxModelCalls));
+  // Speed: simple one-page plan does not need the middle ladder model;
+// Hydrogen -> Flash-Lite -> deterministic bounds worst-case planner wait.
+  const baseLadder = Array.isArray(ladderOverride) && ladderOverride.length ? ladderOverride
+    : isSimpleOnePageBuild(objective) ? PLANNER_LADDER.filter((id) => id !== "helium") : PLANNER_LADDER;
+  const ladder = baseLadder.slice(0, Math.max(1, maxModelCalls));
   let attempts = 0;
   const attempt = async (modelId) => {
     attempts++;
@@ -54,7 +59,7 @@ export async function planTask({ objective, context = "", factories = [], skills
       // jitter before the next ladder model, never an instant hammer and
       // never an unbounded retry loop inside the serverless window.
       if (isTransientPlannerError(e) && i < ladder.length - 1)
-        await sleepImpl(Math.min(4000, 1000 * (2 ** i)) + Math.floor(random() * 500));
+        await sleepImpl(Math.min(2000, 500 * (2 ** i)) + Math.floor(random() * 250));
     }
   }
   // One last bounded retry of the fast model after backoff when every
@@ -62,7 +67,7 @@ export async function planTask({ objective, context = "", factories = [], skills
   if (fallbacks.length && fallbacks.length === ladder.length
       && attempts < Math.max(1, maxModelCalls)
       && fallbacks.every((f) => isTransientPlannerError({ message: f.error }))) {
-    await sleepImpl(3000 + Math.floor(random() * 1000));
+    await sleepImpl(1500 + Math.floor(random() * 500));
     try { return await attempt(ladder[ladder.length - 1]); }
     catch (e) {
       try { onAttempt?.(ladder[ladder.length - 1], false, e); } catch {}

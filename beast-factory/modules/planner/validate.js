@@ -1,5 +1,6 @@
 // Plan extraction/validation + lead routing (split from backend.js; backend.js re-exports).
 import { PLAN_CAPS, cap, capList, normFactories, normSkills, isBuildRequest, isBuildStep } from "./prompt.js";
+import { isSimpleOnePageBuild } from "./fast-path.js";
 // Extract the first balanced JSON object from a model reply (fences/prose
 // tolerated). Never invents missing fields — validation decides.
 function extractJsonObject(text) {
@@ -42,7 +43,7 @@ export function validatePlan(raw, { objective = "", factories = [], skills = [],
     const pos = new Map(list.map((s, i) => [s._orig, i + 1]));
     return list.map((s, i) => {
       const { _orig, dependsOn, ...rest } = s;
-      const out = { n: i + 1, ...rest, check: s.check || `Step ${i + 1} output exists and matches its detail.` };
+      const out = { ...rest, n: i + 1, check: s.check || `Step ${i + 1} output exists and matches its detail.` }; // n after rest: trimmed plans must renumber, not keep old positions
       // Keep dependsOn in _orig space until the final strip converts it;
       // drop deps on filtered-out or now-later steps.
       if (Array.isArray(dependsOn))
@@ -97,6 +98,18 @@ export function validatePlan(raw, { objective = "", factories = [], skills = [],
     if (buildArtifactEnforced)
       steps = renumber(steps.slice(0, PLAN_CAPS.steps));
   }
+  // Fast path enforcement: planner sometimes ignores the 3-4 step rule
+  // and adds design/polish rounds. On a simple one-page build those are
+  // whole extra model calls; Code's build step already includes design.
+  let fastPathTrimmed = 0;
+  if (isSimpleOnePageBuild(objective) && steps.some((x) => x.owner === "code")) {
+    const kept = steps.filter((x) => x.owner !== "design"
+      && !/\b(polish|complete,? polish|edge cases|design polish)\b/i.test(x.title));
+    if (kept.length >= 3 && kept.some((x) => x.owner === "code")) {
+      fastPathTrimmed = steps.length - kept.length;
+      if (fastPathTrimmed) steps = renumber(kept);
+    }
+  }
   { const pos = new Map(steps.map((s, i) => [s._orig, i + 1]));
     steps = steps.map(({ _orig, dependsOn, ...s }) => Array.isArray(dependsOn)
       ? { ...s, dependsOn: [...new Set(dependsOn.map((d) => pos.get(d)).filter((d) => d >= 1 && d < s.n))] } : s); }
@@ -110,6 +123,7 @@ export function validatePlan(raw, { objective = "", factories = [], skills = [],
   }
   return {
     ...(buildArtifactEnforced ? { buildArtifactEnforced: true } : {}),
+    ...(fastPathTrimmed ? { fastPath: "simple-one-page", fastPathTrimmed } : {}),
     goal: cap(raw.goal, PLAN_CAPS.goal) || cap(objective, PLAN_CAPS.goal),
     summary: cap(raw.summary, PLAN_CAPS.summary) ||
       `Plan for: ${cap(objective, 300)} (${steps.length} steps, lead: ${steps.find((s) => s.owner !== "main-office")?.owner || "main-office"}).`,

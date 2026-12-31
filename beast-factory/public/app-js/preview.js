@@ -2,6 +2,7 @@
 import { $, esc, safeUrl, state } from "./state.js";
 import { act, api, toast } from "./api.js";
 import { previewSrcdoc } from "./preview-srcdoc.js";
+import { renderPublish } from "./publish.js";
 
 // Result artifacts: registry records (state.artifacts, body via
 // /api/artifacts/:id/download) plus evidence artifact strings. HTML
@@ -28,7 +29,7 @@ function missionArtifacts(m) {
   const names = new Set(registry.map((a) => a.name));
   const fmtB = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
   const rows = registry.map((a, i) => `<div class="artifact-row${i === 0 ? " artifact-primary" : ""}"><span class="artifact-name">${i === 0 ? '<span class="primary-badge">★ Result</span> ' : ""}${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small>${a.truncated ? ` <span class="btn-reason warn">⚠ Truncated — stored file is incomplete (${esc(a.originalChars || "?")} chars originally).</span>` : ""}</span>
-    ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><a class="btn-link" href="/preview/${esc(a.id)}" target="_blank" rel="noopener">Open ↗</a><button type="button" data-art-download="${esc(a.id)}">Download</button><button type="button" data-art-bundle="${esc(a.id)}">ZIP bundle</button><button type="button" data-art-deploy="${esc(a.id)}">Deploy</button>`
+    ${a.hasContent ? `<button type="button" data-art-preview="${esc(a.id)}">Preview</button><a class="btn-link" href="/preview/${esc(a.id)}" target="_blank" rel="noopener">Open ↗</a><button type="button" data-art-download="${esc(a.id)}">Download</button><button type="button" data-art-bundle="${esc(a.id)}">ZIP bundle</button><button type="button" data-art-publish="${esc(a.id)}">🌐 Publish</button><button type="button" data-art-deploy="${esc(a.id)}">Deploy</button>`
       : `<span class="btn-reason warn">⚠ Summary-only — no file body stored. Preview/download would be a stub.</span><button type="button" data-art-regen="${esc(a.id)}">↻ Regenerate real file</button>`}</div>`);
   if (registry.length) rows.push(`<div class="artifact-row"><button type="button" data-mission-report="${esc(m.id)}">Run report (trace + cost + eval)</button></div>`);
   for (const raw of m.evidence?.artifacts || []) {
@@ -84,6 +85,7 @@ const clearActionKey = (scope) => pendingActionKeys.delete(scope);
 async function openPreview(name, body, id = null, gen = ++previewGen) {
   if (gen !== previewGen) return; // superseded while its body was fetching
   previewArtifact = { id, name, body, versions: [] };
+  renderPublish(id, null);
   const modal = $("#previewModal"); if (!modal) return;
   $("#previewTitle").textContent = name;
   const sel = $("#previewVersion"), note = $("#previewNote"), dep = $("#previewDeployBox");
@@ -99,8 +101,9 @@ async function openPreview(name, body, id = null, gen = ++previewGen) {
       const r = await api(`/api/artifacts/${encodeURIComponent(id)}`);
       if (gen !== previewGen) return; // closed/reopened during fetch: stale reply must not overwrite the current preview
       previewArtifact.versions = r.artifact.versions || [];
+      renderPublish(id, r.artifact.publish || null);
       if (sel) sel.innerHTML = previewArtifact.versions.map((v) =>
-        `<option value="${esc(v.id)}" ${v.id === id ? "selected" : ""}>v${esc(v.version)} · ${esc(v.size)} · ${esc(v.diff)}${v.deployment?.liveUrl ? " · live" : ""}</option>`).join("");
+        `<option value="${esc(v.id)}" ${v.id === id ? "selected" : ""}>v${esc(v.version)} · ${esc(v.size)} · ${esc(v.diff)}${v.isPublished ? " · 🌐 published" : v.deployment?.liveUrl ? " · live" : ""}</option>`).join("");
       if (note) note.textContent = `Rendered preview · ${r.artifact.size} · stable link: ${location.origin}${r.artifact.stablePath || r.artifact.previewPath || ""} · this version: ${location.origin}${r.artifact.versionPath || ""}`;
       const live = (r.artifact.deployments || []).find((d) => d.liveUrl);
       if (live && dep) { dep.classList.remove("hidden"); dep.innerHTML = `Live v${esc(live.version || "")}: <a href="${safeUrl(live.liveUrl)}" target="_blank" rel="noopener">${esc(live.liveUrl)}</a>${live.stableUrl ? `<br>Stable: <a href="${safeUrl(live.stableUrl)}" target="_blank" rel="noopener">${esc(live.stableUrl)}</a>` : ""}`; }

@@ -22,6 +22,7 @@ import { createSupervisor } from "./supervisor.js";
 import { handlePublicRoutes } from "./routes-public.js";
 import { handleAuthGate } from "./auth-gate.js";
 import { handlePreviewRoutes } from "./routes-preview.js";
+import { handlePublishedRoutes } from "./routes-publish.js";
 import { handleWhatsappWebhook } from "./routes-whatsapp.js";
 import { handleApiGuard } from "./routes-api-guard.js";
 import { handleFactoriesTeamRoutes } from "./routes-factories-team.js";
@@ -83,7 +84,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     planningInFlight: planner.planningInFlight, MAX_PLANNING_ATTEMPTS: planner.MAX_PLANNING_ATTEMPTS,
     planMission: planner.planMission, supervisorTick, AGENT_KEYS_NOTE, maskedAgentKeys,
     ...http, ...storage, skillsData: SKILLS_DATA, root: rootDir };
-  const routes = [handlePublicRoutes, handleAuthGate, handlePreviewRoutes, handleWhatsappWebhook,
+  const routes = [handlePublicRoutes, handlePublishedRoutes, handleAuthGate, handlePreviewRoutes, handleWhatsappWebhook,
     handleApiGuard, handleFactoriesTeamRoutes, handleStateRoutes, handleArtifactRoutes,
     handleMissionRoutes, handleMissionActionRoutes, handleProjectRoutes, handleSettingsRoutes];
   const handler = (req, res) => reqCtx.run({ method: req.method, req, pendingWhatsApp: new Set(), requestId: randomUUID() }, async () => {

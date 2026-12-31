@@ -56,6 +56,15 @@ export const isBuildStep = (s) => s.owner === "code"
   && /\b(build|create|implement|develop|code|write|produce|deliver)\b/i.test(`${s.title} ${s.detail}`)
   && /\b(artifact|app|website|web ?site|html|file|code|page|dashboard|working|prototype|mvp)\b/i.test(`${s.title} ${s.detail}`);
 
+// Local copy of fast-path test (fast-path.js imports this module, so
+// importing it back would cycle). Keep regexes in sync with fast-path.js.
+const isSimpleOnePage = (objective) => {
+  const t = String(objective || "");
+  return !/\b(dashboard|saas|e-?commerce|shop|store|login|log ?in|auth\w*|payment|checkout|database|multi-?page|cms|admin|api|real-?time|chat|game|crud|inventory|user accounts?|booking system|appointment system)\b/i.test(t)
+    && /\b(one-?page|landing page|website|web ?site|web ?page|homepage|site)\b/i.test(t)
+    && (isBuildRequest(t) || /\b(build|create|make|design|develop)\b/i.test(t));
+};
+
 export function buildPlannerPrompt({ objective, context = "", factories = [], skills = [], requestedFactory = null } = {}) {
   const facs = normFactories(factories);
   const sk = normSkills(skills);
@@ -74,8 +83,11 @@ export function buildPlannerPrompt({ objective, context = "", factories = [], sk
       ...sk.map((s) => `- ${s.name}${s.purpose ? `: ${s.purpose}` : ""}`)] : []),
     "",
     "Write a comprehensive, concrete plan — not a sketch, but concise enough to return fast. Requirements:",
-    "- 5 to 8 steps, in execution order. Each step: a short title, ONE owner slug from the list above, a detail of 2-3 concrete sentences (exactly what that specialist does, with what inputs, producing what output — no vague filler), one observable check that proves the step is done, and dependsOn: array of earlier step numbers (1-based) whose output this step needs. Steps that only need the brief (independent research/design) get dependsOn [] or only the scope step, so Main Office can run them in parallel; build/verify/report steps depend on the work they consume.",
+    "- " + (isSimpleOnePage(objective) ? "3 to 4 steps (fast path above)" : "5 to 8 steps") + ", in execution order. Each step: a short title, ONE owner slug from the list above, a detail of 2-3 concrete sentences (exactly what that specialist does, with what inputs, producing what output — no vague filler), one observable check that proves the step is done, and dependsOn: array of earlier step numbers (1-based) whose output this step needs. Steps that only need the brief (independent research/design) get dependsOn [] or only the scope step, so Main Office can run them in parallel; build/verify/report steps depend on the work they consume.",
     "- Route work to the right specialists: Main Office only coordinates, scopes and reports; specialist work belongs to the specialist who owns it. The first non-main-office step owner becomes the mission's lead factory, so order steps so the true lead comes first among specialists.",
+    ...(isSimpleOnePage(objective) ? [
+      "- FAST PATH (simple one-page site): 3 to 4 steps TOTAL. Main Office scope, ONE code build step that includes design/polish/edge cases in the same pass, QA verify, Main Office report. NO separate design, polish or complete-and-polish steps — they add whole model calls for no new information.",
+    ] : []),
     ...(isBuildRequest(objective) ? [
       "- BUILD RULE (this is a build request): the plan MUST include a build-artifact step owned by \"code\" that produces the actual working artifact (complete files, e.g. index.html / the app), and \"code\" MUST be the first non-main-office step owner (the lead). A PRD/spec/plan-only plan is a FAILURE. A design step may follow the code build step for polish, never replace it or lead it.",
     ] : []),

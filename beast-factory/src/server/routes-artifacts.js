@@ -2,13 +2,15 @@
 // (split from src/server.js).
 import { publicArtifact } from "../../modules/evidence/backend.js";
 import { createGitHubClient, githubConfigured, redactGithubError } from "../../modules/github/backend.js";
-import { artifactVersions, deployArtifact, deploymentsOf, exportBundle, exportFilename, formatBytes, hasBody, rollbackDeploy, stablePath, versionPath } from "../../modules/preview-deploy/backend.js";
+import { deployArtifact, deploymentsOf, exportBundle, exportFilename, formatBytes, hasBody, rollbackDeploy, stablePath, versionPath } from "../../modules/preview-deploy/backend.js";
 import { claimIdempotency, completeIdempotency, confirmIdempotency, failIdempotency } from "../../modules/reliability/backend.js";
 import { httpStatusForError } from "./http-helpers.js";
+import { publishArtifact, publishState, recordEdit, unpublishArtifact, versionHistory } from "../../modules/factories/deploy/publish.js";
+import { requestOrigin } from "./routes-publish.js";
 
 export async function handleArtifactRoutes(ctx, req, res, url, path) {
   const { store, env, fetchImpl, engine, broadcast, publicMission, secHeaders, json, body } = ctx;
-  const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/(download|versions|bundle|deploy|rollback|deployments|regenerate))?$/);
+  const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/(download|versions|bundle|deploy|rollback|deployments|regenerate|publish|unpublish|edit))?$/);
   if (artMatch && (req.method === "GET" || req.method === "POST")) {
     const a = store.get("artifacts", artMatch[1]);
     if (!a) return json(res, 404, { error: "artifact not found" });
@@ -47,8 +49,53 @@ export async function handleArtifactRoutes(ctx, req, res, url, path) {
       completeIdempotency(store, idem.record, out);
       return json(res, out.deduplicated ? 200 : 201, out);
     }
+    if ((sub === "publish" || sub === "unpublish") && req.method === "POST") {
+      const b = await body(req);
+      const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey,
+        scope: `${sub}:${a.id}`, payload: {} });
+      if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
+      const confirmedIdem = await confirmIdempotency(store, idem);
+      if (confirmedIdem.replay) return json(res, 200, { ...confirmedIdem.result, idempotentReplay: true });
+      try {
+        const rec = sub === "publish"
+          ? publishArtifact(store, a, { origin: requestOrigin(req) })
+          : unpublishArtifact(store, a);
+        broadcast("deploy", { artifactId: a.id, status: rec.status, liveUrl: rec.stableUrl });
+        const out = { deployment: rec, publish: publishState(store, a, requestOrigin(req)) };
+        completeIdempotency(store, idem.record, out);
+        return json(res, 200, out);
+      } catch (e) { failIdempotency(store, idem.record, e); return json(res, httpStatusForError(e), { error: e.message, ...(e.code ? { code: e.code } : {}) }); }
+    }
+    if (sub === "edit" && req.method === "POST") {
+      const b = await body(req);
+      const prompt = String(b.prompt || "").trim().slice(0, 2000);
+      if (!prompt) return json(res, 400, { error: "edit prompt is required — say what to change." });
+      if (!hasBody(a)) return json(res, 409, { error: "summary-only artifact: no file body to edit. Regenerate the real file first." });
+      const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey,
+        scope: `edit:${a.id}`, payload: { prompt } });
+      if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
+      const confirmedIdem = await confirmIdempotency(store, idem);
+      if (confirmedIdem.replay) return json(res, 200, { ...confirmedIdem.result, idempotentReplay: true });
+      const src = a.missionId ? store.get("missions", a.missionId) : null;
+      const r = engine.createMission({ factory: "code",
+        title: `Edit ${a.name}: ${prompt}`.slice(0, 200),
+        objective: `Edit the existing ${a.name} file: ${prompt}. Keep everything not mentioned unchanged. Return the COMPLETE updated file as artifacts:[{name:${JSON.stringify(a.name)},content:"FULL updated file body",summary:"one line"}] — same filename, self-contained single file, inline CSS/JS, no CDN. The previous version stays in history; this becomes the next version.`,
+        context: `Current ${a.name} body to edit (edit this, do not start from scratch):\n${a.content.slice(0, 60000)}${a.content.length > 60000 ? "\n[body truncated in context — preserve structure]" : ""}`,
+        projectId: a.projectId || src?.projectId || null,
+        parentMissionId: src?.id || null, rootMissionId: src?.rootMissionId || src?.id || null,
+        idempotencyKey: `edit:${a.id}:${String(b.idempotencyKey || req.headers["idempotency-key"] || Date.now()).slice(0, 80)}` });
+      const dedupe = r.deduplicated ? null : await engine.confirmMissionDedupe(r.mission.id);
+      const editMission = dedupe?.mission || r.mission;
+      if (!r.deduplicated && !dedupe?.deduplicated)
+        recordEdit(store, a, { prompt, editMissionId: editMission.id });
+      store.log("artifact.edit", { artifactId: a.id, missionId: editMission.id });
+      const out = { mission: publicMission(editMission), artifact: publicArtifact(a),
+        deduplicated: r.deduplicated || dedupe?.deduplicated === true };
+      completeIdempotency(store, idem.record, out);
+      return json(res, out.deduplicated ? 200 : 201, out);
+    }
     if (sub === "versions" && req.method === "GET")
-      return json(res, 200, { versions: artifactVersions(store, a) });
+      return json(res, 200, { versions: versionHistory(store, a), publish: publishState(store, a, requestOrigin(req)) });
     if (sub === "deployments" && req.method === "GET")
       return json(res, 200, { deployments: deploymentsOf(store, a.id) });
     if (sub === "bundle" && req.method === "GET") {
@@ -99,6 +146,6 @@ export async function handleArtifactRoutes(ctx, req, res, url, path) {
       size: formatBytes(a.bytes ?? Buffer.byteLength(a.content || "")),
       previewPath: hasBody(a) ? `/preview/${a.id}` : null,
       stablePath: stablePath(a), versionPath: hasBody(a) ? versionPath(a) : null,
-      versions: artifactVersions(store, a), deployments: deploymentsOf(store, a.id) } });
+      versions: versionHistory(store, a), publish: publishState(store, a, requestOrigin(req)), deployments: deploymentsOf(store, a.id) } });
   }
 }

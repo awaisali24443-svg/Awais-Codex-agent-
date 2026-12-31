@@ -5,6 +5,7 @@
 export { ORCH_CAPS } from "./shared.js";
 
 export { buildDag, readySteps } from "./dag.js";
+export { artifactDigest, restoreUnchangedGateSteps } from "./gate-cache.js";
 
 export { handoffContext, selectPrimaryArtifact } from "./handoff.js";
 

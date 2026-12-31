@@ -30,6 +30,7 @@ import { budgetCheck, extendBudgetOnResume, orchElapsedMs, planSignature, blocke
 import { traceSummary } from "./checkpoints.js";
 import { memoryTiers } from "./context.js";
 import { fullQaGate, previewPerRun } from "./qa-gate.js";
+import { artifactDigest, restoreUnchangedGateSteps } from "./gate-cache.js";
 import { scoreGoldenV2 } from "./golden.js";
 import { playwrightGate } from "./browser-gate.js";
 import { runStep } from "./step-runner.js";
@@ -285,6 +286,13 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
         if (!s.resumeChildId && s.attempts > 0 && child?.status !== "blocked" && child?.status !== "failed") s.attempts--;
       }
     }
+    const restoredGate = restoreUnchangedGateSteps(orch);
+    if (restoredGate.length) {
+      save();
+      event("orchestration_gate_verdict_reused", { steps: restoredGate.join(","),
+        detail: "gate repair left artifact bytes unchanged; QA/security verdicts on identical bytes reused instead of rerunning model calls" });
+      continue;
+    }
     const ready = readySteps(steps);
     if (!ready.length) { // deps stuck on a running child from a killed window
       const running = steps.filter((s) => s.status === "running");
@@ -364,6 +372,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       const lastWriter = [...orch.steps].reverse().find((x) => ["code", "design"].includes(x.owner));
       const n = Math.max(...orch.steps.map((x) => x.n)) + 1;
       orch.lastGateRepairAt = now(); orch.lastGateRepairRound = orch.gateRepairRounds;
+      orch.gateRepairBaseDigest = artifactDigest(orch.steps);
       orch.steps.push({ n, title: `Fix ${kind} gate defects`, owner: "code",
         detail: `The final ${kind} QA gate blocked the deliverable. Fix exactly these defects in the primary page and return the complete corrected index.html: ${detail}`,
         check: "Corrected page passes the final QA gate: content sections visibly populated AND controls work when clicked/typed/submitted (add-to-total, modal, search filter, calculator total, form success).",
@@ -410,10 +419,15 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   // Step 3: real Chromium gate where available (CI/local/sandbox). On
   // Vercel it reports available:false and is recorded as NOT run — the
   // deterministic gates above still apply, no browser pass is claimed.
-  const browserQa = await playwrightGate(orch.steps.flatMap((s) => s.artifactBodies || []))
+  const gateDigest = artifactDigest(orch.steps);
+  const cachedBrowser = gateDigest && orch.browserGateCache?.digest === gateDigest
+    ? orch.browserGateCache.result : null;
+  const browserQa = cachedBrowser || await playwrightGate(orch.steps.flatMap((s) => s.artifactBodies || []))
     .catch((e) => ({ available: false, browserRun: false, ok: null, findings: [], screenshots: [],
       note: `browser gate unavailable (${cap(e?.message || e, 180)}) — real browser test NOT run, no pass claimed` }));
   orch.browserQa = { ...browserQa, screenshots: (browserQa.screenshots || []).map(({ dataUrl, ...r }) => ({ ...r, hasScreenshot: Boolean(dataUrl) })) };
+  if (gateDigest && !cachedBrowser)
+    orch.browserGateCache = { digest: gateDigest, result: orch.browserQa };
   orch.browserScreenshots = browserQa.screenshots || [];
   if (browserQa.available && browserQa.browserRun && !browserQa.ok) {
     const detail = `Real browser (Playwright) gate blocked: ${browserQa.findings.filter(f=>f.severity==="blocker").map(f=>f.detail).join("; ")}`;

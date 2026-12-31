@@ -7,3 +7,4 @@ export { deterministicPlan } from "./deterministic.js";
 export { isNonRetryablePlannerError, isTransientPlannerError, planTask,
   PLANNER_ATTEMPT_TIMEOUT_MS, plannerTimeoutMs, callPlannerModel } from "./plan-task.js";
 export { classifyIntent, clarifyBrief, STANDARD_BRIEFS } from "./intent.js";
+export { isSimpleOnePageBuild } from "./fast-path.js";
