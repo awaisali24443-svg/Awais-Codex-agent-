@@ -7,3 +7,4 @@ export { componentCss, componentRecipe } from "./components.js";
 export { detectCategory, selectDesign, formatDesignGuidance } from "./select.js";
 export { VERTICAL_RECIPES, recipeForCategory, pickPalette, formatRecipe } from "./recipes.js";
 export { INTAKE_CHECKLIST, isLocalBusinessTask, intakeGuidance, intakeTemplate } from "./intake.js";
+export { LIGHT_STREAM, wantsLightStream, lightStreamCss, lightStreamJs, formatLightStreamGuidance } from "./light-stream.js";

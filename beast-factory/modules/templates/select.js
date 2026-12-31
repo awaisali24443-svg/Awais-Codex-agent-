@@ -6,6 +6,7 @@ import { TEMPLATE_INDEX, CATALOG_TOTAL } from "./index-data.js";
 import { tokensForCategory } from "./tokens.js";
 import { componentRecipe } from "./components.js";
 import { recipeForCategory, formatRecipe } from "./recipes.js";
+import { wantsLightStream, formatLightStreamGuidance } from "./light-stream.js";
 
 // Ordered: first match wins, specific before generic.
 const RULES = [
@@ -48,7 +49,7 @@ export function selectDesign(objective = "", clientBusiness = "") {
     .map(([id, name, , source, tags, sections]) => ({ id, name, source, tags, sections }));
   const sections = refs.find((r) => r.sections)?.sections || FALLBACK_SECTIONS[category] || "hero,features,about,faq,contact";
   const recipe = recipeForCategory(category); const objectiveText = String(objective);
-  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, catalogTotal: CATALOG_TOTAL };
+  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, lightStream: wantsLightStream(`${clientBusiness} ${objective}`), catalogTotal: CATALOG_TOTAL };
 }
 export function formatDesignGuidance(sel) {
   if (!sel) return "";
@@ -61,5 +62,6 @@ export function formatDesignGuidance(sel) {
     `Quality bar: mobile-first (390px no horizontal scroll), sticky header, clear CTA above the fold, real prices/hours/contact from the brief (never invent phone numbers), accessible contrast, buttons that do something (tel:/wa.me/form validation), self-contained single file with inline CSS/JS only — no CDN, no external fonts/images.`,
     formatRecipe(sel.recipe, sel.objective || sel.category),
     componentRecipe(sel),
-  ].join("\n");
+    sel.lightStream ? formatLightStreamGuidance() : "",
+  ].filter(Boolean).join("\n");
 }
