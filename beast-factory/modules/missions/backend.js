@@ -32,7 +32,7 @@ export const isProductionEnv = (env = process.env) => env.VERCEL === "1" || env.
 // for transient errors only (https://aistudio.google.com/docs/troubleshooting).
 export const PROVIDER_RETRY_CAP = 6;
 export const PROVIDER_RETRY_MODELS = ["flash-lite-3-5", "flash-lite-3-1", "gemma-4-31b"];
-export const PROVIDER_RETRY_BACKOFF_MS = [15_000, 45_000, 120_000]; // Phase0: 1/3/8m backoff + window pauses read as a 60m stall; bounded ladder cap unchanged
+export const PROVIDER_RETRY_BACKOFF_MS = [5_000, 15_000, 45_000]; // 503 rotation inside 20m window; ladder cap unchanged // Phase0: 1/3/8m backoff + window pauses read as a 60m stall; bounded ladder cap unchanged
 export function providerRetryDelayMs(providerRetryCount = 1, random = Math.random) {
   const base = PROVIDER_RETRY_BACKOFF_MS[Math.min(Math.max(providerRetryCount - 1, 0), PROVIDER_RETRY_BACKOFF_MS.length - 1)];
   return base + Math.floor(random() * 15_000); // jitter 0-15s
