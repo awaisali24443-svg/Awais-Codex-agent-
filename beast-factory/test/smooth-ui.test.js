@@ -7,7 +7,7 @@ const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "
 const js = readAppJs();
 
 test("smooth ui: warm paper + dark tokens, one accent, mono data", () => {
-  for (const m of ["--bg:#FAF9F7", "--bg:#131211", "--accent:#5B3DF0", "--accent:#A78BFA",
+  for (const m of ["--bg:#FAFAF5", "--bg:#07090A", "--accent:#4D7C0F", "--accent:#A3E635",
     "--font-mono", "prefers-color-scheme:dark", '[data-theme="dark"]', "--success:", "--danger:"])
     assert.ok(css.includes(m), m);
 });

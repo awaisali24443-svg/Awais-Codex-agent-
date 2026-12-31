@@ -1,15 +1,17 @@
-/* WAIS Studio butter-smooth UI (2026-12-27, local).
+/* WAIS Studio brand UI (2026-12-31): dark premium + lime stream accent,
+   mono labels (collection lessons). Logo: WAIS, A crossbar = lime stream.
+   Butter-smooth UI base (2026-12-27, local).
    Borrowed: Claude warm paper + panel calm, ChatGPT one composer,
    Gemini shimmer status, Linear dim chrome, Vercel mono/semantic,
    Raycast Cmd+K, Apple/Material labelled bottom nav + 44px targets.
    Motion: transform/opacity only, <=300ms, reduced-motion respected. */
 :root{
-  --bg:#FAF9F7;--surface:#FFFFFF;--surface-2:#F3F1EE;--surface-3:#EBE8E3;
+  --bg:#FAFAF5;--surface:#FFFFFF;--surface-2:#F1F3EA;--surface-3:#E4E8D8;
   --panel:var(--surface);--panel2:var(--surface-2);--panel3:var(--surface-3);
-  --ink:#1C1B1A;--ink-2:#4F4A45;--ink-3:#6B655E;
+  --ink:#131A05;--ink-2:#3F4A35;--ink-3:#5C6852;
   --text:var(--ink);--muted:var(--ink-2);--muted2:var(--ink-3);
   --line:rgba(28,27,26,.12);--line-soft:rgba(28,27,26,.08);--line-strong:rgba(28,27,26,.2);
-  --accent:#5B3DF0;--accent-ink:#FFFFFF;--accent-soft:#EFEAFB;
+  --accent:#4D7C0F;--accent-ink:#FFFFFF;--accent-soft:#ECF3D8;--stream:#A3E635;
   --amber:var(--accent);--amber2:var(--accent);--amber-dim:var(--accent-soft);
   --success:#116B43;--warning:#8A5A00;--danger:#B42318;--info:#175CD3;
   --ok:var(--success);--bad:var(--danger);--warn:var(--warning);
@@ -28,20 +30,20 @@
   --topbar-h:56px;color-scheme:light;
 }
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){
-  --bg:#131211;--surface:#1C1B1A;--surface-2:#242220;--surface-3:#2E2B29;
-  --ink:#EDEBE8;--ink-2:#C9C2B8;--ink-3:#A8A199;
-  --line:rgba(237,235,232,.14);--line-soft:rgba(237,235,232,.09);--line-strong:rgba(237,235,232,.22);
-  --accent:#A78BFA;--accent-ink:#17131F;--accent-soft:#2A2340;
+  --bg:#07090A;--surface:#0E1214;--surface-2:#161C1E;--surface-3:#1F282A;
+  --ink:#F2F5EC;--ink-2:#C7D0BE;--ink-3:#A8B0A3;
+  --line:rgba(242,245,236,.14);--line-soft:rgba(242,245,236,.09);--line-strong:rgba(242,245,236,.24);
+  --accent:#A3E635;--accent-ink:#131A05;--accent-soft:#22300F;--stream:#A3E635;
   --success:#5FD39A;--warning:#E5B567;--danger:#FF9D94;--info:#7DB8F7;
   --success-soft:#173527;--warning-soft:#3A2E14;--danger-soft:#3D1D1D;--info-soft:#1B2E47;
   --shadow-float:0 12px 32px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.35);--shadow-card:none;
   color-scheme:dark;
 }}
 :root[data-theme="dark"]{
-  --bg:#131211;--surface:#1C1B1A;--surface-2:#242220;--surface-3:#2E2B29;
-  --ink:#EDEBE8;--ink-2:#C9C2B8;--ink-3:#A8A199;
-  --line:rgba(237,235,232,.14);--line-soft:rgba(237,235,232,.09);--line-strong:rgba(237,235,232,.22);
-  --accent:#A78BFA;--accent-ink:#17131F;--accent-soft:#2A2340;
+  --bg:#07090A;--surface:#0E1214;--surface-2:#161C1E;--surface-3:#1F282A;
+  --ink:#F2F5EC;--ink-2:#C7D0BE;--ink-3:#A8B0A3;
+  --line:rgba(242,245,236,.14);--line-soft:rgba(242,245,236,.09);--line-strong:rgba(242,245,236,.24);
+  --accent:#A3E635;--accent-ink:#131A05;--accent-soft:#22300F;--stream:#A3E635;
   --success:#5FD39A;--warning:#E5B567;--danger:#FF9D94;--info:#7DB8F7;
   --success-soft:#173527;--warning-soft:#3A2E14;--danger-soft:#3D1D1D;--info-soft:#1B2E47;
   --shadow-float:0 12px 32px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.35);--shadow-card:none;
@@ -78,6 +80,10 @@ a{color:var(--accent)}
 .brand-text{min-width:0}.brand strong{display:block;font-size:15px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .brand small{display:block;color:var(--ink-3);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mark{color:var(--accent);font-size:20px;line-height:1}
+.logo{height:26px;width:auto;flex:0 0 auto;color:var(--ink)}
+.logo .stream{stroke:var(--stream)}
+.login-brand .logo{height:40px}.sk-mark .logo{height:30px}
+.brand-eyebrow{display:block;font-family:var(--font-mono);font-size:10px;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:var(--ink-3)}
 .badge{display:inline-flex;align-items:center;gap:4px;border:1px solid var(--line-soft);background:var(--surface-2);
   color:var(--ink-2);border-radius:var(--r-chip);padding:4px 10px;font-size:12px;font-weight:600;white-space:nowrap}
 .badge.ok{color:var(--success);background:var(--success-soft);border-color:transparent}
