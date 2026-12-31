@@ -71,7 +71,11 @@ export function selectSupervisorCandidate(missions, { now = Date.now(), inFlight
   const scored = [];
   for (const m of missions) {
     if (m.parentMissionId || m.archivedAt || inFlight.has(m.id)) continue;
-    // Respect recorded backoff for every class. Stale-sandbox priority
+    const gateRepairDue = m.orchestration?.steps?.some((s) => s.gateRepair && ["pending", "running"].includes(s.status));
+    if (gateRepairDue && ["running", "blocked", "queued"].includes(m.status)) {
+      scored.push({ mission: m, priority: -1, reason: "gate_repair" }); continue;
+    }
+    // Respect recorded backoff (gate-repair above bypasses it: last step, claim now) for every class. Stale-sandbox priority
     // previously bypassed nextResumeAt and re-entered every 5s tick,
     // multiplying whole-document writes during a storage outage.
     if (m.orchestration?.nextResumeAt && ts(m.orchestration.nextResumeAt) > now
@@ -108,6 +112,9 @@ export function selectSupervisorCandidate(missions, { now = Date.now(), inFlight
   // before older stale-sandbox polls. Class-first ordering let old
   // sandbox roots (priority 1) starve a fresh root's step 3 claim
   // (priority 3) tick after tick while their polls renewed leases.
-  return scored.sort((a, b) => ts(b.mission.createdAt) - ts(a.mission.createdAt)
+  // Gate-fix first (it is the fresh root's last step; starving it froze
+  // dental/kiryana at 20m), then fresh priority across classes.
+  return scored.sort((a, b) => (a.priority === -1 ? 0 : 1) - (b.priority === -1 ? 0 : 1)
+    || ts(b.mission.createdAt) - ts(a.mission.createdAt)
     || a.priority - b.priority)[0] || null;
 }
