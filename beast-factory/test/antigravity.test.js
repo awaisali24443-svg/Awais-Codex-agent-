@@ -123,7 +123,7 @@ test("antigravity: poll endpoint + files proxy + failed interaction blocks", asy
   const r2 = await runNext(engine, { factory: "code", env, fetchImpl: fake2.fetchImpl, pollWindowMs: 0, pollIntervalMs: 1 });
   assert.equal(r2.ok, false); assert.equal(r2.reason, "model_error");
   assert.match(store.get("missions", m.id).blockedReason, /503/);
-  assert.equal(store.get("missions", m.id).requestCount, 2);
+  assert.equal(store.get("missions", m.id).requestCount, 3); // create 503 + in-run fallback rotation attempt, both counted
 });
 
 test("antigravity: HTTP poll/files routes, login required, UI markers", async () => {

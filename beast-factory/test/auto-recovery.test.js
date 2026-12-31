@@ -109,7 +109,7 @@ test("auto-recovery: 400 never retries (validation error blocks at 1 request)", 
   assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 1); assert.equal(m.autoRecovery, undefined);
 });
 
-test("auto-recovery: timeout retries; repair-round failure does not", async () => {
+test("auto-recovery: timeout retries; repair-round 503 rotates in-run", async () => {
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "research", title: "R", objective: "research" }); // workhorse flash-lite-3-5
   const { fetchImpl } = fakeGemini({ "gemini-3.5-flash-lite": "timeout" });
@@ -124,8 +124,8 @@ test("auto-recovery: timeout retries; repair-round failure does not", async () =
   f2.engine.verifyMission(m2.id, { pass: false, notes: "redo" });
   const bad = fakeGemini({ "gemini-helium": 503 });
   const r2 = await runNext(f2.engine, { factory: "architect", env, fetchImpl: bad.fetchImpl });
-  assert.equal(r2.ok, false); assert.equal(bad.calls.length, 1); // no auto third request
-  assert.equal(f2.store.get("missions", m2.id).requestCount, 2);
+  assert.equal(r2.ok, true); assert.equal(bad.calls.length, 2); // 503 rotates in-run, no manual reclaim
+  assert.equal(f2.store.get("missions", m2.id).requestCount, 3);
 });
 
 test("files variants: order, first success reported, all-fail honest", async () => {

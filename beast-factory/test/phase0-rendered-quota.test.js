@@ -3,7 +3,7 @@
 // Rendered DOM gate + quota rotation + supervisor backoff cap.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Store } from "../modules/storage/backend.js";
+import { Store, today } from "../modules/storage/backend.js";
 import { Engine, PROVIDER_RETRY_BACKOFF_MS } from "../modules/missions/backend.js";
 import { fullQaGate, renderedDomGate } from "../modules/orchestration/better.js";
 import { runNext } from "../modules/workers/backend.js";
@@ -56,7 +56,7 @@ test("quota rotation: exhausted Helium rotates to a model with room, no manual s
   // Helium 20/20 today (live Phase0 state).
   for (let i = 0; i < 20; i++)
     store.insert("quotaLedger", { missionId: `old-${i}`, lane: "brain", modelId: "helium",
-      model: "gemini-helium", units: 1, day: new Date().toISOString().slice(0, 10),
+      model: "gemini-helium", units: 1, day: today(),
       status: "spent", requestNumber: 1, idempotencyKey: `quota:old-${i}:req1` });
   assert.equal(engine.quotaRoomFor({ modelId: "helium", apiModel: "gemini-helium", lane: "brain", rpd: 20 }), false);
   const chain = rotationCandidates({ modelId: "helium", lane: "brain", engine: "generateContent" });
@@ -95,5 +95,5 @@ test("supervisor: far-future backoff does not stall lease-expired child root", (
     lease: { owner: "main-office:orch-2", expiresAt: now - 1000, heartbeatAt: now - 3500000 } };
   const cand = selectSupervisorCandidate([root, child], { now });
   assert.equal(cand?.mission.id, "root1");
-  assert.deepEqual(PROVIDER_RETRY_BACKOFF_MS, [15000, 45000, 120000]);
+  assert.deepEqual(PROVIDER_RETRY_BACKOFF_MS, [5000, 15000, 45000]);
 });

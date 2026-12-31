@@ -146,7 +146,7 @@ test("orchestration: provider wait does not spend repair cap or need manual Recl
   let orch = store.get("missions", root.id).orchestration;
   assert.equal(orch.steps[0].attempts, 0, "repair attempt unspent");
   assert.equal(orch.steps[0].providerAttempts, 1);
-  assert.ok(Date.parse(orch.nextResumeAt) > Date.now() + 10000, "visible backoff");
+  assert.ok(Date.parse(orch.nextResumeAt) > Date.now() + 3000, "visible backoff (5s, inside 20m window)");
   const r2 = await runOrchestration(engine, root.id, { runMission, env: {} });
   orch = store.get("missions", root.id).orchestration;
   assert.equal(orch.steps[0].status, "done", JSON.stringify(r2));

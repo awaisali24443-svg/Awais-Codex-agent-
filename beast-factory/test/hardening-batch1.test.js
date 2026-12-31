@@ -403,23 +403,23 @@ test("ladderA: rotation + backoff + hard cap 6, ledger reasons provider-retry-N"
   for (const n of [1, 2]) store.insert("quotaLedger", { missionId: mission.id, lane: "brain", units: 1,
     day: "2026-12-27", status: "spent", requestNumber: n, idempotencyKey: `quota:${mission.id}:req${n}` });
   const env = { GEMINI_API_KEY: "fake" };
-  const expectedModels = ["flash-lite-3-1", "gemma-4-31b", "flash-lite-3-5", "flash-lite-3-1"];
+  const expectedModels = ["flash-lite-3-1", "flash-lite-3-1"]; // in-run fallback was 3-5, ladder rotates back to 3-1
   let now = Date.now();
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 2; i++) {
     const m0 = store.get("missions", mission.id);
     assert.equal(recoveryEligible(m0, { now }), true, `eligible before retry ${i + 1}`);
     const rq = engine.requeueMission(mission.id, { now });
     assert.equal(rq.modelId, expectedModels[i], `rotation step ${i + 1}`);
-    assert.equal(rq.providerRetryCount, i + 1);
-    const { fetchImpl, calls } = scriptedGemini([503]);
+    assert.equal(rq.providerRetryCount, i * 2 + 1); // in-run rotation also counts
+    const { fetchImpl, calls } = scriptedGemini([503, 503]);
     const r = await runNext(engine, { factory: "security", env, fetchImpl, sleepImpl: noSleep,
       random: () => 0, now: () => now });
-    assert.equal(r.ok, false); assert.equal(calls.length, 1, "no in-run auto-retry past request 2");
+    assert.equal(r.ok, false); assert.equal(calls.length, 2, "503 rotates in-run to next model");
     const m = store.get("missions", mission.id);
-    assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 3 + i);
+    assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 4 + i * 2);
     assert.equal(m.providerFailure.kind, "503", "structured flag from provider path only");
-    if (i < 3) {
-      const backoff = [15_000, 45_000, 120_000][i]; // Phase0 speed: shorter bounded backoff
+    if (i < 1) {
+      const backoff = [15_000, 45_000][i]; // retry count advanced by in-run rotation // Phase0 speed: rotation inside 20m window
       assert.equal(Date.parse(m.nextRetryAt) - now, backoff, `backoff ${backoff}ms (jitter 0 injected)`);
       assert.equal(recoveryEligible(m, { now }), false, "in backoff");
       assert.equal(providerRetryWaiting(m, { now }), true);
@@ -434,8 +434,8 @@ test("ladderA: rotation + backoff + hard cap 6, ledger reasons provider-retry-N"
   assert.equal(recoveryEligible(m, { now: now + 10 ** 9 }), false, "hard cap 6, never infinite");
   assert.throws(() => engine.requeueMission(mission.id, { now: now + 10 ** 9 }), /request cap/);
   const reasons = engine.quotaEntriesFor(mission.id).map((q) => q.reason);
-  assert.ok(reasons.some((x) => /^provider-retry-2:/.test(x)), reasons.join(" | "));
-  assert.ok(reasons.some((x) => /^provider-retry-4:/.test(x)), reasons.join(" | "));
+  assert.ok(reasons.some((x) => /^provider-retry-3:/.test(x)), reasons.join(" | "));
+  assert.ok(reasons.some((x) => /^auto-recovery: .* 503$/.test(x)), reasons.join(" | "));
 });
 
 test("ladderA: pipeline reports waiting provider retry instead of dead-end", async () => {
