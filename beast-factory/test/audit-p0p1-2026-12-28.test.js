@@ -245,10 +245,10 @@ test("P1 cost estimate non-zero + cap trips; maxModelCalls enforced", () => {
 });
 
 test("P1 poll focus/load sequencing/preview dead buttons/demo badge (UI source)", () => {
-  assert.ok(js.includes("loadSeq") && js.includes("staleNote") && js.includes("Data may be stale"));
+  assert.ok(js.includes("loadSeq") && js.includes("staleNote") && js.includes("Showing saved data — last updated") && js.includes("Reconnecting automatically."));
   assert.ok(js.includes("renderDeferredForFocus") && js.includes("#board, #projects, #agentKeys, #previewModal"));
   assert.ok(!js.includes('if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;'), "composer focus no longer freezes poll");
-  assert.ok(js.includes("previewReason") && js.includes("Open full unavailable") && js.includes("Deploy unavailable"));
+  assert.ok(js.includes("previewReason") && js.includes("Open full is unavailable") && js.includes("Deploy is unavailable"));
   assert.ok(css.includes("#previewClose{position:sticky"));
   assert.ok(!css.includes("#keyBadge{display:none}"), "demo badge visible on mobile");
   assert.ok(css.includes("#keyBadge{display:inline-flex"));

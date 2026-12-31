@@ -21,6 +21,7 @@ export class PostgresQuery extends PostgresFallback {
 
   async close() {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
+    if (this.fallbackWriteTimer) { clearTimeout(this.fallbackWriteTimer); this.fallbackWriteTimer = null; }
     const pool = this.pgPool; this.pgPool = null; this.pgPoolPromise = null;
     try { await pool?.end?.(); } catch {}
   }

@@ -10,12 +10,25 @@ import { createApp } from "../src/server.js";
 const { handler } = createApp();
 
 export function normalizeUrl(rawUrl) {
-  const url = new URL(rawUrl || "/", "http://x");
+  let url;
+  try { url = new URL(rawUrl || "/", "http://x"); }
+  catch { return "/"; } // malformed rawUrl: shell, never a throw (L1)
   const original = url.searchParams.get("__path");
-  if (!original) return rawUrl;
+  if (!original) return rawUrl || "/";
   url.searchParams.delete("__path");
+  // __path is rewrite-supplied, not trusted input: it must be a plain
+  // absolute path. Absolute URLs, protocol-relative //host, backslashes
+  // and control chars are routing-poisoning attempts — drop to shell.
+  // An embedded ?query in __path is split out and merged (outer params
+  // win) instead of producing a duplicate-? URL for the router.
+  if (original.length > 2048 || !original.startsWith("/") || original.startsWith("//")
+    || /[\\\s\x00-\x1f\x7f]/.test(original)) return "/";
+  const [pathOnly, embeddedQs] = original.split("?", 2);
+  if (!pathOnly.startsWith("/") || pathOnly.startsWith("//")) return "/";
+  if (embeddedQs) for (const [k, v] of new URLSearchParams(embeddedQs))
+    if (!url.searchParams.has(k)) url.searchParams.set(k, v);
   const qs = url.searchParams.toString();
-  return original + (qs ? `?${qs}` : "");
+  return pathOnly + (qs ? `?${qs}` : "");
 }
 
 export default function vercelHandler(req, res) {

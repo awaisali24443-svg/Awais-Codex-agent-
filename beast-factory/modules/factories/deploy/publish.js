@@ -47,7 +47,7 @@ export function versionHistory(store, artifact) {
     bytes: v.bytes ?? Buffer.byteLength(v.content || ""),
     size: formatBytes(v.bytes ?? Buffer.byteLength(v.content || "")),
     summary: v.summary || "", summaryOnly: !hasBody(v), sha256: v.sha256,
-    previewPath: hasBody(v) ? `/preview/${v.id}` : null,
+    previewPath: hasBody(v) ? `/preview/${encodeURIComponent(v.id)}` : null,
     stablePath: stablePath(rootArtifact(store, artifact)),
     versionPath: hasBody(v) ? `/app/${keyOf(store, artifact)}/v/${i + 1}` : null,
     isPublished: Boolean(published && published.status === "live" && published.artifactId === v.id),

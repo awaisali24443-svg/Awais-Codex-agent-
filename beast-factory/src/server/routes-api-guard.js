@@ -2,9 +2,17 @@
 // (split from src/server.js). Falls through when the request may proceed.
 import { isLeaseExpired, isStalePlanning } from "../../modules/missions/backend.js";
 import { archiveStaleRoots, isStaleSandbox } from "../../modules/supervisor/backend.js";
+import { csrfOriginOk } from "./http-helpers.js";
 
 export async function handleApiGuard(ctx, req, res, url, path) {
-  const { store, engine, clientIp, limiters, expensiveOp, inFlightByIp, MAX_CONCURRENT_EXPENSIVE, reqCtx, json, storageUnavailableBody, refreshStore, root } = ctx;
+  const { store, engine, env, clientIp, limiters, expensiveOp, inFlightByIp, MAX_CONCURRENT_EXPENSIVE, reqCtx, json, storageUnavailableBody, refreshStore, root } = ctx;
+  // Defense in depth (bug #19): app.js already refuses cross-origin
+  // mutations before routing; repeat here so every cookie-authenticated
+  // API mutation behind the auth gate is covered even if dispatch order
+  // changes. Public app-data and the WhatsApp webhook run before this
+  // guard and never reach it.
+  if (!csrfOriginOk(req, env))
+    return json(res, 403, { error: "cross-origin request refused", code: "csrf_origin_mismatch" });
   const opGroup = expensiveOp(req.method, path);
   if (opGroup) {
     const ip = clientIp(req);
@@ -46,8 +54,11 @@ export async function handleApiGuard(ctx, req, res, url, path) {
     const missionId = req.headers["x-wais-mission-id"]
       || path.match(/^\/api\/missions\/([\w-]+)\/poll$/)?.[1] || null;
     const entry = { opGroup, path, missionId, startedAt: Date.now() };
-    if (!inFlightByIp.has(ip)) inFlightByIp.set(ip, new Set());
-    inFlightByIp.get(ip).add(entry);
+    // Insert atomically with the entry: the registry prunes empty sets
+    // on get(), so set(ip, new Set()) then get(ip).add() can find the
+    // empty set already gone.
+    const existing = inFlightByIp.get(ip);
+    if (existing) existing.add(entry); else inFlightByIp.set(ip, new Set([entry]));
     let released = false;
     const release = () => { if (!released) { released = true; const set = inFlightByIp.get(ip); set?.delete(entry); if (set && !set.size) inFlightByIp.delete(ip); } };
     res.on?.("finish", release); res.on?.("close", release);

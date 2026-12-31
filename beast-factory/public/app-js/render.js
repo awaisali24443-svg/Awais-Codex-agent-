@@ -1,16 +1,16 @@
-// WAIS Studio — board render (active panel only) + board filter wiring.
+// Awais Codex — board render (active panel only) + board filter wiring.
 import { $, canonicalizeHash, current, esc, expandable, setCurrentFactory, state, wireExpanders } from
   "./state.js";
-import { act, api, toast } from "./api.js";
+import { act, actionKey, api, clearActionKey, toast } from "./api.js";
 import { updateStatusLine } from "./chrome.js";
 import { draftFactory, localSubmissions, removeSubmission, restoreDraft, submissionCardsHtml, submitObjective
   } from "./composer.js";
 import { load } from "./load.js";
-import { boardCounts, boardMissions, columnEmptyHtml, missionActs, missionEvidenceLine,
+import { approvableStep, boardCounts, boardMissions, columnEmptyHtml, missionActs, missionEvidenceLine,
   missionRetryLine, missionRunLabel, missionStaleLine, missionStatusLine, missionTimeline,
-  requeueAndRun, runMissionById, statusBadgeClass } from "./missions.js";
+  requeueAndRun, runMissionById, statusBadgeClass, statusLabel } from "./missions.js";
 import { activeTab, applySectionContext } from "./nav.js";
-import { actionKey, claimPreviewGen, clearActionKey, deployWithApproval, downloadArtifact, fetchArtifactBody,
+import { claimPreviewGen, deployWithApproval, downloadArtifact, fetchArtifactBody,
   inlineArtifacts, missionArtifacts, openPreview, previewGen } from "./preview.js";
 import { renderProjects } from "./projects.js";
 import { renderAgentKeys, renderWaSettings } from "./settings.js";
@@ -35,15 +35,15 @@ function render() {
   if (draftFactory !== current) restoreDraft(current);
   lastRenderedFactory = current;
   canonicalizeHash(current);
-  document.title = "WAIS Studio";
+  document.title = "Awais Codex Agent";
   applySectionContext(); // heading/subtitle/chips match the open section
   const kb = $("#keyBadge");
   kb.textContent = state.settings.mock ? "Demo mode" : state.settings.keyConfigured ? "Ready" : "Setup needed";
   kb.className = "badge " + (state.settings.keyConfigured || state.settings.mock ? "ok" : "warn");
   const banner = $("#ephemeralBanner");
   banner.classList.toggle("hidden", !state.server?.storeEphemeral);
-  if (state.server?.storageDegraded) banner.textContent = "⚠ Postgres temporarily unavailable — WAIS Studio is serving fallback storage. New model work pauses before quota spend and resumes automatically; a server restart before recovery can lose recent changes.";
-  else if (state.server?.storeEphemeral) banner.textContent = "⚠ Ephemeral storage: chats, settings and usage on this deployment reset when the server cold-starts. Set DATABASE_URL (Postgres) in server env to make data persistent. The API key in server env survives.";
+  if (state.server?.storageDegraded) banner.textContent = "Storage is temporarily unavailable — Awais Codex is using fallback storage. New work pauses and resumes automatically; a server restart before recovery could lose recent changes.";
+  else if (state.server?.storeEphemeral) banner.textContent = "Temporary storage: chats, settings and usage reset when the server restarts. Set DATABASE_URL (Postgres) in the server environment to keep data. The API key survives.";
   // Only the active panel is built: hidden Projects/Settings (and the
   // board while in them) were rebuilt + rewired on every thinking poll.
   if (activeTab === "work") {
@@ -53,60 +53,66 @@ function render() {
   const visibleTotal = cols.reduce((n, [s]) => n + boardMissions(s).length, 0);
   if (!visibleTotal && !localSubmissions.length) {
     $("#board").innerHTML = bfActive
-      ? '<div class="col"><p class="muted" role="status">No tasks match your search. Clear the search above to see all tasks.</p></div>'
-      : '<div class="col"><p class="muted" role="status">No tasks yet — write your first task above and tap Send. Results, approvals and artifacts will appear here.</p></div>';
+      ? '<div class="col"><p class="col-empty" role="status">No tasks match your search. Clear the search to see all tasks.</p></div>'
+      : '<div class="col"><p class="col-empty" role="status">No tasks yet — write your first task above and tap Send. Results and approvals will appear here.</p></div>';
   } else $("#board").innerHTML = cols.map(([s, label]) => {
     const all = boardMissions(s);
     const ms = [...all].reverse().slice(0, 20); // newest first, board stays usable
-    return `<div class="col"><h3>${label} (${all.length})</h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<div class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(m.status)}</span></div><div class="model-line">${esc(missionRunLabel(m))}</div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionStaleLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionTimeline(m)}${missionArtifacts(m)}${m.evidence ? `<details data-details-key="${esc(m.id)}:full"><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<p><strong>Evidence:</strong><br>${m.evidence.evidence.map(esc).join("<br>")}</p>` : ""}${(m.evidence.risks || []).length ? `<p><strong>Risks:</strong><br>${m.evidence.risks.map(esc).join("<br>")}</p>` : ""}${m.evidence.next ? `<p><strong>Next:</strong> ${esc(m.evidence.next)}</p>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line">◆ Working in the sandbox — polling automatically, no extra request spent.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note">Voice note · ${esc(n.at.slice(0, 16).replace("T", " "))}${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${m.id}:${n.id}">Play</button><span id="audio-${n.id}"></span>` : ""}</div>`).join("")}</div>`).join("") || columnEmptyHtml(s, boardCounts(), bfActive)}${all.length > 20 ? `<p class="muted">Showing newest 20 of ${all.length}.</p>` : ""}</div>`;
+    return `<section class="col" data-column="${esc(s)}" aria-label="${esc(label)}, ${all.length} tasks"><h3>${esc(label)} <span class="col-count" aria-hidden="true">${all.length}</span></h3>${s === "running" ? submissionCardsHtml() : ""}${ms.map((m) => `<article class="mission tilt-card" data-status="${esc(m.status)}"><div class="m-title"><strong>${esc(m.title)}</strong> <span class="badge ${statusBadgeClass(m.status)}">${esc(statusLabel(m.status))}</span></div><div class="model-line">${esc(missionRunLabel(m))}</div>${expandable(m.objective, "objective")}${m.blockedReason ? expandable(m.blockedReason, "err") : ""}${missionStatusLine(m)}${missionStaleLine(m)}${missionRetryLine(m)}${m.evidence ? expandable(m.evidence.summary, "ev") : ""}${missionEvidenceLine(m)}${missionTimeline(m)}${missionArtifacts(m)}${m.evidence ? `<details class="full-result" data-details-key="${esc(m.id)}:full"><summary>Full result</summary>${(m.evidence.evidence || []).length ? `<div class="result-section"><h4>Evidence</h4><p>${m.evidence.evidence.map(esc).join("<br>")}</p></div>` : ""}${(m.evidence.risks || []).length ? `<div class="result-section"><h4>Risks</h4><p>${m.evidence.risks.map(esc).join("<br>")}</p></div>` : ""}${m.evidence.next ? `<div class="result-section"><h4>Next step</h4><p>${esc(m.evidence.next)}</p></div>` : ""}</details>` : ""}${m.antigravity && m.status === "running" ? `<div class="model-line" role="status">Working in the sandbox — this card updates itself.</div>` : ""}<div class="acts">${missionActs(m)}</div>${(m.voiceNotes || []).map((n) => `<div class="voice-note"><span class="voice-note-label">Voice note</span> <time>${esc(String(n.at || "").slice(0, 16).replace("T", " "))}</time>${n.transcript ? ` — “${esc(n.transcript)}”` : ""}${n.hasAudio ? ` <button data-play="${esc(m.id)}:${esc(n.id)}" aria-label="Play voice note">Play</button><span id="audio-${esc(n.id)}"></span>` : ""}</div>`).join("")}</article>`).join("") || columnEmptyHtml(s, boardCounts(), bfActive)}${all.length > 20 ? `<p class="muted col-more">Showing the newest 20 of ${all.length}.</p>` : ""}</section>`;
   }).join("");
   const mn = $("#missionsNote");
   if (mn) {
     const total = state.missionsTotal ?? state.missions.length;
     mn.classList.toggle("hidden", total <= state.missions.length);
-    if (total > state.missions.length) mn.textContent = `Showing latest ${state.missions.length} of ${total} tasks.`;
+    if (total > state.missions.length) mn.textContent = `Showing the latest ${state.missions.length} of ${total} tasks.`;
   }
   document.querySelectorAll("[data-sub-retry]").forEach((b) => b.onclick = () => submitObjective(localSubmissions.find((r) => r.id === b.dataset.subRetry)));
   document.querySelectorAll("[data-sub-dismiss]").forEach((b) => b.onclick = () => removeSubmission(b.dataset.subDismiss));
   document.querySelectorAll("[data-run]").forEach((b) => b.onclick = () => act(() => runMissionById(b.dataset.run), null, b));
   document.querySelectorAll("[data-read]").forEach((b) => b.onclick = () => { const m = state.missions.find((x) => x.id === b.dataset.read); speak(`${m.title}. ${m.evidence?.summary || ""} ${(m.evidence?.evidence || []).join(". ")}`); });
   document.querySelectorAll("[data-note]").forEach((b) => b.onclick = () => toggleVoiceNote(b.dataset.note, b));
-  document.querySelectorAll("[data-play]").forEach((b) => b.onclick = () => act(async () => { const [mid, nid] = b.dataset.play.split(":"); const r = await api(`/api/missions/${mid}/voice-notes/${nid}`); const slot = document.querySelector(`#audio-${CSS.escape(nid)}`); if (!slot) return; slot.innerHTML = ""; if (r.note.dataUrl && /^data:audio\//.test(r.note.dataUrl)) { const a = document.createElement("audio"); a.controls = true; a.autoplay = true; a.src = r.note.dataUrl; slot.appendChild(a); } else slot.textContent = " (audio no longer stored)"; }));
-  document.querySelectorAll("[data-verify]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${b.dataset.verify}/verify`, { method: "POST", body: JSON.stringify({ pass: true, notes: "verified" }) }); await load(); }, "Done — verified and closed."));
+  document.querySelectorAll("[data-play]").forEach((b) => b.onclick = () => act(async () => { const [mid, nid] = b.dataset.play.split(":"); const r = await api(`/api/missions/${encodeURIComponent(mid)}/voice-notes/${encodeURIComponent(nid)}`); const slot = document.querySelector(`#audio-${CSS.escape(nid)}`); if (!slot) return; slot.innerHTML = ""; if (r.note.dataUrl && /^data:audio\//.test(r.note.dataUrl)) { const a = document.createElement("audio"); a.controls = true; a.autoplay = true; a.src = r.note.dataUrl; slot.appendChild(a); } else slot.textContent = " Audio is no longer stored."; }));
+  document.querySelectorAll("[data-verify]").forEach((b) => b.onclick = () => act(async () => { await api(`/api/missions/${encodeURIComponent(b.dataset.verify)}/verify`, { method: "POST", body: JSON.stringify({ pass: true, notes: "verified" }) }); await load(); }, "Verified and closed."));
   document.querySelectorAll("[data-reject]").forEach((b) => b.onclick = () => {
     // Inline repair-note input (no window.prompt).
     const acts = b.parentElement;
     if (acts.querySelector(".repair-note")) { acts.querySelector(".repair-note").focus(); return; }
     const input = document.createElement("input");
-    input.className = "repair-note"; input.placeholder = "What is wrong? Goes into the one repair request";
+    input.className = "repair-note"; input.placeholder = "What needs fixing?";
     input.setAttribute("aria-label", "Repair note");
-    const go = document.createElement("button"); go.textContent = "Send back"; go.className = "primary small";
+    const go = document.createElement("button"); go.textContent = "Send for repair"; go.className = "primary small";
     go.onclick = () => act(async () => {
-      await api(`/api/missions/${b.dataset.reject}/verify`, { method: "POST", body: JSON.stringify({ pass: false, notes: input.value.trim() || "Sent back" }) });
+      await api(`/api/missions/${encodeURIComponent(b.dataset.reject)}/verify`, { method: "POST", body: JSON.stringify({ pass: false, notes: input.value.trim() || "Sent back" }) });
       await load();
-    }, "Sent back for the repair round.");
+    }, "Sent back for repair.");
     acts.append(input, go); input.focus();
   });
   document.querySelectorAll("[data-orch-approve],[data-orch-reject]").forEach((b) => b.onclick = () => act(async () => {
     const raw = b.dataset.orchApprove || b.dataset.orchReject; const [mid, step] = raw.split(":");
     const decision = b.dataset.orchApprove ? "approve" : "reject";
-    await api(`/api/missions/${mid}/orchestration/approve`, { method: "POST", body: JSON.stringify({ step: Number(step), decision }) });
+    // Re-check against live state: a stale button (poll moved the team on,
+    // step already approved/run) must never approve a future step.
+    const cur = (state.missions || []).find((x) => x.id === mid);
+    const st = cur ? approvableStep(cur) : null;
+    if (!st || String(st.n) !== String(step)) { toast("That approval is no longer current — nothing was approved. Check the card.", true); await load(); return; }
+    if (decision === "approve" && !confirm(`Approve step ${st.n}: ${st.title}? It will run next.`)) return;
+    await api(`/api/missions/${encodeURIComponent(mid)}/orchestration/approve`, { method: "POST", body: JSON.stringify({ step: Number(step), decision }) });
     await load();
     const mm = state.missions.find((x) => x.id === mid);
-    toast(decision === "reject" ? "Rejected — step blocked with reason."
+    toast(decision === "reject" ? "Rejected — that step is blocked."
       : mm?.status === "blocked" ? "Approved — tap Resume team on the card to continue."
-      : "Approved — the team continues on the next run/poll.");
+      : "Approved — the team will continue automatically.");
   }, null, b));
   document.querySelectorAll("[data-requeue]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.requeue), null, b));
   document.querySelectorAll("[data-recover]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.recover, { modelId: "flash-lite-3-5" }), null, b));
   document.querySelectorAll("[data-worker-repair]").forEach((b) => b.onclick = () => act(() => requeueAndRun(b.dataset.workerRepair, { workerRepair: true }), null, b));
   document.querySelectorAll("[data-poll]").forEach((b) => b.onclick = () => act(async () => {
-    const r = await api(`/api/missions/${b.dataset.poll}/poll`, { method: "POST", body: "{}" }); await load();
-    toast(r.ok ? "Finished — in the Verify column." : r.reason === "antigravity_running" ? "Sandbox still working — auto-polling continues, no extra request spent." : `Poll: ${r.detail || r.reason}`, !r.ok && r.reason !== "antigravity_running");
+    const r = await api(`/api/missions/${encodeURIComponent(b.dataset.poll)}/poll`, { method: "POST", body: "{}" }); await load();
+    toast(r.ok ? "Finished — ready in Verify." : r.reason === "antigravity_running" ? "Sandbox still working — the card updates itself." : `Sandbox check: ${r.detail || r.reason}`, !r.ok && r.reason !== "antigravity_running");
   }));
   document.querySelectorAll("[data-files]").forEach((b) => b.onclick = () => act(async () => {
-    const r = await fetch(`/api/missions/${b.dataset.files}/files`);
-    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `files download failed (${r.status})`); }
+    const r = await fetch(`/api/missions/${encodeURIComponent(b.dataset.files)}/files`);
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Could not download sandbox files (${r.status}).`); }
     const blob = await r.blob(); const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = `beast-${b.dataset.files.slice(0, 8)}-sandbox-files.tar`; a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast("Sandbox files downloaded.");
@@ -122,10 +128,10 @@ function render() {
   }, null, b));
   document.querySelectorAll("[data-art-bundle]").forEach((b) => b.onclick = () => act(async () => {
     const r = await fetch(`/api/artifacts/${encodeURIComponent(b.dataset.artBundle)}/bundle`);
-    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `bundle failed (${r.status})`); }
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error || `Could not create the ZIP bundle (${r.status}).`); }
     const blob = await r.blob(); const a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = "wais-export.zip"; a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast("ZIP bundle downloaded.");
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000); toast("ZIP downloaded.");
   }, null, b));
   document.querySelectorAll("[data-art-deploy]").forEach((b) => b.onclick = () => act(async () => {
     const a = (state.artifacts || []).find((x) => x.id === b.dataset.artDeploy);
@@ -137,7 +143,7 @@ function render() {
     const scope = `regenerate:${b.dataset.artRegen}`;
     const r = await api(`/api/artifacts/${encodeURIComponent(b.dataset.artRegen)}/regenerate`, { method: "POST", body: JSON.stringify({ idempotencyKey: actionKey(scope) }) });
     clearActionKey(scope);
-    await load(); toast("Regenerating the real file — new task card created.");
+    await load(); toast("Regenerating the file — a new task card was created.");
     if (r.mission?.id) await runMissionById(r.mission.id);
   }, null, b));
   document.querySelectorAll("[data-mission-report]").forEach((b) => b.onclick = () => {
@@ -155,8 +161,8 @@ function render() {
   if (activeTab === "setup") {
     const gk = $("#globalKeyState");
     if (gk) gk.textContent = state.settings.keyConfigured
-      ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. The global key is the fallback for every agent.`
-      : "Not configured yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on server) or set GEMINI_API_KEY in server env.";
+      ? `Configured (${state.settings.keySource}) ${state.settings.globalKeyHint || ""}. Used as the fallback for every agent.`
+      : "Not set up yet. Paste the Gemini key here (needs BEAST_VAULT_SECRET on the server), or set GEMINI_API_KEY in the server environment.";
     renderAgentKeys();
     renderWaSettings();
   }

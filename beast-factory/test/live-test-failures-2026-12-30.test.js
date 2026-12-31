@@ -68,7 +68,7 @@ test("finished child heals stuck step on resume (2/5 case)", async () => {
 test("UI: no false Done, no duplicate submitting, auto-resume, voice confirm cleared", () => {
   assert.match(app, /const finished = r\.mission\?\.status === "verify"/);
   assert.match(app, /deadline_pause.*steps_in_flight.*already_running/);
-  assert.match(app, /still working.*team \$\{r\.done/);
+  assert.match(app, /still working.*\$\{r\.done \?\? 0\}\/\$\{r\.total\} steps done/);
   assert.match(app, /realIds\.has\(r\.missionId\)/);
   assert.match(app, /removeSubmission\(row\.id\); \/\/ real card replaces submitting card/);
   assert.match(app, /stuckRoot/);

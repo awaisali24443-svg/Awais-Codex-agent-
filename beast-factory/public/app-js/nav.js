@@ -1,4 +1,4 @@
-// WAIS Studio — section nav (Studio/Projects/Settings) + legacy hash routing.
+// Awais Codex — section nav (Studio/Projects/Settings) + legacy hash routing.
 import { $, canonicalizeHash, current, setCurrentFactory, state } from "./state.js";
 import { restoreDraft, saveDraft } from "./composer.js";
 import { render } from "./render.js";
@@ -17,11 +17,12 @@ window.addEventListener("hashchange", () => {
 setCurrentFactory("main-office");
 canonicalizeHash(current); // initial load: bare "/" -> #/factory/main-office
 let activeTab = "work";
+let draftRestored = false; // boot guard: textarea starts empty, so saving before the first restore would delete the stored draft
 // Hero heading/subtitle/chips follow the open section.
 const SECTION_CONTEXT = {
-  work: { heading: "What should WAIS Studio do?", tagline: "Write your task — WAIS completes it.", chips: true },
-  projects: { heading: "Client projects", tagline: "Track each project from intake to handover.", chips: false },
-  setup: { heading: "Settings", tagline: "API keys for WAIS and each agent.", chips: false },
+  work: { heading: "What should Awais Codex do?", tagline: "Write your task — Awais Codex completes it.", chips: true },
+  projects: { heading: "Client projects", tagline: "Every client project, from intake to handover.", chips: false },
+  setup: { heading: "Settings", tagline: "API keys for Awais Codex and each agent — stored encrypted.", chips: false },
 };
 function applySectionContext() {
   const ctx = SECTION_CONTEXT[activeTab] || SECTION_CONTEXT.work;
@@ -30,7 +31,7 @@ function applySectionContext() {
   const chips = $("#starterRow"); if (chips) chips.classList.toggle("hidden", !ctx.chips);
 }
 function setActiveTab(tab) {
-  saveDraft(); // composer draft survives every navigation
+  if (draftRestored) saveDraft(); // composer draft survives navigation; never save (and delete) before first restore
   activeTab = ["work", "projects", "setup"].includes(tab) ? tab : "work";
   document.querySelectorAll("[data-panel]").forEach((el) => el.classList.toggle("hidden", el.dataset.panel !== activeTab));
   document.querySelectorAll("#mobileNav [data-tab]").forEach((b) => {
@@ -38,7 +39,7 @@ function setActiveTab(tab) {
     b.classList.toggle("active", b.dataset.tab === activeTab);
   });
   applySectionContext();
-  if (activeTab === "work") restoreDraft(current);
+  if (activeTab === "work") { restoreDraft(current); draftRestored = true; }
   // render() now builds only the active panel (hidden panels were rebuilt
   // on every 2s thinking poll); switching must paint the newly shown one.
   if (state) render();

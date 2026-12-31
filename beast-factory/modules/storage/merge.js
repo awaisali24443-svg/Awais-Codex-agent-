@@ -21,7 +21,10 @@ export const same = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(ca
 // merge must not resurrect a superseded verify-state duplicate. Done
 // still wins explicitly in mergeRecord before rank is consulted.
 const STATUS_RANK = { queued: 0, running: 1, blocked: 2, failed: 2, verify: 3, superseded: 4, done: 5 };
-const PHASE_RANK = { released: 0, reserved: 1, dispatched: 2, spent: 3, failed: 3 };
+// spent is terminal success and must outrank failed: equal rank kept a
+// failed-first quota row failed, inviting a retry/double-spend.
+const PHASE_RANK = { released: 0, reserved: 1, dispatched: 2, failed: 3, spent: 4 };
+const isPlainObject = (v) => v && typeof v === "object" && !Array.isArray(v);
 function unionArrays(a, b) {
   const seen = new Set(), out = [];
   for (const x of [...(a || []), ...(b || [])]) {
@@ -41,9 +44,17 @@ function mergeSubmission(l, r) {
     maxAttempts: winner.maxAttempts || Math.max(l.maxAttempts || 0, r.maxAttempts || 0),
     firstAt: [l.firstAt, r.firstAt, l.at, r.at].filter(Boolean).sort()[0] || winner.at };
 }
-function mergeRecord(baseRec, localRec, remoteRec) {
-  if (!baseRec) return clone(localRec);
+function mergeRecord(baseRec, localRec, remoteRec, tsHint = null) {
+  // No base (same-ID concurrent create, or fallback merge against an
+  // empty base): field-merge against {} instead of returning local
+  // wholesale and discarding every remote-only field/update.
+  if (!baseRec) baseRec = {};
   const out = clone(remoteRec);
+  // Parent timestamps decide scalar conflicts; nested plain-object
+  // merges inherit them via tsHint (nested objects rarely carry their
+  // own updatedAt).
+  const localTs = String(tsHint?.local ?? localRec.updatedAt ?? "");
+  const remoteTs = String(tsHint?.remote ?? remoteRec.updatedAt ?? "");
   const keys = new Set([...Object.keys(baseRec), ...Object.keys(localRec), ...Object.keys(remoteRec)]);
   // Status first: lease merge below reads out.status, which must be the
   // MERGED status, not whichever side happened to be remote.
@@ -64,11 +75,11 @@ function mergeRecord(baseRec, localRec, remoteRec) {
       // never regresses. Equal timestamps fall back to rank.
       if (l === "done" || r === "done") out[k] = "done";
       else {
-        const lt = String(localRec.statusAt || localRec.updatedAt || ""), rt = String(remoteRec.statusAt || remoteRec.updatedAt || "");
+        const lt = String(localRec.statusAt || localTs || ""), rt = String(remoteRec.statusAt || remoteTs || "");
         out[k] = lt === rt ? ((STATUS_RANK[l] ?? 0) >= (STATUS_RANK[r] ?? 0) ? l : r) : (lt > rt ? l : r);
       }
     }
-    else if (["requestCount", "attempts", "providerRetryCount", "workerRepairCount", "evaluatorIters"].includes(k)) out[k] = Math.max(l || 0, r || 0);
+    else if (["requestCount", "attempts", "providerRetryCount", "workerRepairCount", "evaluatorIters", "polls"].includes(k)) out[k] = Math.max(l || 0, r || 0);
     else if (k === "submission") out[k] = mergeSubmission(l, r);
     else if (k === "nextRetryAt") out[k] = [l, r].filter(Boolean).sort().at(-1) || null;
     else if (k === "providerFailure" || k === "lastProviderFailure") out[k] = clone(String(l?.at || "") >= String(r?.at || "") ? l : r);
@@ -89,58 +100,89 @@ function mergeRecord(baseRec, localRec, remoteRec) {
         out[k] = clone((l.heartbeatAt || 0) >= (r.heartbeatAt || 0) ? l : r);
       }
     }
-    else if (k === "orchestration" && l && r) out[k] = mergeOrchestration(l, r);
+    else if (k === "orchestration" && l && r) out[k] = mergeOrchestration(l, r, localTs, remoteTs);
     else if (k === "updatedAt") out[k] = String(l) >= String(r) ? l : r;
-    else out[k] = clone(String(localRec.updatedAt || "") >= String(remoteRec.updatedAt || "") ? l : r);
+    else if (isPlainObject(l) && isPlainObject(r))
+      // Nested object (antigravity, budget, ...): field-merge instead of
+      // wholesale newer-wins dropping the other side's sub-fields.
+      out[k] = mergeRecord(isPlainObject(b) ? b : {}, l, r, { local: localTs, remote: remoteTs });
+    else out[k] = clone(localTs >= remoteTs ? l : r);
   }
   return out;
 }
 
 // Orchestration is ONE object field: wholesale updatedAt-wins let a stale
 // supervisor window regress done steps to pending after reload (live
-// preliminary chai 5/5 -> steps reset). Merge monotonically instead:
-// done steps never regress, counters/rev take max, history unions,
-// artifact bodies union by name+size (longer body kept per name+step).
-const STEP_RANK = { pending: 0, running: 1, failed: 2, done: 3 };
-const ORCH_RANK = { running: 0, awaiting_approval: 1, blocked: 2, done: 3 };
-function mergeOrchestration(l, r) {
-  const newer = String(l.finishedAt || "") >= String(r.finishedAt || "") ? l : r;
-  const out = clone((l.rev || 0) >= (r.rev || 0) ? l : r);
-  out.rev = Math.max(l.rev || 0, r.rev || 0);
-  out.state = (ORCH_RANK[l.state] ?? 0) >= (ORCH_RANK[r.state] ?? 0) ? l.state : r.state;
-  out.nextResumeAt = [l.nextResumeAt, r.nextResumeAt].filter(Boolean).sort().at(-1) || out.nextResumeAt || null;
+// preliminary chai 5/5 -> steps reset). Merge instead: ONLY done is
+// monotonic (orchestration state and step status never regress from
+// done); every other state follows the newer side — rev first (the
+// supervisor bumps it on every save), then the parent mission's
+// updatedAt (approval-resume flips awaiting_approval -> running without
+// a rev bump). Rank alone made awaiting_approval/blocked beat a newer
+// running and a failed step beat its own retry, stalling resume/retry.
+// Counters/rev take max, history/spans union, artifact bodies union by
+// name+step (longer body kept).
+function mergeOrchestration(l, r, localTs = "", remoteTs = "") {
+  const lRev = l.rev || 0, rRev = r.rev || 0;
+  const localNewer = lRev !== rRev ? lRev > rRev
+    : String(localTs || "") !== String(remoteTs || "") ? String(localTs || "") > String(remoteTs || "")
+    : String(l.finishedAt || "") >= String(r.finishedAt || "");
+  const winner = localNewer ? l : r;
+  const out = clone(winner);
+  out.rev = Math.max(lRev, rRev);
+  const doneSide = l.state === "done" ? l : r.state === "done" ? r : null;
+  out.state = doneSide ? "done" : winner.state;
+  // Winner's resume time stands: taking the latest of both let a stale
+  // blocked side's far-future nextResumeAt stall a resumed run.
+  out.nextResumeAt = out.state === "done" ? null : (winner.nextResumeAt || null);
+  if (out.state === "done") out.finishedAt = doneSide.finishedAt || winner.finishedAt || null;
   for (const f of ["modelCalls", "repairs", "activeMs", "resumeCount", "gateRepairRounds", "providerWaits"])
     out[f] = Math.max(l[f] || 0, r[f] || 0);
   out.history = unionArrays(r.history, l.history);
+  if (Array.isArray(l.spans) || Array.isArray(r.spans)) out.spans = unionArrays(r.spans, l.spans);
+  if (Array.isArray(l.progressLog) || Array.isArray(r.progressLog)) out.progressLog = unionArrays(r.progressLog, l.progressLog);
   out.skillsLoaded = [...new Set([...(r.skillsLoaded || []), ...(l.skillsLoaded || [])])];
-  const byN = new Map();
-  for (const st of [...(r.steps || []), ...(l.steps || [])]) {
-    const prev = byN.get(st.n);
-    if (!prev) { byN.set(st.n, clone(st)); continue; }
-    const win = (STEP_RANK[st.status] ?? 0) > (STEP_RANK[prev.status] ?? 0) ? st
-      : (STEP_RANK[st.status] ?? 0) < (STEP_RANK[prev.status] ?? 0) ? prev
-      : (st.attempts || 0) >= (prev.attempts || 0) ? st : prev;
+  const lSteps = new Map((l.steps || []).map((s) => [s.n, s]));
+  const rSteps = new Map((r.steps || []).map((s) => [s.n, s]));
+  out.steps = [...new Set([...rSteps.keys(), ...lSteps.keys()])].sort((a, b) => a - b).map((n) => {
+    const ls = lSteps.get(n), rs = rSteps.get(n);
+    if (!ls || !rs) return clone(ls || rs);
+    let win;
+    if (ls.status === "done" || rs.status === "done") {
+      // Done never regresses; if both done, the newer side's record.
+      win = ls.status === "done" && rs.status === "done" ? (localNewer ? ls : rs)
+        : ls.status === "done" ? ls : rs;
+    } else if ((ls.attempts || 0) !== (rs.attempts || 0)) {
+      win = (ls.attempts || 0) > (rs.attempts || 0) ? ls : rs; // retry attempt beats its failed predecessor
+    } else {
+      win = localNewer ? ls : rs; // same attempt: newer rev/timestamp side (failed vs running decided by recency, not rank)
+    }
     const merged = clone(win);
-    merged.attempts = Math.max(st.attempts || 0, prev.attempts || 0);
-    merged.providerAttempts = Math.max(st.providerAttempts || 0, prev.providerAttempts || 0);
+    merged.attempts = Math.max(ls.attempts || 0, rs.attempts || 0);
+    merged.providerAttempts = Math.max(ls.providerAttempts || 0, rs.providerAttempts || 0);
+    // An approval grant is not revoked by a stale unapproved copy;
+    // rejection lands as failed/blocked, which wins by recency above.
+    if (["pending", "running"].includes(merged.status) && (ls.approved || rs.approved))
+      merged.approved = true;
     const bodies = new Map();
-    for (const b of [...(prev.artifactBodies || []), ...(st.artifactBodies || [])]) {
+    for (const b of [...(rs.artifactBodies || []), ...(ls.artifactBodies || [])]) {
       const key = `${b.name}:${b.step || ""}`;
       if (!bodies.has(key) || String(b.content || "").length > String(bodies.get(key).content || "").length)
         bodies.set(key, clone(b));
     }
-    merged.artifactBodies = [...bodies.values()];
+    if (bodies.size || ls.artifactBodies || rs.artifactBodies) merged.artifactBodies = [...bodies.values()];
     if (merged.status === "done") merged.error = null;
-    byN.set(st.n, merged);
-  }
-  out.steps = [...byN.values()].sort((a, b) => a.n - b.n);
-  if (out.state === "done") out.finishedAt = newer.finishedAt || out.finishedAt;
+    return merged;
+  });
   return out;
 }
 function dedupeCollection(coll, rows) {
-  const keyOf = coll === "quotaLedger" ? (r) => r.idempotencyKey
-    : coll === "whatsappDedupe" ? (r) => r.key
-    : coll === "idempotencyKeys" ? (r) => `${r.scope}:${r.key}` : null;
+  // Missing key parts => no dedupe key (null rows are kept as-is):
+  // "undefined:undefined" previously collapsed every malformed
+  // idempotency record into one.
+  const keyOf = coll === "quotaLedger" ? (r) => r.idempotencyKey || null
+    : coll === "whatsappDedupe" ? (r) => r.key || null
+    : coll === "idempotencyKeys" ? (r) => (r.scope && r.key ? `${r.scope}:${r.key}` : null) : null;
   if (!keyOf) return rows;
   const byKey = new Map(), out = [];
   for (const r of rows) {
@@ -170,12 +212,29 @@ function dedupeCollection(coll, rows) {
 // (idempotencyExplicit, dedupe-forever in createMission) dedupe across
 // non-terminal states too. A derived personal key with one done/blocked
 // + one fresh queued mission is a legitimate resubmit and is kept.
+// Tenant scope for mission dedupe — mirrors missionDedupeScope in
+// modules/missions/engine.js (project > client > personal, computed
+// from clientId/projectId so legacy rows scope correctly). Duplicated
+// here instead of imported: missions/quota.js imports storage/backend,
+// so storage -> missions would be an import cycle. Keep in sync.
+function missionScope(r) {
+  if (r.projectId) return `project:${r.projectId}`;
+  if (r.clientId) return `client:${r.clientId}`;
+  return "personal";
+}
 function dedupeMissions(rows) {
   const byKey = new Map();
   for (const r of rows) {
     if (!r.idempotencyKey) continue;
-    if (!byKey.has(r.idempotencyKey)) byKey.set(r.idempotencyKey, []);
-    byKey.get(r.idempotencyKey).push(r);
+    // Group by scope+key, not the raw key (bugfix4-03 residual): the
+    // same explicit key under a different client/project (or personal)
+    // is a different tenant's mission — grouping globally superseded
+    // it on merge even though createMission/confirmMissionDedupe
+    // correctly kept both. NUL separator: scopes/keys are user text
+    // and must not collide across the boundary.
+    const groupKey = `${missionScope(r)}\0${r.idempotencyKey}`;
+    if (!byKey.has(groupKey)) byKey.set(groupKey, []);
+    byKey.get(groupKey).push(r);
   }
   for (const group of byKey.values()) {
     if (group.length < 2) continue;
@@ -220,8 +279,16 @@ export function mergeStates(base, local, remote) {
     }
     out[coll] = coll === "missions" ? dedupeMissions(out[coll]) : dedupeCollection(coll, out[coll]);
     if (coll === "whatsappDedupe") out[coll] = pruneDedupe(out[coll]);
-    const cap = COLLECTION_CAPS[coll];
-    if (cap && out[coll].length > cap) out[coll] = out[coll].slice(-cap);
+    // runLog is capped at 500 on append (Store.log) but had no merge
+    // cap, so union merges resurrected trimmed history unboundedly.
+    const cap = coll === "runLog" ? 500 : COLLECTION_CAPS[coll];
+    if (cap && out[coll].length > cap) {
+      // Cap by timestamp, not array position: merged order appends
+      // local-only (possibly old) records last, so slice(-cap) kept
+      // stale records and dropped newer remote history.
+      const ts = (r) => String(r.at || r.createdAt || r.updatedAt || "");
+      out[coll] = [...out[coll]].sort((a, b) => ts(a).localeCompare(ts(b))).slice(-cap);
+    }
   }
   // Settings merge per SUB-key for object-valued settings (agentKeys,
   // factoryModels, factoryVoice, circuitBreakers, voice, whatsappAgentState):

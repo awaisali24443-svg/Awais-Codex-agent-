@@ -82,7 +82,46 @@ export type EngineErrorType =
   | 'upstream_error'
   | 'network_error'
   | 'idle_timeout'
+  /** Total runtime ceiling hit, even though bytes kept trickling in. */
+  | 'timeout'
+  /** The upstream interaction itself ended cancelled (not an operator cancel). */
+  | 'cancelled'
   | 'truncated';
+
+/** Every valid {@link EngineErrorType}, for runtime validation of untyped input. */
+export const ENGINE_ERROR_TYPES: readonly EngineErrorType[] = [
+  'auth_failed',
+  'quota_exceeded',
+  'rate_limited',
+  'agent_unavailable',
+  'invalid_request',
+  'upstream_error',
+  'network_error',
+  'idle_timeout',
+  'timeout',
+  'cancelled',
+  'truncated',
+];
+
+export function isEngineErrorType(value: unknown): value is EngineErrorType {
+  return typeof value === 'string' && (ENGINE_ERROR_TYPES as readonly string[]).includes(value);
+}
+
+/**
+ * Whatever a mission managed to produce before it failed.
+ *
+ * Attached to {@link EngineError} so a failed/cancelled/truncated run never
+ * silently discards recoverable output: the executor already accumulates what
+ * was streamed through `text()`, and this carries the authoritative text (which
+ * may be longer than the deltas that arrived) plus the continuation handles.
+ */
+export interface EnginePartialOutput {
+  text?: string;
+  interactionId?: string;
+  environmentId?: string;
+  tokensIn?: number;
+  tokensOut?: number;
+}
 
 /**
  * An engine failure that says what went wrong and whether retrying is safe.
@@ -91,6 +130,8 @@ export type EngineErrorType =
  * on a ~100-run daily quota a wrong retry is a wasted run. Only 429 and 503
  * qualify, and only before the engine has produced any output — once tokens
  * have been generated, the run has been paid for and retrying would pay twice.
+ * Ambiguous failures (other 5xx, a dropped connection) are NOT retryable: the
+ * request may already have been accepted and paid for.
  */
 export class EngineError extends Error {
   constructor(
@@ -98,8 +139,15 @@ export class EngineError extends Error {
     readonly errorType: EngineErrorType,
     readonly retryable = false,
     readonly status?: number,
+    /** Recoverable output produced before the failure, if any. */
+    readonly partial?: EnginePartialOutput,
   ) {
     super(message);
     this.name = 'EngineError';
+  }
+
+  /** Convenience for the common case: the partial answer text, if any. */
+  get partialText(): string | undefined {
+    return this.partial?.text;
   }
 }

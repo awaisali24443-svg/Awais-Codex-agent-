@@ -26,7 +26,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-import { AntigravityEngine } from './antigravity.js';
+import { AntigravityEngine, classify, extractUsage, extractUsageFrom } from './antigravity.js';
+import { ScriptedEngine } from './scripted.js';
 import { EngineAbortedError, EngineError, type EngineContext } from './types.js';
 
 interface Recorded {
@@ -551,5 +552,494 @@ describe('recovery and cancellation', () => {
       () => engine.run('stall', ctx),
       (err: EngineError) => err.errorType === 'idle_timeout',
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Bugfix regressions: retry/double-pay rules, SSE EOF, terminal handling,
+// watchdogs, bounds, duplicate cumulative events, token accounting, recovery
+// criteria, and the scripted engine's errorType/speed/defaults.
+
+describe('retry rules: never pay twice', () => {
+  test('classify marks only 429/503 retryable', () => {
+    assert.equal(classify(429, 'slow down').retryable, true);
+    assert.equal(classify(503, 'unavailable').retryable, true);
+    for (const status of [400, 401, 403, 404, 422, 500, 502, 504]) {
+      assert.equal(classify(status, 'boom').retryable, false, `status ${status}`);
+    }
+  });
+
+  test('a 502 is not retried: it may already have been paid for', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(502, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'bad gateway' } }));
+    });
+    const { ctx } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base).run('once only', ctx),
+      (err: EngineError) => err.errorType === 'upstream_error' && err.retryable === false,
+    );
+    assert.equal(fake.requests.length, 1);
+  });
+
+  test('a 503 is retried exactly once', async () => {
+    let calls = 0;
+    fake = await startFake((_req, res) => {
+      calls += 1;
+      if (calls === 1) {
+        res.writeHead(503, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'unavailable' } }));
+        return;
+      }
+      sse(res, happyStream());
+    });
+    const { ctx } = makeCtx();
+    const result = await engineFor(fake.base).run('retry me', ctx);
+    assert.equal(calls, 2);
+    assert.equal(result.interactionId, 'int_abc');
+  });
+
+  test('a generic 400 on a continuation does not repost fresh', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Invalid prompt: too long' } }));
+    });
+    const { ctx } = makeCtx({ previousInteractionId: 'int_old', environmentId: 'env_old' });
+    await assert.rejects(
+      () => engineFor(fake.base).run('continue', ctx),
+      (err: EngineError) => err.errorType === 'invalid_request',
+    );
+    assert.equal(fake.requests.length, 1, 'an ambiguous 400 must never be reposted');
+  });
+
+  test('a 404 for the agent (not the sandbox) does not repost fresh', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'agent antigravity-preview-09-2026 not found' } }));
+    });
+    const { ctx } = makeCtx({ previousInteractionId: 'int_old', environmentId: 'env_old' });
+    await assert.rejects(
+      () => engineFor(fake.base).run('continue', ctx),
+      (err: EngineError) => err.errorType === 'agent_unavailable',
+    );
+    assert.equal(fake.requests.length, 1);
+  });
+
+  test('an explicitly expired interaction falls back to a fresh sandbox', async () => {
+    let calls = 0;
+    fake = await startFake((_req, res) => {
+      calls += 1;
+      if (calls === 1) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'previous_interaction_id has expired' } }));
+        return;
+      }
+      sse(res, happyStream());
+    });
+    const { ctx } = makeCtx({ previousInteractionId: 'int_old', environmentId: 'env_old' });
+    await engineFor(fake.base).run('continue', ctx);
+    assert.equal(fake.requests.length, 2);
+    assert.equal(fake.requests[1].body.environment, 'remote');
+    assert.equal(fake.requests[1].body.previous_interaction_id, undefined);
+  });
+
+  test('an unknown essential field is not corrected by dropping optionals', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Unknown field: input' } }));
+    });
+    const { ctx } = makeCtx();
+    await assert.rejects(() => engineFor(fake.base).run('nope', ctx));
+    assert.equal(fake.requests.length, 1);
+  });
+
+  test('a vague invalid-field complaint is not an unknown-field correction', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: { message: 'Invalid value in field: store must be boolean' } }));
+    });
+    const { ctx } = makeCtx();
+    await assert.rejects(() => engineFor(fake.base).run('nope', ctx));
+    assert.equal(fake.requests.length, 1);
+  });
+
+  test('an unknown agent_config drops only agent_config, keeping store', async () => {
+    let calls = 0;
+    fake = await startFake((_req, res, body) => {
+      calls += 1;
+      if (calls === 1) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'Unsupported field: agent_config' } }));
+        return;
+      }
+      assert.equal(body.agent_config, undefined);
+      assert.equal(body.store, true, 'unnamed optional fields stay');
+      sse(res, happyStream());
+    });
+    const { ctx } = makeCtx();
+    await engineFor(fake.base, { maxTotalTokens: 1000 }).run('compat', ctx);
+    assert.equal(calls, 2);
+  });
+});
+
+describe('stream tail, terminal status, partial output', () => {
+  test('a final SSE block without a trailing blank line is not dropped', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ interaction: { id: 'int_tail' } })}\n\n`);
+      res.write(`data: ${JSON.stringify({ delta: { text: 'first ' } })}\n\n`);
+      // No trailing blank line, and a multi-byte character at the very end.
+      res.end(
+        `data: ${JSON.stringify({
+          interaction: { id: 'int_tail', status: 'completed', output_text: 'first tail 🚀' },
+        })}`,
+      );
+    });
+    const { ctx, seen } = makeCtx();
+    const result = await engineFor(fake.base).run('tail', ctx);
+    assert.equal(result.text, 'first tail 🚀');
+    assert.equal(seen.text, 'first ');
+  });
+
+  test('status failed with text is a failure, and the partial text is preserved', async () => {
+    fake = await startFake((_req, res) =>
+      sse(res, [
+        { data: { interaction: { id: 'int_f' } } },
+        { data: { delta: { text: 'half an ans' } } },
+        {
+          data: {
+            interaction: { id: 'int_f', status: 'failed', output_text: 'half an answer, then it died' },
+          },
+        },
+      ]),
+    );
+    const { ctx, seen } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base).run('fail late', ctx),
+      (err: EngineError) =>
+        err.errorType === 'upstream_error' && err.partialText === 'half an answer, then it died',
+    );
+    // The authoritative tail was emitted so the executor's snapshot keeps it.
+    assert.equal(seen.text, 'half an answer, then it died');
+  });
+
+  test('status cancelled is a failure, not a success or an operator cancel', async () => {
+    fake = await startFake((_req, res) =>
+      sse(res, [
+        { data: { delta: { text: 'some text' } } },
+        { data: { interaction: { id: 'int_c', status: 'cancelled' } } },
+      ]),
+    );
+    const { ctx, seen } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base).run('cancelled upstream', ctx),
+      (err: EngineError) => err.errorType === 'cancelled' && err.partialText === 'some text',
+    );
+    assert.equal(seen.text, 'some text');
+  });
+
+  test('an error frame preserves the partial output instead of discarding it', async () => {
+    fake = await startFake((_req, res) =>
+      sse(res, [
+        { data: { interaction: { id: 'int_e', output_text: 'kept in full' } } },
+        { data: { error: { message: 'sandbox exploded' } } },
+      ]),
+    );
+    const { ctx, seen } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base).run('error frame', ctx),
+      (err: EngineError) => err.message === 'sandbox exploded' && err.partialText === 'kept in full',
+    );
+    assert.equal(seen.text, 'kept in full');
+  });
+
+  test('cumulative tool calls and summaries are emitted exactly once', async () => {
+    const stepFrame = (calls: unknown[]) => ({
+      data: {
+        step: { summary: 'Working', tool_calls: calls },
+        interaction: {
+          id: 'int_dup',
+          steps: calls.map((c: any) => ({ type: 'tool_call', name: c.name, arguments: c.arguments })),
+        },
+      },
+    });
+    fake = await startFake((_req, res) =>
+      sse(res, [
+        stepFrame([{ name: 'read_file', arguments: { path: 'a.ts' } }]),
+        stepFrame([
+          { name: 'read_file', arguments: { path: 'a.ts' } },
+          { name: 'write_file', arguments: { path: 'b.ts' } },
+        ]),
+        {
+          data: {
+            interaction: { id: 'int_dup', status: 'completed', output_text: 'done' },
+          },
+        },
+      ]),
+    );
+    const { ctx, seen } = makeCtx();
+    await engineFor(fake.base).run('dedupe', ctx);
+    assert.deepEqual(seen.tools, ['read_file', 'write_file']);
+    assert.equal(seen.logs.filter((l) => l === 'Working').length, 1);
+  });
+});
+
+describe('watchdogs and bounds', () => {
+  test('a trickling stream hits the total runtime ceiling, not the idle watchdog', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ interaction: { id: 'int_trickle' } })}\n\n`);
+      const timer = setInterval(() => {
+        res.write(`data: ${JSON.stringify({ delta: { text: '.' } })}\n\n`);
+      }, 40);
+      res.on('close', () => clearInterval(timer));
+    });
+    const { ctx } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base, { idleTimeoutMs: 60_000, maxRuntimeMs: 300 }).run('trickle', ctx),
+      (err: EngineError) => err.errorType === 'timeout',
+    );
+  });
+
+  test('an oversized incomplete frame is cut off with partial output kept', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(`data: ${JSON.stringify({ delta: { text: 'kept' } })}\n\n`);
+      res.write(`data: ${'x'.repeat(5000)}`); // never terminated
+    });
+    const { ctx, seen } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base, { maxBufferedBytes: 1024 }).run('huge frame', ctx),
+      (err: EngineError) => err.errorType === 'upstream_error' && err.partialText === 'kept',
+    );
+    assert.equal(seen.text, 'kept');
+  });
+
+  test('output beyond the character cap is truncated loudly, not buffered forever', async () => {
+    fake = await startFake((_req, res) =>
+      sse(res, [
+        { data: { delta: { text: 'x'.repeat(100) } } },
+        { data: { interaction: { id: 'int_big', status: 'completed', output_text: 'x'.repeat(100) } } },
+      ]),
+    );
+    const { ctx, seen } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base, { maxOutputChars: 10 }).run('too long', ctx),
+      (err: EngineError) => err.errorType === 'truncated' && err.partialText === 'x'.repeat(10),
+    );
+    assert.equal(seen.text, 'x'.repeat(10));
+  });
+
+  test('a huge error body is read bounded and reported short', async () => {
+    fake = await startFake((_req, res) => {
+      res.writeHead(500, { 'content-type': 'text/plain' });
+      res.end('e'.repeat(1024 * 1024));
+    });
+    const { ctx } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base).run('huge error', ctx),
+      (err: EngineError) => err.errorType === 'upstream_error' && err.message.length < 1000,
+    );
+    assert.equal(fake.requests.length, 1);
+  });
+
+  test('invalid numeric options are rejected at construction', () => {
+    assert.throws(() => engineFor('http://x', { idleTimeoutMs: 0 }), RangeError);
+    assert.throws(() => engineFor('http://x', { maxRuntimeMs: Number.NaN }), RangeError);
+    assert.throws(() => engineFor('http://x', { recoveryAttempts: -1 }), RangeError);
+    assert.throws(() => engineFor('http://x', { retryDelayMs: -5 }), RangeError);
+  });
+});
+
+describe('token accounting', () => {
+  test('total_token_count is never recorded as output tokens', () => {
+    assert.deepEqual(extractUsageFrom({ total_token_count: 900 }), {
+      tokensIn: undefined,
+      tokensOut: undefined,
+    });
+    assert.deepEqual(extractUsageFrom({ prompt_token_count: 600, total_token_count: 900 }), {
+      tokensIn: 600,
+      tokensOut: 300,
+    });
+    assert.deepEqual(
+      extractUsageFrom({ input_tokens: 10, output_tokens: 5, total_token_count: 999 }),
+      { tokensIn: 10, tokensOut: 5 },
+    );
+  });
+
+  test('cumulative step usage takes the largest figure, never a sum or a step back', () => {
+    const usage = extractUsage([
+      { usage: { input_tokens: 100, output_tokens: 40 } },
+      { usage: { input_tokens: 100, output_tokens: 40 } },
+      { usage_metadata: { prompt_token_count: 120, candidates_token_count: 55 } },
+    ]);
+    assert.deepEqual(usage, { tokensIn: 120, tokensOut: 55 });
+  });
+
+  test('interaction-level usage reaches the result', async () => {
+    fake = await startFake((_req, res) =>
+      sse(res, [
+        {
+          data: {
+            interaction: {
+              id: 'int_tok',
+              status: 'completed',
+              output_text: 'counted',
+              usage_metadata: { prompt_token_count: 700, total_token_count: 1000 },
+            },
+          },
+        },
+      ]),
+    );
+    const { ctx } = makeCtx();
+    const result = await engineFor(fake.base).run('tokens', ctx);
+    assert.equal(result.tokensIn, 700);
+    assert.equal(result.tokensOut, 300);
+  });
+});
+
+describe('recovery success criteria', () => {
+  const cutStream = (id: string) => (_req: http.IncomingMessage, res: http.ServerResponse) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(`data: ${JSON.stringify({ interaction: { id } })}\n\n`);
+    res.write(`data: ${JSON.stringify({ delta: { text: 'partial ' } })}\n\n`);
+    setTimeout(() => res.destroy(), 20);
+  };
+
+  test('a failed stored interaction is not recovered as success', async () => {
+    fake = await startFake((req, res) => {
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'int_rf', status: 'failed', output_text: 'partial answer' }));
+        return;
+      }
+      cutStream('int_rf')(req, res);
+    });
+    const { ctx, seen } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base).run('recover failed', ctx),
+      (err: EngineError) => err.errorType === 'upstream_error' && err.partialText === 'partial answer',
+    );
+    assert.equal(seen.text, 'partial answer');
+  });
+
+  test('a still-running stored interaction is polled until it completes', async () => {
+    let gets = 0;
+    fake = await startFake((req, res) => {
+      if (req.method === 'GET') {
+        gets += 1;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify(
+            gets < 2
+              ? { id: 'int_rr', status: 'in_progress', output_text: 'partial ' }
+              : { id: 'int_rr', status: 'completed', output_text: 'partial answer, complete' },
+          ),
+        );
+        return;
+      }
+      cutStream('int_rr')(req, res);
+    });
+    const { ctx } = makeCtx();
+    const result = await engineFor(fake.base).run('recover running', ctx);
+    assert.equal(result.text, 'partial answer, complete');
+    assert.ok(gets >= 2, 'must not return the running interaction early');
+  });
+
+  test('clean EOF with no terminal status is verified against the stored interaction', async () => {
+    fake = await startFake((req, res) => {
+      if (req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'int_eof', status: 'completed', output_text: 'whole answer' }));
+        return;
+      }
+      sse(res, [
+        { data: { interaction: { id: 'int_eof' } } },
+        { data: { delta: { text: 'whole ' } } },
+      ]);
+    });
+    const { ctx, seen } = makeCtx();
+    const result = await engineFor(fake.base).run('eof no status', ctx);
+    assert.equal(result.text, 'whole answer');
+    assert.equal(seen.text, 'whole answer');
+  });
+
+  test('clean EOF that recovery cannot confirm is truncated, with partial kept', async () => {
+    fake = await startFake((req, res) => {
+      if (req.method === 'GET') {
+        res.writeHead(404).end('{}');
+        return;
+      }
+      sse(res, [
+        { data: { interaction: { id: 'int_lost2' } } },
+        { data: { delta: { text: 'fragment' } } },
+      ]);
+    });
+    const { ctx, seen } = makeCtx();
+    await assert.rejects(
+      () => engineFor(fake.base, { recoveryAttempts: 1 }).run('eof lost', ctx),
+      (err: EngineError) => err.errorType === 'truncated' && err.partialText === 'fragment',
+    );
+    assert.equal(seen.text, 'fragment');
+  });
+});
+
+describe('scripted engine', () => {
+  test('errorType on a failing step is honoured', async () => {
+    const engine = new ScriptedEngine({
+      steps: [{ text: 'before ' }, { fail: 'quota gone', errorType: 'quota_exceeded' }],
+      speed: 0,
+    });
+    const { ctx, seen } = makeCtx();
+    await assert.rejects(
+      () => engine.run('scripted fail', ctx),
+      (err: EngineError) => err instanceof EngineError && err.errorType === 'quota_exceeded',
+    );
+    assert.equal(seen.text, 'before ');
+  });
+
+  test('a failing step without errorType stays a plain Error', async () => {
+    const engine = new ScriptedEngine({ steps: [{ fail: 'plain boom' }], speed: 0 });
+    const { ctx } = makeCtx();
+    await assert.rejects(
+      () => engine.run('scripted fail', ctx),
+      (err: Error) => err.constructor === Error && err.message === 'plain boom',
+    );
+  });
+
+  test('an unknown errorType is rejected at construction', () => {
+    assert.throws(
+      () => new ScriptedEngine({ steps: [{ fail: 'x', errorType: 'nope' as never }] }),
+      TypeError,
+    );
+  });
+
+  test('negative or NaN speed is rejected instead of silently disabling delays', () => {
+    assert.throws(() => new ScriptedEngine({ speed: -1 }), RangeError);
+    assert.throws(() => new ScriptedEngine({ speed: Number.NaN }), RangeError);
+    assert.throws(() => new ScriptedEngine({ steps: [{ delayMs: -1 }] }), RangeError);
+  });
+
+  test('steps are copied: caller mutation after construction has no effect', async () => {
+    const steps = [{ text: 'original', tool: 't', toolArgs: { path: 'a' } }];
+    const engine = new ScriptedEngine({ steps, speed: 0 });
+    steps[0].text = 'mutated';
+    steps.push({ text: 'extra' } as never);
+    const { ctx, seen } = makeCtx();
+    const result = await engine.run('copy check', ctx);
+    assert.equal(result.text, 'original');
+    assert.deepEqual(seen.tools, ['t']);
+  });
+
+  test('the default script is not shared mutable state between engines', async () => {
+    const a = new ScriptedEngine({ speed: 0 });
+    const internals = a as unknown as { steps: Array<{ text?: string }> };
+    internals.steps[0].text = 'tampered';
+    internals.steps.length = 1;
+    const b = new ScriptedEngine({ speed: 0 });
+    const { ctx } = makeCtx();
+    const result = await b.run('default script', ctx);
+    assert.match(result.text, /scripted engine/);
+    assert.match(result.text, /Nothing above it changes\./);
   });
 });

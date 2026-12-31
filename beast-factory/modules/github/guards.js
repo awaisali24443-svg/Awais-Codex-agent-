@@ -40,8 +40,14 @@ export function cleanName(v, label) {
 }
 export function cleanBranch(v) {
   const s = typeof v === "string" ? v.trim() : "";
-  if (!s || s.length > 200 || s.includes("..") || s.startsWith("/") || s.endsWith("/") ||
-      /[\s~^:?*[\]\\]/.test(s) || s.endsWith(".lock")) {
+  // git check-ref-format rules (bugfix4-02): no component may begin with
+  // "." or end with ".lock", no "..", "@{", "//", leading "-" (option
+  // injection into git tooling), trailing "." or "/", lone "@", or
+  // control/space/~^:?*[\\ characters.
+  if (!s || s.length > 200 || s === "@" || s.startsWith("-") || s.startsWith("/") ||
+      s.endsWith("/") || s.endsWith(".") || s.includes("..") || s.includes("@{") ||
+      s.includes("//") || /[\0-\x20\x7f~^:?*[\]\\]/.test(s) ||
+      s.split("/").some((p) => !p || p.startsWith(".") || p.endsWith(".lock"))) {
     const e = new Error("invalid branch name"); e.statusCode = 400; throw e;
   }
   return s;
@@ -61,8 +67,15 @@ const SECRET_PATTERNS = [
   ["github token", /\bgh[pousr]_[A-Za-z0-9]{20,}\b/],
   ["bearer token", /Bearer\s+[A-Za-z0-9._~+/=-]{20,}/],
   ["google api key", /AIza[0-9A-Za-z_-]{20,}/],
-  ["private key", /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/],
-  ["credential assignment", /(?:^|\n)\s*(?:export\s+)?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH)[A-Za-z0-9_]*\s*[:=]\s*["']?(?!example|placeholder|changeme|your[-_]|xxx|<)[A-Za-z0-9._~+/=-]{20,}/i],
+  ["private key", /-----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED |PGP )?PRIVATE KEY(?: BLOCK)?-----/],
+  ["stripe secret key", /\b[sr]k_(?:live|test)_[A-Za-z0-9]{16,}\b/],
+  ["slack token", /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/],
+  ["api secret key", /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/],
+  ["jwt", /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/],
+  ["aws secret access key", /aws_secret_access_key\s*[:=]\s*["']?[A-Za-z0-9/+=]{40}\b/i],
+  // Threshold 12 (was 20 — short real passwords/tokens slipped through);
+  // env lookups and obvious placeholders are not credential values.
+  ["credential assignment", /(?:^|\n)\s*(?:export\s+)?[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|AUTH|CREDENTIAL)[A-Za-z0-9_]*\s*[:=]\s*["']?(?!example|placeholder|changeme|your[-_]|xxx|<|process\.env|import\.meta\.env|os\.environ|getenv|env\.|redacted|dummy|sample|fake[-_]|test[-_]|demo[-_])[A-Za-z0-9._~+/=-]{12,}/i],
   ["database url with credentials", /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp):\/\/[^\s/:@]+:(?!pass(?:word)?@|changeme@|example@|xxx|<|your[-_])[^\s/@]+@/i],
   ["aws access key", /\bAKIA[0-9A-Z]{16}\b/],
 ];
@@ -74,7 +87,10 @@ export function scanForSecrets(content) {
 export function assertPushableFile(path, content) {
   const p = cleanPath(path);
   const base = p.split("/").pop().toLowerCase();
-  if (p === ".git" || p.startsWith(".git/") || p === ".github/workflows" || p.startsWith(".github/workflows/")
+  // Any .git component at ANY depth (foo/.git/config) — case-insensitive,
+  // a case-insensitive checkout would still treat .GIT as the git dir.
+  if (p.split("/").some((seg) => seg.toLowerCase() === ".git")
+      || p === ".github/workflows" || p.startsWith(".github/workflows/")
       || (base.startsWith(".env") && !/\.(example|sample|template)$/.test(base))) {
     const e = new Error(`secret scan refused push path: ${p} (.github/workflows/**, .git/** and .env* are never pushed by WAIS Studio)`);
     e.statusCode = 400; e.code = "blocked_push_path"; throw e;

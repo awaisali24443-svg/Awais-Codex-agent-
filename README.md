@@ -148,13 +148,17 @@ DELETE /api/settings/secrets/:name   forget it (the env var, if set, applies aga
 GET    /healthz · /readyz            liveness and readiness (database, poller, key)
 ```
 
-Example — teach it something, then use it:
+Example — teach it something, then use it. Scripts authenticate with the
+access key as a bearer token (`ACCESS_KEY` from your environment — never
+the session secret, which only signs cookies and is rejected as a bearer):
 
 ```bash
 curl -X POST localhost:3000/api/runs -H 'content-type: application/json' \
+  -H "Authorization: Bearer $ACCESS_KEY" \
   -d '{"prompt":"remember that: deploys go through Render"}'
 
 curl -X POST localhost:3000/api/runs -H 'content-type: application/json' \
+  -H "Authorization: Bearer $ACCESS_KEY" \
   -d '{"prompt":"how should I deploy this?"}'   # the memory rides along with the prompt
 ```
 

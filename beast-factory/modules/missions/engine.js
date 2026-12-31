@@ -7,6 +7,26 @@ import { AUTONOMY_CAPS, appendMissionEvent, estimateTokens } from "../reliabilit
 import { EngineLease } from "./lease.js";
 import { STRUCTURED_KINDS, PROVIDER_RETRY_CAP, WORKER_REPAIR_CAP, canTransition, providerRetryDelayMs, nextProviderRetryModel, recoveryEligible, providerRetryWaiting, isWorkerBlocked, workerRepairEligible } from "./transitions.js";
 
+// Tenant scope for mission dedupe (bugfix 2026-12-31, HIGH cross-client
+// leak): an idempotency key only dedupes inside ONE tenant. A project
+// mission scopes to its project (which tenancy-checks to exactly one
+// client, so two projects of the same client never share a key either);
+// a client mission with no project scopes to the client; everything else
+// is the owner's personal scope. Computed from clientId/projectId — not
+// from the stored idempotencyScope field — so legacy missions inserted
+// before that field existed scope correctly too. Exported so call sites
+// that pre-check dedupe outside this module (HTTP route, storage merge)
+// can apply the identical scoping instead of matching the raw key
+// globally.
+export function missionDedupeScope({ clientId = null, projectId = null } = {}) {
+  if (projectId) return `project:${projectId}`;
+  if (clientId) return `client:${clientId}`;
+  return "personal";
+}
+export function sameMissionDedupeScope(a, b) {
+  return missionDedupeScope(a || {}) === missionDedupeScope(b || {});
+}
+
 export class Engine extends EngineLease {
   constructor(store) { super(); this.store = store; this.inFlight = new Set(); this.onTransition = null; } // missions this process is running right now; onTransition(mission, to) optional hook (WhatsApp notifications), set by server
 
@@ -30,12 +50,28 @@ export class Engine extends EngineLease {
     // (A client-sent estimate of 0/-50 previously bypassed quota entirely.)
     const estimate = 1;
     modelId = validateModelChoice(modelId); // allowlist: unknown/non-callable rejected
+    // Tenancy BEFORE dedupe (was after: a colliding idempotency key
+    // returned another client's mission and never reached this check).
+    // A mission's project must belong to its client; resolving clientId
+    // from the project here also fixes the dedupe scope below.
+    if (projectId) {
+      const p = this.store.get("projects", projectId);
+      if (!p) throw new Error("project not found");
+      if (clientId && p.clientId !== clientId) throw new Error("tenancy violation: project belongs to another client");
+      clientId = p.clientId;
+    }
+    const scope = missionDedupeScope({ clientId, projectId });
     const key = idempotencyKey || `${factory}:${title.trim().toLowerCase()}:${objective.trim().toLowerCase()}:${projectId || clientId || "personal"}`;
     // Prefer an ACTIVE duplicate over the oldest record: after a finished
     // mission is legitimately resubmitted (fresh mission, same key), a
     // third submission must find that fresh queued mission — picking the
     // oldest (done) record created a duplicate every resubmission.
-    const dups = this.store.all("missions", (m) => m.idempotencyKey === key)
+    // The key match is tenant-scoped: the same explicit key under a
+    // different client/project (or personal) is a different mission,
+    // never a duplicate of — or a leak of — the other tenant's mission.
+    // The stored key stays verbatim (pipeline/regen/frontend lookups
+    // match on it); scoping lives in this comparison + idempotencyScope.
+    const dups = this.store.all("missions", (m) => m.idempotencyKey === key && missionDedupeScope(m) === scope)
       .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || String(a.id).localeCompare(String(b.id)));
     const dup = dups.find((m) => ["queued", "running", "verify"].includes(m.status)) || dups[dups.length - 1];
     // Project missions dedupe forever (pipeline re-runs must not recreate
@@ -43,16 +79,9 @@ export class Engine extends EngineLease {
     // same task after it finished/blocked creates a fresh mission.
     if (dup && (projectId || idempotencyKey || ["queued", "running", "verify"].includes(dup.status)))
       return { mission: dup, deduplicated: true };
-    // Tenancy: a mission's project must belong to its client.
-    if (projectId) {
-      const p = this.store.get("projects", projectId);
-      if (!p) throw new Error("project not found");
-      if (clientId && p.clientId !== clientId) throw new Error("tenancy violation: project belongs to another client");
-      clientId = p.clientId;
-    }
     const mission = this.store.insert("missions", {
       clientId, projectId, factory, kind, title: title.trim(), objective: objective.trim(), context,
-      status: "queued", statusAt: new Date().toISOString(), lane: f.lane, estimate, idempotencyKey: key,
+      status: "queued", statusAt: new Date().toISOString(), lane: f.lane, estimate, idempotencyKey: key, idempotencyScope: scope,
       // Explicit/project keys dedupe forever; a derived personal key only
       // dedupes while active (legit resubmit after done/blocked). The
       // merge/confirm dedupe needs to tell the two apart.
@@ -86,7 +115,16 @@ export class Engine extends EngineLease {
     if (this.store.degraded) return null;
     const mine = this.store.get("missions", missionId);
     if (!mine) return null;
-    const group = this.store.all("missions", (m) => m.idempotencyKey === mine.idempotencyKey)
+    // No key = nothing to dedupe against (a null key must never group
+    // unrelated keyless missions together and supersede them).
+    if (!mine.idempotencyKey)
+      return { mission: mine, deduplicated: false, confirmed: mine.status !== "superseded" };
+    // Tenant-scoped like createMission: another client/project holding
+    // the same explicit key is not in this group, so it can neither
+    // become the survivor returned to this caller nor be superseded by
+    // (or supersede) this tenant's mission.
+    const scope = missionDedupeScope(mine);
+    const group = this.store.all("missions", (m) => m.idempotencyKey === mine.idempotencyKey && missionDedupeScope(m) === scope)
       .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || String(a.id).localeCompare(String(b.id)));
     const active = group.filter((m) => ["queued", "running", "verify"].includes(m.status));
     let survivor = null, victims = [];

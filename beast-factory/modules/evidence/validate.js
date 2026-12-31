@@ -11,19 +11,39 @@ export function normalizeEvidence(ev, expectedSkills = []) {
   if (!ev || typeof ev !== "object" || Array.isArray(ev)) return ev;
   const notes = [];
   if (!Array.isArray(ev.artifacts)) { ev.artifacts = ev.artifacts ? [ev.artifacts] : []; notes.push("artifacts coerced to array"); }
-  if (!Array.isArray(ev.evidence) || !ev.evidence.length) { ev.evidence = [String(ev.summary || "model returned no evidence list").slice(0, 1000)]; notes.push("evidence[] defaulted from summary"); }
-  ev.evidence = ev.evidence.map((x) => String(x?.text || x?.summary || x || "").slice(0, 1000)).filter(Boolean);
-  if (!Array.isArray(ev.risks)) { ev.risks = ev.risks ? [String(ev.risks).slice(0,500)] : []; notes.push("risks coerced"); }
-  ev.risks = ev.risks.map((x) => String(x?.text || x || "").slice(0, 500)).filter(Boolean);
-  if (typeof ev.summary === "string" && ev.summary.length > 8000) { ev.summary = ev.summary.slice(0, 8000); notes.push("summary clipped to 8000"); }
-  if (ev.next != null && typeof ev.next !== "string") ev.next = String(ev.next).slice(0, 1000);
+  // Every clip is recorded (notes + truncatedFields): truncated evidence
+  // must never read as the complete original.
+  const truncatedFields = [];
+  const clipField = (field, value, cap) => {
+    const s = String(value ?? "");
+    if (s.length > cap) { truncatedFields.push(field);
+      notes.push(`${field} truncated: showing ${cap} of ${s.length} characters — ${s.length - cap} omitted, not complete`); }
+    return s.slice(0, cap);
+  };
+  const clipEntries = (field, list, cap) => {
+    let clipped = 0, original = 0;
+    const out = list.map((x) => { const s = String(x?.text || x?.summary || x || "");
+      if (s.length > cap) { clipped++; original = Math.max(original, s.length); }
+      return s.slice(0, cap); }).filter(Boolean);
+    if (clipped) { truncatedFields.push(field);
+      notes.push(`${field}[] truncated: ${clipped} entr${clipped === 1 ? "y" : "ies"} clipped to ${cap} characters (longest original ${original}) — not complete`); }
+    return out;
+  };
+  if (!Array.isArray(ev.evidence) || !ev.evidence.length) { ev.evidence = [clipField("evidence[0]", ev.summary || "model returned no evidence list", 1000)]; notes.push("evidence[] defaulted from summary"); }
+  ev.evidence = clipEntries("evidence", ev.evidence, 1000);
+  if (!Array.isArray(ev.risks)) { ev.risks = ev.risks ? [clipField("risks[0]", ev.risks, 500)] : []; notes.push("risks coerced"); }
+  ev.risks = clipEntries("risks", ev.risks, 500);
+  if (typeof ev.summary === "string" && ev.summary.length > 8000) ev.summary = clipField("summary", ev.summary, 8000);
+  if (ev.next != null && typeof ev.next !== "string") ev.next = clipField("next", ev.next, 1000);
+  else if (typeof ev.next === "string" && ev.next.length > 1000) ev.next = clipField("next", ev.next, 1000);
   const want = (expectedSkills || []).map((x) => x.name || x).filter(Boolean);
   const got = Array.isArray(ev.skills_applied) ? ev.skills_applied : [];
   const byName = new Map(got.filter((x) => x?.skill).map((x) => [x.skill, x]));
   if (want.length && (got.length !== want.length || want.some((n) => !byName.get(n)?.how))) {
-    ev.skills_applied = want.map((n) => ({ skill: n, how: String(byName.get(n)?.how || "injected skill; model did not report how it was applied (recorded, not invented)").slice(0, 1000) }));
+    ev.skills_applied = want.map((n) => ({ skill: n, how: clipField(`skills_applied[${n}].how`, byName.get(n)?.how || "injected skill; model did not report how it was applied (recorded, not invented)", 1000) }));
     notes.push("skills_applied rebuilt from injected set");
   }
+  if (truncatedFields.length) ev.truncatedFields = [...new Set(truncatedFields)];
   if (notes.length) ev.normalized = notes;
   return ev;
 }
@@ -188,5 +208,5 @@ export function rawReplySnippet(text, apiKey = "") {
   return s.length > 300 ? `${s.slice(0, 300)}…` : s;
 }
 export function buildPrompt(pack) {
-  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.planText ? `${pack.planText}\n` : ""}${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):\n${pack.upstreamContext}\n` : ""}${pack.teamContext && !pack.checkTarget ? `TEAM RESPONSES (teammates already helped — build on these, do not redo them):\n${pack.teamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.gateStateText ? `${pack.gateStateText}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
+  return `You are the ${pack.factory} factory in Awais Ali's Beast Factory. Main Office (WAIS) dispatched this ONE mission. Do it completely in this one reply — there is no follow-up request.\n${pack.skillsGuidance}\nCONTRACT: ${pack.contract}\nRULES: ${pack.rules.join(" ")}\nMISSION: ${pack.title}\nOBJECTIVE: ${pack.objective}\n${pack.planText ? `${pack.planText}\n` : ""}${pack.context ? `CONTEXT: ${pack.context}\n` : ""}${pack.upstreamContext && !pack.checkTarget ? `${pack.upstreamComplete === false || pack.upstreamTruncated ? "VERIFIED UPSTREAM ARTIFACTS — INCOMPLETE/TRUNCATED BODIES (build on what is shown, do not redo it, and do not claim the unseen remainder is complete):" : "VERIFIED UPSTREAM ARTIFACTS (build on these, do not redo them):"}\n${pack.upstreamContext}\n` : ""}${pack.teamContext && !pack.checkTarget ? `TEAM RESPONSES (teammates already helped — build on these, do not redo them):\n${pack.teamContext}\n` : ""}${pack.checkTarget ? `CHECK TARGET (fresh-context review): ${pack.checkTarget}\n` : ""}${pack.gateStateText ? `${pack.gateStateText}\n` : ""}${pack.client ? `CLIENT: ${pack.client.name} (${pack.client.business || ""})\n` : ""}${pack.project ? `PROJECT: ${pack.project.name}, stage ${pack.project.stage}\n` : ""}${pack.outputContract}\nReturn ONLY that JSON object — no markdown fence, no prose before or after it.`;
 }

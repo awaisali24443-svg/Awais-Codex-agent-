@@ -46,6 +46,8 @@ export class PostgresStore extends PostgresPersist {
     this.shadowBase = null; // last snapshot the per-table shadow confirmed
     this.shadowError = null; this.shadowResult = null;
     this.fallbackLoaded = false; this.fallbackMtime = null; this.fallbackSerialized = null;
+    this.fallbackPrimaryPath = null; this.fallbackIdentity = null; this.fallbackMeta = null;
+    this.fallbackWriteTimer = null;
     this.degradedKind = null; this.degradedFailures = 0;
     this.refreshPromise = null; this.refreshForceQueued = false;
     this.loadPromise = null; this.persistPromise = null;

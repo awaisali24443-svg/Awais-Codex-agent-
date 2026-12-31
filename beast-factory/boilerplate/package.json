@@ -1,1 +1,1 @@
-{"engines":{"node":">=20"},"name":"client-saas","private":true,"scripts":{"start":"node server.js"},"type":"module","version":"0.1.0"}
+{"description":"Golden SaaS boilerplate: shared access key + per-tenant tokens, in-memory tenant records, plain HTTP behind a TLS proxy. See README for what is and is not included.","engines":{"node":">=20"},"name":"client-saas","private":true,"scripts":{"start":"node server.js"},"type":"module","version":"0.1.0"}

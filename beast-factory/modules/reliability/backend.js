@@ -4,6 +4,6 @@
 // stays; these records live in collections so the versioned conditional
 // write + merge in storage/ protects them.
 export { AUTONOMY_CAPS, estimateTokens, appendMissionEvent, missionMetrics } from "./events.js";
-export { stableStringify, payloadHash, IDEMPOTENCY_TTL_MS, IDEMPOTENCY_PENDING_STALE_MS, claimIdempotency, confirmIdempotency, completeIdempotency, failIdempotency } from "./idempotency.js";
+export { stableStringify, payloadHash, IDEMPOTENCY_TTL_MS, IDEMPOTENCY_PENDING_STALE_MS, claimIdempotency, confirmIdempotency, heartbeatIdempotency, withIdempotencyHeartbeat, IDEMPOTENCY_HEARTBEAT_MS, completeIdempotency, failIdempotency } from "./idempotency.js";
 export { CIRCUIT_FAILURE_THRESHOLD, CIRCUIT_OPEN_MS, circuitState, recordProviderOutcome } from "./circuit-breaker.js";
 export { estimateCostUsd, dailyCostCapUsd, DEFAULT_TASK_COST_CAP_USD, taskCostCapUsd, costLedgerForTask, costLedgerToday } from "./cost.js";

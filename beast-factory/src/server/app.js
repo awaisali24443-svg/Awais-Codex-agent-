@@ -1,4 +1,4 @@
-// WAIS Studio app factory — composition root over src/server/* route and
+// Awais Codex app factory — composition root over src/server/* route and
 // helper modules (split from src/server.js, mechanical: same routes, same
 // responses, same env handling). Route modules run in the original order;
 // dispatch stops at the first module that claimed the response
@@ -6,13 +6,13 @@
 // exactly where the original handler returned.
 import { createServer } from "node:http";
 import { randomUUID } from "node:crypto";
-import { Engine, isProductionEnv } from "../../modules/missions/backend.js";
-import { notifyMissionEvent } from "../../modules/whatsapp/backend.js";
+import { Engine } from "../../modules/missions/backend.js";
+import { notifyMissionEvent, WHATSAPP_WEBHOOK_PATH } from "../../modules/whatsapp/backend.js";
 import { redactSecrets } from "../../modules/security/backend.js";
 import { redactDbError } from "../../modules/storage/backend.js";
-import { FACTORIES } from "../config.js";
+import { FACTORIES, isProductionEnv, mockAllowed } from "../config.js";
 import { SKILLS_DATA } from "../../modules/skills/backend.js";
-import { createHttpHelpers, httpStatusForError, rootDir } from "./http-helpers.js";
+import { createHttpHelpers, csrfOriginOk, httpStatusForError, rootDir } from "./http-helpers.js";
 import { createStorageHealth } from "./storage-health.js";
 import { createSse } from "./sse.js";
 import { createRateLimit } from "./rate-limit.js";
@@ -37,7 +37,7 @@ import { handleSettingsRoutes } from "./routes-settings.js";
 
 export function createApp({ store, env = process.env, fetchImpl } = {}) {
   const isProd = isProductionEnv(env);
-  const effectiveMock = () => env.BEAST_MOCK === "1" && !isProd; // mock refused in production
+  const effectiveMock = () => mockAllowed(env); // mock refused in production (canonical helper)
   // Step 1 login (2026-12-30, Awais order): BEAST_ACCESS_KEY gate on the
   // SERVER for every data request — state/projects read, artifact
   // download/bundle, preview/app pages, settings, push, agent poll.
@@ -92,6 +92,16 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
   const handler = (req, res) => reqCtx.run({ method: req.method, req, pendingWhatsApp: new Set(), requestId: randomUUID() }, async () => {
     const url = new URL(req.url, "http://x");
     const path = url.pathname;
+    // CSRF/Origin check (bug #19) before any route runs, so it also
+    // covers the auth-gate login/logout POSTs. Exempt: the WhatsApp
+    // webhook (Meta server-to-server, HMAC-verified, no browser Origin)
+    // and public published-app record submissions (unauthenticated by
+    // design, rate-limited, served from a sandboxed opaque origin whose
+    // Origin is "null"; the session cookie grants nothing there).
+    const csrfExempt = path === WHATSAPP_WEBHOOK_PATH
+      || (req.method === "POST" && /^\/api\/app\/[a-f0-9]{16}\/records\/[a-z][a-z0-9-]{1,30}$/.test(path));
+    if (path.startsWith("/api/") && !csrfExempt && !csrfOriginOk(req, env))
+      return json(res, 403, { error: "cross-origin request refused", code: "csrf_origin_mismatch" });
     try {
       for (const route of routes) {
         await route(ctx, req, res, url, path);

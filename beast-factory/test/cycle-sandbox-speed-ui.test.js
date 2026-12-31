@@ -38,6 +38,6 @@ test("QA: broken in-page anchor + missing meta description caught", () => {
 
 test("UI: sandbox progress in plain words with last-check time", () => {
   const js = readAppJs();
-  assert.match(js, /checked \$\{st\.progress\.polls/);
+  assert.match(js, /checked \$\{esc\(st\.progress\.polls/); // polls count is esc()'d like every interpolated value
   assert.doesNotMatch(js, /· polls \$\{st\.progress/);
 });

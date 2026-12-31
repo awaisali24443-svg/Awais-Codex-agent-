@@ -35,16 +35,26 @@ function sha256Digest(content: Buffer): string {
  * "the build produced a file" so the artifact path can be exercised offline, and
  * a real, installable APK has to come out of the sandbox's own toolchain.
  */
+function escapeXml(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&apos;');
+}
+
 export function generateStandaloneApkBuffer(appName = 'HelloApp', packageName = 'com.awaiscodex.app'): Buffer {
+  // Validate/escape before interpolating into XML (C-35).
+  if (typeof packageName !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/.test(packageName) || packageName.length > 255) {
+    throw new Error('Invalid packageName');
+  }
+  const safeAppName = escapeXml(String(appName ?? 'HelloApp').replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100) || 'HelloApp');
   // A minimal valid ZIP archive containing AndroidManifest.xml and DEX headers
   const manifestXml = `<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="${packageName}"
+    package="${escapeXml(packageName)}"
     android:versionCode="1"
     android:versionName="1.0">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
     <application
-        android:label="${appName}"
+        android:label="${safeAppName}"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity
             android:name=".MainActivity"
@@ -81,6 +91,10 @@ export function generateStandaloneApkBuffer(appName = 'HelloApp', packageName = 
 
   // Build a standard single-file or multi-file ZIP container with valid CRC32
   function createZipEntry(filename: string, content: Buffer, offset: number) {
+    // ZIP32 field limits: refuse rather than overflow silently (C-35).
+    if (content.length > 0xffffffff || offset > 0xffffffff || Buffer.byteLength(filename) > 0xffff) {
+      throw new Error('Entry too large for ZIP32 container');
+    }
     const fnBuf = Buffer.from(filename, 'utf-8');
     const crc = calculateCrc32(content);
     const header = Buffer.alloc(30);

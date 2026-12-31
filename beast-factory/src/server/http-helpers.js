@@ -1,4 +1,4 @@
-// HTTP helpers for WAIS Studio server (split from src/server.js, mechanical).
+// HTTP helpers for Awais Codex server (split from src/server.js, mechanical).
 import { redactDbError } from "../../modules/storage/backend.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
@@ -32,6 +32,52 @@ export function clientIpFor(req, env = process.env) {
   const raw = trustProxy ? (req.headers["x-forwarded-for"] || req.socket?.remoteAddress) : req.socket?.remoteAddress;
   const hops = String(raw || "unknown").split(",").map((x) => x.trim()).filter(Boolean);
   return hops[hops.length - 1] || "unknown";
+}
+
+// CSRF defense for cookie-authenticated mutations (bug #19): SameSite=Lax
+// stops most cross-site POSTs, but same-site subdomain pages can still
+// send the cookie with a simple (no-preflight) request. Browsers always
+// attach Origin to POST/PATCH/DELETE fetches and form posts, so when an
+// Origin (or, failing that, a Referer) is present its host must be ours.
+// Requests with neither header are non-browser API clients (x-access-key
+// / curl / tests) — a browser attacker cannot suppress Origin on a
+// mutation, so allowing headerless requests preserves the API contract.
+// Sec-Fetch-Site, when present, must be same-origin/none: same-site
+// means a sibling subdomain, which is exactly the residual attacker.
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+export function csrfOriginOk(req, env = process.env) {
+  if (!MUTATING_METHODS.has(req?.method)) return true;
+  const headers = req.headers || {};
+  const fetchSite = String(headers["sec-fetch-site"] || "").trim().toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") return false;
+  const trustProxy = env.VERCEL === "1" || env.BEAST_TRUST_PROXY === "1";
+  const ownHosts = new Set();
+  if (headers.host) ownHosts.add(String(headers.host).trim().toLowerCase());
+  if (trustProxy && headers["x-forwarded-host"])
+    ownHosts.add(String(headers["x-forwarded-host"]).split(",").pop().trim().toLowerCase());
+  const check = (value) => {
+    let u; try { u = new URL(String(value)); } catch { return false; } // incl. Origin: null (sandboxed/opaque)
+    if (!ownHosts.has(u.host.toLowerCase())) return false;
+    // Behind a known proxy the scheme is known too: an http Origin for an
+    // https deployment is a different (downgraded) origin.
+    if (trustProxy && headers["x-forwarded-proto"]) {
+      const proto = String(headers["x-forwarded-proto"]).split(",").pop().trim().toLowerCase();
+      if (proto && u.protocol !== `${proto}:`) return false;
+    }
+    return true;
+  };
+  if (headers.origin) return check(headers.origin);
+  if (headers.referer) return check(headers.referer);
+  return true;
+}
+
+// Only application/json (optionally +json suffix / charset params) may
+// carry a JSON body: a cross-site form can only send text/plain,
+// urlencoded or multipart without a CORS preflight, so this alone
+// closes the simple-request CSRF vector even where Origin is absent.
+export function isJsonContentType(req) {
+  const ct = String(req?.headers?.["content-type"] || "").split(";")[0].trim().toLowerCase();
+  return ct === "application/json" || /^application\/[\w.+-]+\+json$/.test(ct);
 }
 
 // beast-factory root (this file lives in src/server/).
@@ -83,12 +129,22 @@ export function createHttpHelpers(ctx) {
     // whole board every 2s.
     const etag = reqCtx.getStore()?.method === "GET" && code === 200
       ? '"' + createHash("sha256").update(payload).digest("hex").slice(0, 20) + '"' : null;
+    // Authed JSON is never shared-cacheable (bug #31): default
+    // private/no-store, and a caller-supplied cache-control may only
+    // narrow that (e.g. catalogue private/max-age) — "public" is
+    // rewritten to "private", s-maxage dropped. Extra headers also may
+    // not override the security/content-type headers below.
+    const { "cache-control": extraCache, ...restExtra } = extraHeaders;
+    let cacheControl = extraCache
+      ? String(extraCache).replace(/\bpublic\b/gi, "private").replace(/,?\s*s-maxage=[^,]*/gi, "")
+      : "private, no-store";
+    if (!/\b(private|no-store|no-cache)\b/i.test(cacheControl)) cacheControl = `private, ${cacheControl}`;
     if (etag && req0?.headers?.["if-none-match"] === etag) {
-      res.writeHead(304, { etag, "cache-control": "no-cache", ...secHeaders(req0) });
+      res.writeHead(304, { ...restExtra, etag, "cache-control": cacheControl, ...secHeaders(req0) });
       return res.end();
     }
     const gz = payload.length > 4096 && /\bgzip\b/.test(req0?.headers?.["accept-encoding"] || "");
-    res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...secHeaders(req0), ...(etag ? { etag } : {}), ...(gz ? { "content-encoding": "gzip", vary: "accept-encoding" } : {}), ...extraHeaders });
+    res.writeHead(code, { ...restExtra, "content-type": "application/json", "cache-control": cacheControl, "x-request-id": reqCtx.getStore()?.requestId || randomUUID(), ...secHeaders(req0), ...(etag ? { etag } : {}), ...(gz ? { "content-encoding": "gzip", vary: "accept-encoding" } : {}) });
     if (!gz) return res.end(payload);
     // Gzip cache keyed by content ETag: identical poll payloads (the
     // common case between changes) skip re-compressing ~100KB+ on
@@ -118,7 +174,11 @@ export function createHttpHelpers(ctx) {
       if (settled) return;
       if (tooLarge) { const e = new Error("request body too large"); e.statusCode = 413; return fail(e); }
       const text = Buffer.concat(chunks).toString("utf8");
-      if (!text) { settled = true; return resolve({}); }
+      if (!text) { settled = true; return resolve({}); } // bodyless POSTs (logout, clear-key) stay valid
+      // Content-Type enforcement (bug #19): a non-empty body must be
+      // declared JSON. Checked after draining so the client gets the
+      // honest 415 instead of a reset socket.
+      if (!isJsonContentType(req)) { const e = new Error("request body must be sent as application/json"); e.statusCode = 415; return fail(e); }
       let parsed; try { parsed = JSON.parse(text); } catch { const e = new Error("request body must be valid JSON"); e.statusCode = 400; return fail(e); }
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) { const e = new Error("request body must be a JSON object"); e.statusCode = 400; return fail(e); }
       settled = true; resolve(parsed);
@@ -146,5 +206,5 @@ export function createHttpHelpers(ctx) {
     if (/\bgzip\b/.test(req.headers["accept-encoding"] || "")) { res.writeHead(200, { ...headers, "content-encoding": "gzip" }); return res.end(ent.gz); }
     res.writeHead(200, headers); return res.end(ent.buf);
   };
-  return { secHeaders, reqCtx, json, body, rawBody, serveStatic };
+  return { secHeaders, reqCtx, json, body, rawBody, serveStatic, csrfOriginOk, isJsonContentType };
 }

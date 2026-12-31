@@ -6,3 +6,5 @@
 1:10 Download index.html (full file) + ZIP bundle.
 1:25 Deploy -> approval -> live URL (or honest deploy-ready state).
 1:45 Run report: timeline, cost estimate, eval score. End.
+
+Note: timings are a script target, not yet timed end-to-end on the live host; verify before presenting as measured.

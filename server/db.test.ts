@@ -9,9 +9,25 @@
  */
 import test, { before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
-import { createDb, appendEvent, pruneRunEvents, markOrphanedRuns, type Db } from './db.js';
+import {
+  createDb,
+  appendEvent,
+  pruneRunEvents,
+  pruneWaUpdates,
+  markOrphanedRuns,
+  heartbeatRun,
+  resolvePgSsl,
+  isNeonHost,
+  isPooledHost,
+  safeStringifyPayload,
+  type Db,
+} from './db.js';
 import { migrate, loadMigrations, resolveMigrationsDir } from './migrate.js';
+import { parseMigrateArgs, describeDatabaseTarget } from './migrate-cli.js';
 import { loadConfig } from './config.js';
 
 let db: Db;
@@ -28,7 +44,7 @@ async function makeRun(id: string, status = 'running', startedAt?: string): Prom
 before(async () => {
   db = await createDb('');
   const result = await migrate(db);
-  assert.deepEqual(result.applied, [1], 'fresh database should apply migration 001');
+  assert.deepEqual(result.applied, [1, 2], 'fresh database should apply migrations 001+002');
 });
 
 after(async () => {
@@ -39,7 +55,8 @@ describe('migrations', () => {
   test('are idempotent', async () => {
     const again = await migrate(db);
     assert.deepEqual(again.applied, [], 'second run applies nothing');
-    assert.deepEqual(again.skipped, [1]);
+    assert.deepEqual(again.skipped, [1, 2]);
+    assert.equal(again.total, 2);
   });
 
   test('filenames follow NNN_name.sql and sort numerically', () => {
@@ -251,12 +268,13 @@ describe('config validation', () => {
     assert.equal(loadConfig({ ...productionEnv } as NodeJS.ProcessEnv).engineName, 'antigravity');
   });
 
-  test('production refuses to boot the real engine without a key', () => {
+  test('production boots the real engine without an env key (Settings can supply it)', () => {
+    // Boot must not hard-fail: the designed flow stores the key via the
+    // Settings UI, which is unreachable if the process refuses to start.
     const { GEMINI_API_KEY: _omitted, ...withoutKey } = productionEnv;
-    assert.throws(
-      () => loadConfig({ ...withoutKey } as NodeJS.ProcessEnv),
-      /GEMINI_API_KEY/,
-    );
+    const config = loadConfig({ ...withoutKey } as NodeJS.ProcessEnv);
+    assert.equal(config.engineName, 'antigravity');
+    assert.equal(config.geminiApiKey, '');
   });
 
   test('but the scripted engine is allowed without a key', () => {
@@ -349,5 +367,264 @@ describe('config validation', () => {
       () => loadConfig({ MASTER_KEY: 'not-hex' } as NodeJS.ProcessEnv),
       /64 hex characters/,
     );
+  });
+});
+
+describe('transaction semantics (PGlite parity with pg)', () => {
+  test('nested transaction is a savepoint: inner rollback keeps outer work', async () => {
+    await db.transaction(async (tx) => {
+      await tx.query(`INSERT INTO settings (key, value) VALUES ('tx_outer', '1'::jsonb)`);
+      await assert.rejects(
+        tx.transaction(async (inner) => {
+          await inner.query(`INSERT INTO settings (key, value) VALUES ('tx_inner', '2'::jsonb)`);
+          throw new Error('inner boom');
+        }),
+        /inner boom/,
+      );
+    });
+    const rows = await db.query<{ key: string }>(
+      `SELECT key FROM settings WHERE key IN ('tx_outer', 'tx_inner') ORDER BY key`,
+    );
+    assert.deepEqual(rows.map((r) => r.key), ['tx_outer']);
+  });
+
+  test('a plain query from another caller cannot interleave inside an open transaction', async () => {
+    const order: string[] = [];
+    const txDone = db.transaction(async (tx) => {
+      await tx.query(`INSERT INTO settings (key, value) VALUES ('tx_iso', '1'::jsonb)`);
+      await new Promise((r) => setTimeout(r, 50));
+      order.push('tx-committing');
+    });
+    // Issued while the transaction is open: must queue behind it, not read
+    // the uncommitted row (or be rolled back with the transaction).
+    const seen = db
+      .query<{ key: string }>(`SELECT key FROM settings WHERE key = 'tx_iso'`)
+      .then((rows) => {
+        order.push('outer-query');
+        return rows;
+      });
+    await txDone;
+    const rows = await seen;
+    assert.deepEqual(order, ['tx-committing', 'outer-query']);
+    assert.equal(rows.length, 1, 'outer query runs after commit and sees the row');
+  });
+
+  test('appendEvent survives circular and BigInt payloads', async () => {
+    await db.exec(`UPDATE runs SET status = 'completed' WHERE status IN ('queued','running','paused')`);
+    await makeRun('run_circular', 'completed');
+    const payload: Record<string, unknown> = { big: 10n };
+    payload.self = payload;
+    const seq = await db.transaction((tx) => appendEvent(tx, 'run_circular', 'tool', payload));
+    assert.equal(seq, 1);
+    const rows = await db.query<{ payload: { self: string; big: string } }>(
+      `SELECT payload FROM run_events WHERE run_id = 'run_circular'`,
+    );
+    assert.equal(rows[0].payload.self, '[Circular]');
+    assert.equal(rows[0].payload.big, '10');
+    assert.equal(safeStringifyPayload(undefined), '{}');
+  });
+});
+
+describe('orphan recovery lease', () => {
+  async function completeAllRuns(): Promise<void> {
+    await db.exec(`UPDATE runs SET status = 'completed' WHERE status IN ('queued','running','paused')`);
+  }
+
+  test('maxAgeMinutes=0 no longer kills a fresh live run (rolling deploy)', async () => {
+    await completeAllRuns();
+    await makeRun('run_live', 'running', new Date().toISOString());
+    assert.equal(await markOrphanedRuns(db, 0), 0);
+    const rows = await db.query<{ status: string }>(`SELECT status FROM runs WHERE id = 'run_live'`);
+    assert.equal(rows[0].status, 'running');
+    await completeAllRuns();
+  });
+
+  test('paused runs are not orphaned unless explicitly included', async () => {
+    await completeAllRuns();
+    await makeRun('run_paused', 'paused', new Date(Date.now() - 90 * 60_000).toISOString());
+    assert.equal(await markOrphanedRuns(db, 60), 0);
+    assert.equal(await markOrphanedRuns(db, 60, { includePaused: true }), 1);
+  });
+
+  test('heartbeat ownership: a fresh heartbeat cannot be stolen or orphaned', async () => {
+    await completeAllRuns();
+    await makeRun('run_owned', 'running', new Date(Date.now() - 90 * 60_000).toISOString());
+    assert.equal(await heartbeatRun(db, 'run_owned', 'instance-a'), true);
+    assert.equal(await heartbeatRun(db, 'run_owned', 'instance-b'), false, 'fresh lease is owned');
+    assert.equal(await markOrphanedRuns(db, 60), 0, 'heartbeat, not started_at, decides');
+    await completeAllRuns();
+  });
+
+  test('orphaning appends a terminal event for replay', async () => {
+    await completeAllRuns();
+    await makeRun('run_orphan_event', 'running', new Date(Date.now() - 90 * 60_000).toISOString());
+    assert.equal(await markOrphanedRuns(db, 60), 1);
+    const rows = await db.query<{ type: string }>(
+      `SELECT type FROM run_events WHERE run_id = 'run_orphan_event'`,
+    );
+    assert.deepEqual(rows.map((r) => r.type), ['run.failed']);
+  });
+});
+
+describe('retention guards', () => {
+  test('negative retention is rejected instead of deleting everything', async () => {
+    await assert.rejects(pruneRunEvents(db, -1), /keepDays/);
+    await assert.rejects(pruneRunEvents(db, Number.NaN), /keepDays/);
+    await assert.rejects(pruneWaUpdates(db, -30), /keepDays/);
+  });
+
+  test('pruneWaUpdates only removes processed rows past the window', async () => {
+    await db.query(
+      `INSERT INTO wa_updates (wamid, kind, processed_at) VALUES ('wamid_old_done', 'text', now() - interval '40 days')`,
+    );
+    await db.query(
+      `INSERT INTO wa_updates (wamid, kind, received_at) VALUES ('wamid_old_pending', 'text', now() - interval '40 days')`,
+    );
+    assert.equal(await pruneWaUpdates(db, 30), 1);
+    const rows = await db.query<{ wamid: string }>(
+      `SELECT wamid FROM wa_updates WHERE wamid IN ('wamid_old_done', 'wamid_old_pending')`,
+    );
+    assert.deepEqual(rows.map((r) => r.wamid), ['wamid_old_pending'], 'unprocessed work is never pruned');
+  });
+});
+
+describe('002 schema hardening', () => {
+  test('long memory content fits the hash dedup index and still dedupes', async () => {
+    const long = 'x'.repeat(5000); // far past the old btree index row limit
+    await db.query(`INSERT INTO memories (id, category, content) VALUES ('mem_long', 'fact', $1)`, [long]);
+    await assert.rejects(
+      db.query(`INSERT INTO memories (id, category, content) VALUES ('mem_long2', 'fact', $1)`, [long]),
+      /duplicate key|unique/i,
+    );
+  });
+
+  test('empty key, empty content, non-array tags and negative counters are rejected', async () => {
+    await assert.rejects(
+      db.query(`INSERT INTO memories (id, category, key, content) VALUES ('mem_k', 'fact', '', 'y')`),
+      /check constraint|violates/i,
+    );
+    await assert.rejects(
+      db.query(`INSERT INTO memories (id, category, content, tags) VALUES ('mem_t', 'fact', 'z', '{}'::jsonb)`),
+      /check constraint|violates/i,
+    );
+    await assert.rejects(
+      db.query(
+        `INSERT INTO runs (id, kind, prompt, status, engine, tokens_in)
+         VALUES ('run_neg', 'chat', 'p', 'completed', 'e', -5)`,
+      ),
+      /check constraint|violates/i,
+    );
+  });
+
+  test('duplicate artifact (run_id, path) is rejected so ON CONFLICT can work', async () => {
+    await makeRun('run_art', 'completed');
+    await db.query(
+      `INSERT INTO artifacts (id, run_id, name, path) VALUES ('art_1', 'run_art', 'app.apk', 'build/app.apk')`,
+    );
+    await assert.rejects(
+      db.query(
+        `INSERT INTO artifacts (id, run_id, name, path) VALUES ('art_2', 'run_art', 'app.apk', 'build/app.apk')`,
+      ),
+      /duplicate key|unique/i,
+    );
+  });
+
+  test('conversations.updated_at is maintained by trigger on new messages', async () => {
+    await db.query(
+      `INSERT INTO conversations (id, title, created_at, updated_at)
+       VALUES ('conv_touch', 't', now() - interval '2 days', now() - interval '2 days')`,
+    );
+    await db.query(
+      `INSERT INTO messages (id, conversation_id, role, content) VALUES ('msg_touch', 'conv_touch', 'user', 'hi')`,
+    );
+    const rows = await db.query<{ fresh: boolean }>(
+      `SELECT updated_at > now() - interval '1 minute' AS fresh FROM conversations WHERE id = 'conv_touch'`,
+    );
+    assert.equal(rows[0].fresh, true);
+  });
+});
+
+describe('migration runner safety', () => {
+  test('concurrent migrate() serialises; drift and future versions fail loudly', async () => {
+    const fresh = await createDb('');
+    try {
+      const [a, b] = await Promise.all([migrate(fresh), migrate(fresh)]);
+      assert.deepEqual([a.applied.length, b.applied.length].sort(), [0, 2]);
+
+      const [{ checksum }] = await fresh.query<{ checksum: string }>(
+        'SELECT checksum FROM schema_migrations WHERE version = 1',
+      );
+      await fresh.query(`UPDATE schema_migrations SET checksum = 'bogus' WHERE version = 1`);
+      await assert.rejects(migrate(fresh), /drift/);
+      await fresh.query('UPDATE schema_migrations SET checksum = $1 WHERE version = 1', [checksum]);
+
+      await fresh.query(
+        `INSERT INTO schema_migrations (version, name, checksum) VALUES (99, 'future', 'x')`,
+      );
+      await assert.rejects(migrate(fresh), /newer than the code/);
+    } finally {
+      await fresh.close();
+    }
+  });
+
+  test('duplicate versions and empty directories are rejected', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'migrations-'));
+    try {
+      assert.throws(() => loadMigrations(dir), /No migrations/);
+      fs.writeFileSync(path.join(dir, '001_a.sql'), 'SELECT 1;');
+      fs.writeFileSync(path.join(dir, '001_b.sql'), 'SELECT 2;');
+      assert.throws(() => loadMigrations(dir), /Duplicate migration version 1/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('connection string parsing', () => {
+  test('neon/pooler detection uses the hostname, not the password', () => {
+    const sneaky = 'postgresql://u:neon.tech-pooler.@db.example.com/app?sslmode=disable';
+    assert.equal(isNeonHost(sneaky), false);
+    assert.equal(isPooledHost(sneaky), false);
+    assert.equal(isNeonHost('postgresql://u:p@ep-x.aws.neon.tech/db'), true);
+    assert.equal(isPooledHost('postgresql://u:p@ep-x-pooler.aws.neon.tech/db'), true);
+  });
+
+  test('TLS certificates are verified; sslmode is honoured, not downgraded', () => {
+    assert.deepEqual(
+      resolvePgSsl('postgresql://u:p@ep-x.aws.neon.tech/db?sslmode=require', {}),
+      { rejectUnauthorized: true },
+    );
+    assert.deepEqual(
+      resolvePgSsl('postgresql://u:p@db.example.com/db?sslmode=verify-full', {}),
+      { rejectUnauthorized: true },
+    );
+    assert.equal(resolvePgSsl('postgresql://u:p@db.example.com/db?sslmode=disable', {}), undefined);
+    assert.equal(resolvePgSsl('postgresql://u:p@db.example.com/db', {}), undefined);
+    assert.deepEqual(
+      resolvePgSsl('postgresql://u:p@db.example.com/db?sslmode=require', {
+        DATABASE_SSL_REJECT_UNAUTHORIZED: 'false',
+      }),
+      { rejectUnauthorized: false },
+      'only the explicit env opt-out disables verification',
+    );
+  });
+
+  test('migrate-cli target description never leaks the password', () => {
+    const described = describeDatabaseTarget(
+      'postgresql://user:p@ss@word@ep-x-pooler.aws.neon.tech:5432/db',
+    );
+    assert.equal(described, 'ep-x-pooler.aws.neon.tech:5432 (pooled)');
+    assert.ok(!described.includes('ss'));
+  });
+
+  test('migrate-cli does not orphan by default and rejects unknown args', () => {
+    assert.deepEqual(parseMigrateArgs([]), {
+      forcePglite: false,
+      orphanRunsMinutes: null,
+      help: false,
+    });
+    assert.equal(parseMigrateArgs(['--orphan-runs=30']).orphanRunsMinutes, 30);
+    assert.throws(() => parseMigrateArgs(['--orphan-runs=-1']), /orphan-runs/);
+    assert.throws(() => parseMigrateArgs(['--nope']), /Unknown argument/);
   });
 });

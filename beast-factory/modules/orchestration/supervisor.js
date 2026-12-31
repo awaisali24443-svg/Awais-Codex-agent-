@@ -167,7 +167,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       orch.skillsLoaded = orch.skillsLoaded || []; orch.history = orch.history || [];
       orch.spans = orch.spans || []; orch.checkpoints = orch.checkpoints || [];
       orch.progressLog = orch.progressLog || []; orch.leases = orch.leases || [];
-      orch.nextResumeAt = null; orch.nextResumeReason = null;
+      orch.nextResumeAt = null; orch.nextResumeStartedAt = null; orch.nextResumeReason = null;
       // Failed steps retry with attempts/error intact (repair cap is
       // not reset); done steps are kept, never rerun.
       for (const s of orch.steps || [])
@@ -224,9 +224,17 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       const m = store.get("missions", rootId);
       if (m?.status === "running" && m.lease?.owner === supervisorOwner) {
         const t = Date.now(); // real clock: lease expiry is compared by UI/other windows in real time
+        // nextResumeStartedAt: explicit backoff-cap anchor (integration-4).
+        // modules/supervisor backoffDue caps a far-future nextResumeAt
+        // from when it was STAMPED; it previously had to infer that from
+        // lease.heartbeatAt/updatedAt, which any later unrelated write
+        // moves. Stamp it in the same write, from the same clock reading.
         root = store.update("missions", rootId, { lease: { ...m.lease, heartbeatAt: t, expiresAt: t - 1 }, // already expired: next window claims immediately
-          orchestration: { ...orch, nextResumeAt: new Date(t + Math.max(0, delayMs)).toISOString(), nextResumeReason: reason } });
-        orch.nextResumeAt = root.orchestration.nextResumeAt; orch.nextResumeReason = reason;
+          orchestration: { ...orch, nextResumeAt: new Date(t + Math.max(0, delayMs)).toISOString(),
+            nextResumeStartedAt: new Date(t).toISOString(), nextResumeReason: reason } });
+        orch.nextResumeAt = root.orchestration.nextResumeAt;
+        orch.nextResumeStartedAt = root.orchestration.nextResumeStartedAt;
+        orch.nextResumeReason = reason;
       }
     } catch {}
   };

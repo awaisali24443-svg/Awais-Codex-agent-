@@ -3,7 +3,21 @@
  *
  * Fails fast with an actionable message instead of throwing `undefined` deep in
  * a request handler. No dependency: a small typed schema checker.
+ *
+ * Fail-closed rules (bug hunt C2/H3/M7/L4):
+ *  - An unrecognised NODE_ENV is a boot error and is treated as production
+ *    while collecting the remaining problems, so a typo (`prod`,
+ *    `Production`, `staging`) can never skip the production guards or fall
+ *    back to a known session secret.
+ *  - There is no published default session secret. Production must supply
+ *    one; development/test get a fresh random ephemeral secret per boot.
+ *  - Every numeric field is parsed strictly (no silent fallback, truncation,
+ *    `1e3`/`0x10`) and range-checked.
+ *  - API base URLs are validated; keys are never sent over plaintext http
+ *    to a non-loopback host in production.
  */
+import { randomBytes } from 'node:crypto';
+
 export interface AppConfig {
   nodeEnv: 'development' | 'test' | 'production';
   isProduction: boolean;
@@ -11,7 +25,11 @@ export interface AppConfig {
 
   /** Postgres connection string. Empty -> PGlite (dev/test only). */
   databaseUrl: string;
-  /** Key for signing session cookies. */
+  /**
+   * Key for signing session cookies. In development/test, when SESSION_SECRET
+   * is unset this is a random ephemeral value generated at boot (sessions do
+   * not survive a restart) — never a known constant from this source file.
+   */
   sessionSecret: string;
   /** Master key for AES-256-GCM encryption of stored secrets. */
   masterKey: string;
@@ -77,21 +95,121 @@ class ConfigError extends Error {
   }
 }
 
-function readBool(raw: string | undefined, fallback: boolean): boolean {
-  if (raw === undefined || raw === '') return fallback;
-  return /^(1|true|yes|on)$/i.test(raw.trim());
+/**
+ * The session secret older versions defaulted to. It is published in this
+ * repository's history, so it must never be accepted as a real secret in any
+ * environment — anyone could forge a session cookie with it.
+ */
+const KNOWN_PUBLISHED_SESSION_SECRET = 'dev-only-insecure-session-secret-change-me';
+
+const NODE_ENVS = ['development', 'test', 'production'] as const;
+
+/**
+ * Strict integer field: unset/empty -> fallback; anything else must be a
+ * plain decimal integer within [min, max]. Garbage (`abc`), floats (`1.9`),
+ * exponents (`1e3`) and hex (`0x10`) are boot errors, never silently
+ * truncated or replaced with the fallback.
+ */
+function readInt(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  fallback: number,
+  min: number,
+  max: number,
+  problems: string[],
+): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const trimmed = raw.trim();
+  if (!/^[+-]?\d+$/.test(trimmed)) {
+    problems.push(`${name} must be an integer between ${min} and ${max} (got "${raw}")`);
+    return fallback;
+  }
+  const value = Number(trimmed);
+  if (!Number.isSafeInteger(value) || value < min || value > max) {
+    problems.push(`${name} must be between ${min} and ${max} (got ${trimmed})`);
+    return fallback;
+  }
+  return value;
 }
 
-function readInt(raw: string | undefined, fallback: number): number {
-  if (raw === undefined || raw === '') return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) ? Math.trunc(n) : fallback;
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host.endsWith('.localhost');
+}
+
+/**
+ * Validate an optional base/app URL. Returns the trimmed value ('' when
+ * unset). A key-bearing API base must be https, except for a loopback fake
+ * in development/test; plaintext http to a remote host is a boot error in
+ * production and a loud warning elsewhere. Credentials, query strings and
+ * fragments in a base URL are rejected: they leak into logs and break the
+ * `${base}/path` concatenation callers rely on.
+ */
+function readUrl(
+  env: NodeJS.ProcessEnv,
+  name: string,
+  isProduction: boolean,
+  problems: string[],
+  warnings: string[],
+): string {
+  const value = (env[name] ?? '').trim();
+  if (!value) return '';
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    problems.push(`${name} must be a valid http(s) URL (got "${value}")`);
+    return value;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    problems.push(`${name} must use https (got "${url.protocol}//…")`);
+    return value;
+  }
+  if (url.username || url.password) {
+    problems.push(`${name} must not contain credentials`);
+  }
+  if (url.search || url.hash) {
+    problems.push(`${name} must not contain a query string or fragment`);
+  }
+  if (url.protocol === 'http:' && !isLoopbackHost(url.hostname)) {
+    if (isProduction) {
+      problems.push(
+        `${name} must use https in production — API keys would otherwise be sent in plaintext to ${url.hostname}`,
+      );
+    } else {
+      warnings.push(
+        `[config] ${name} uses plaintext http to a non-loopback host (${url.hostname}) — API keys sent there are not encrypted`,
+      );
+    }
+  }
+  return value;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   const problems: string[] = [];
+  const warnings: string[] = [];
 
-  const nodeEnv = (env.NODE_ENV ?? 'development') as AppConfig['nodeEnv'];
+  /**
+   * NODE_ENV is whitelisted, never cast. Unset/empty means a local run
+   * (development); any other unrecognised value — `prod`, `Production`,
+   * `staging`, a stray space inside the word — fails the boot and is treated
+   * as production while the rest of the checks run, so the error message
+   * lists every production requirement the typo would have skipped.
+   */
+  const nodeEnvRaw = (env.NODE_ENV ?? '').trim();
+  let nodeEnv: AppConfig['nodeEnv'];
+  if (nodeEnvRaw === '') {
+    nodeEnv = 'development';
+  } else if ((NODE_ENVS as readonly string[]).includes(nodeEnvRaw)) {
+    nodeEnv = nodeEnvRaw as AppConfig['nodeEnv'];
+  } else {
+    problems.push(
+      `NODE_ENV must be "development", "test" or "production" (got "${env.NODE_ENV}") — ` +
+        'refusing to guess, because guessing wrong would skip the production safety checks',
+    );
+    nodeEnv = 'production';
+  }
   const isProduction = nodeEnv === 'production';
 
   const databaseUrl = (env.DATABASE_URL ?? '').trim();
@@ -103,10 +221,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
       'DATABASE_URL is required in production — Render\'s free disk is ephemeral, so SQLite/JSON files lose data on every spin-down',
     );
   }
-  if (isProduction && sessionSecret.length < 32) {
+  if (sessionSecret === KNOWN_PUBLISHED_SESSION_SECRET) {
+    problems.push(
+      'SESSION_SECRET is set to the old published development default — anyone can forge a ' +
+        'session cookie with it. Generate a real one with `openssl rand -base64 48`.',
+    );
+  } else if (isProduction && sessionSecret.length < 32) {
     problems.push('SESSION_SECRET must be at least 32 characters in production');
-  }
-  if (!isProduction && sessionSecret && sessionSecret.length < 32) {
+  } else if (!isProduction && sessionSecret && sessionSecret.length < 32) {
     problems.push('SESSION_SECRET is set but shorter than 32 characters');
   }
   if (isProduction && !masterKey) {
@@ -114,7 +236,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
   if (masterKey && !/^[0-9a-fA-F]{64}$/.test(masterKey)) {
     problems.push('MASTER_KEY must be 64 hex characters (32 bytes) — e.g. `openssl rand -hex 32`');
+  } else if (masterKey && /^0+$/.test(masterKey)) {
+    problems.push(
+      'MASTER_KEY must not be all zeros — that is a published placeholder, not a key. ' +
+        'Generate one with `openssl rand -hex 32`.',
+    );
   }
+
+  // Numeric fields, all strict and range-checked. A negative retention would
+  // make the boot prune delete everything; a bad PORT must fail here with a
+  // named variable, not as a listen() crash.
+  const port = readInt(env, 'PORT', 3000, 1, 65_535, problems);
+  const dailyRunBudget = readInt(env, 'DAILY_RUN_BUDGET', 100, 1, 10_000, problems);
+  const antigravityMaxTokens = readInt(env, 'ANTIGRAVITY_MAX_TOKENS', 0, 0, 10_000_000, problems);
+  const eventRetentionDays = readInt(env, 'EVENT_RETENTION_DAYS', 14, 0, 3650, problems);
+  const artifactRetentionDays = readInt(env, 'ARTIFACT_RETENTION_DAYS', 7, 0, 3650, problems);
 
   /**
    * Polling is opt-*out*, not opt-in. The agent's API key is the only thing the
@@ -151,37 +287,61 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
 
   // The real engine is the default: silently running the scripted one in
   // production would look like the agent working while nothing real ever ran.
-  const engineRaw = (env.ENGINE ?? 'antigravity').trim().toLowerCase();
+  // An empty ENGINE= (common in copied .env files) means unset, like POLLER_ENABLED.
+  const engineRaw = (env.ENGINE ?? '').trim().toLowerCase() || 'antigravity';
   if (engineRaw !== 'scripted' && engineRaw !== 'antigravity') {
     problems.push(`ENGINE must be "scripted" or "antigravity" (got "${engineRaw}")`);
   }
 
-  const dailyRunBudget = readInt(env.DAILY_RUN_BUDGET, 100);
-  if (dailyRunBudget < 1 || dailyRunBudget > 10_000) {
-    problems.push(`DAILY_RUN_BUDGET must be between 1 and 10000 (got ${dailyRunBudget})`);
-  }
-
-  const geminiApiKey = (env.GEMINI_API_KEY ?? '').trim();
-  if (isProduction && engineRaw === 'antigravity' && !geminiApiKey) {
+  /**
+   * The agent id is date-stamped and required by every real run. An explicitly
+   * blank ANTIGRAVITY_AGENT= must not silently become '' (every mission then
+   * fails upstream); unset gets the current default. The charset mirrors the
+   * Settings validator so env and stored values obey the same rule.
+   */
+  const antigravityAgentRaw = env.ANTIGRAVITY_AGENT;
+  const antigravityAgent =
+    antigravityAgentRaw === undefined ? 'antigravity-preview-09-2026' : antigravityAgentRaw.trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._:-]{2,80}$/.test(antigravityAgent)) {
     problems.push(
-      'ENGINE=antigravity needs GEMINI_API_KEY, or every mission will fail with auth_failed. ' +
-        'Set the key, or set ENGINE=scripted to run without one.',
+      `ANTIGRAVITY_AGENT must be an agent id like antigravity-preview-09-2026 (got "${antigravityAgentRaw ?? ''}")`,
     );
   }
 
-  const authRaw = (env.AUTH_MODE ?? 'key').trim().toLowerCase();
+  const geminiApiKey = (env.GEMINI_API_KEY ?? '').trim();
+  if (engineRaw === 'antigravity' && !geminiApiKey) {
+    /**
+     * Not a boot failure, even in production: the designed setup flow is
+     * pasting the key into Settings (stored encrypted against MASTER_KEY),
+     * and refusing to boot without an env key makes that UI unreachable on a
+     * fresh deploy — a chicken-and-egg lockout. Boot, warn loudly, and let
+     * missions fail with auth_failed until a key exists in either place.
+     */
+    warnings.push(
+      '[config] GEMINI_API_KEY is not set in the environment — missions will fail until a key ' +
+        'is stored in Settings (or GEMINI_API_KEY is set).',
+    );
+  }
+
+  const authRaw = (env.AUTH_MODE ?? '').trim().toLowerCase() || 'key';
   if (authRaw !== 'key' && authRaw !== 'open') {
     problems.push(`AUTH_MODE must be "key" or "open" (got "${authRaw}")`);
   }
   let authMode: AppConfig['authMode'] = authRaw === 'open' ? 'open' : 'key';
 
   // ACCESS_KEY is the name that matches what this is now. OPERATOR_PASSWORD is
-  // still read so an environment configured earlier keeps working.
-  const accessKey = ((env.ACCESS_KEY ?? env.OPERATOR_PASSWORD) ?? '').trim();
+  // still read so an environment configured earlier keeps working. An empty
+  // ACCESS_KEY= counts as unset and must not block the fallback.
+  const accessKey = (env.ACCESS_KEY ?? '').trim() || (env.OPERATOR_PASSWORD ?? '').trim();
   if (isProduction && authMode === 'key' && accessKey.length < 12) {
     problems.push(
       'ACCESS_KEY must be at least 12 characters in production — it is the only thing between ' +
         'the public internet and your daily run quota. Generate one with `openssl rand -hex 24`.',
+    );
+  } else if (!isProduction && authMode === 'key' && accessKey.length > 0 && accessKey.length < 12) {
+    warnings.push(
+      '[config] ACCESS_KEY is shorter than 12 characters — fine on localhost, but anyone who ' +
+        'can reach this URL can guess it. Use at least 12 characters outside local development.',
     );
   }
 
@@ -197,12 +357,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
    * can never quietly downgrade a deployment that meant to be protected.
    */
   if (!isProduction && authMode === 'key' && accessKey.length === 0) {
-    if (env.AUTH_MODE !== undefined) {
+    if ((env.AUTH_MODE ?? '').trim() !== '') {
       problems.push(
         'AUTH_MODE=key needs ACCESS_KEY — set one, or use AUTH_MODE=open for a local run',
       );
     } else {
-      console.warn(
+      warnings.push(
         '[config] ACCESS_KEY is not set — development is running OPEN. Set ACCESS_KEY to require the ?k= link.',
       );
       authMode = 'open';
@@ -210,19 +370,41 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
   }
 
   if (authMode === 'open' && !isProduction) {
-    console.warn(
+    warnings.push(
       '[config] AUTH_MODE=open — anyone who finds this URL can run missions and spend the daily quota',
     );
   }
 
+  const whatsappApiBase = readUrl(env, 'WHATSAPP_API_BASE', isProduction, problems, warnings);
+  const antigravityApiBase = readUrl(env, 'ANTIGRAVITY_API_BASE', isProduction, problems, warnings);
+  const appUrl = readUrl(env, 'APP_URL', isProduction, problems, warnings);
+
   if (problems.length > 0) throw new ConfigError(problems);
+
+  for (const warning of warnings) console.warn(warning);
+
+  /**
+   * No known default secret, in any environment. Production already failed
+   * above without a real one; development/test get a fresh random secret per
+   * boot so a session cookie can never be forged from this source file. The
+   * trade-off is honest: local sessions do not survive a restart unless
+   * SESSION_SECRET is set.
+   */
+  let resolvedSessionSecret = sessionSecret;
+  if (!resolvedSessionSecret) {
+    resolvedSessionSecret = randomBytes(32).toString('hex');
+    console.warn(
+      '[config] SESSION_SECRET is not set — using a random ephemeral secret for this boot; ' +
+        'sessions will not survive a restart. Set SESSION_SECRET to keep them.',
+    );
+  }
 
   return {
     nodeEnv,
     isProduction,
-    port: readInt(env.PORT, 3000),
+    port,
     databaseUrl,
-    sessionSecret: sessionSecret || 'dev-only-insecure-session-secret-change-me',
+    sessionSecret: resolvedSessionSecret,
     /**
      * Empty when unset, rather than a placeholder of zeros.
      *
@@ -234,11 +416,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     masterKey,
     geminiApiKey,
     whatsappToken: (env.WHATSAPP_TOKEN ?? '').trim(),
-    whatsappApiBase: (env.WHATSAPP_API_BASE ?? '').trim(),
+    whatsappApiBase,
     engineName: engineRaw === 'scripted' ? 'scripted' : 'antigravity',
-    antigravityAgent: (env.ANTIGRAVITY_AGENT ?? 'antigravity-preview-09-2026').trim(),
-    antigravityApiBase: (env.ANTIGRAVITY_API_BASE ?? '').trim(),
-    antigravityMaxTokens: readInt(env.ANTIGRAVITY_MAX_TOKENS, 0),
+    antigravityAgent,
+    antigravityApiBase,
+    antigravityMaxTokens,
     pollerMode,
     // Resolved for real by the WhatsApp service once secrets are loaded; this is
     // the honest answer available at this point: a token is reachable and
@@ -247,8 +429,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     authMode,
     accessKey,
     dailyRunBudget,
-    eventRetentionDays: readInt(env.EVENT_RETENTION_DAYS, 14),
-    artifactRetentionDays: readInt(env.ARTIFACT_RETENTION_DAYS, 7),
-    appUrl: (env.APP_URL ?? '').trim(),
+    eventRetentionDays,
+    artifactRetentionDays,
+    appUrl,
   };
 }

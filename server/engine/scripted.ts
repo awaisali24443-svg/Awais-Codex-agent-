@@ -11,7 +11,16 @@
  * It is not a stub and not a mock: it streams, it takes time, it yields to the
  * event loop, and it honours cancellation exactly like a network engine does.
  */
-import { EngineAbortedError, type Engine, type EngineContext, type EngineResult } from './types.js';
+import {
+  ENGINE_ERROR_TYPES,
+  EngineAbortedError,
+  EngineError,
+  isEngineErrorType,
+  type Engine,
+  type EngineContext,
+  type EngineErrorType,
+  type EngineResult,
+} from './types.js';
 
 export interface ScriptStep {
   /** Pause before this step runs. */
@@ -31,7 +40,12 @@ export interface ScriptStep {
   artifact?: string;
   /** Make the run fail at this point, with this message. */
   fail?: string;
-  errorType?: string;
+  /**
+   * Machine-readable kind for the failure, honoured exactly like the real
+   * engine's. Omit it and the failure is a plain Error (recorded upstream as
+   * `engine_error`). An unrecognised value is rejected at construction.
+   */
+  errorType?: EngineErrorType;
 }
 
 export interface ScriptedEngineOptions {
@@ -40,7 +54,10 @@ export interface ScriptedEngineOptions {
   speed?: number;
 }
 
-const DEFAULT_SCRIPT: ScriptStep[] = [
+// Frozen, and copied per engine below: one caller's mutation must never leak
+// into every later scripted mission through a shared module-level array.
+const DEFAULT_SCRIPT: readonly ScriptStep[] = Object.freeze(([
+
   { log: 'Mission received', delayMs: 120 },
   { thinking: 'Reading the request and deciding what actually needs doing.', delayMs: 200 },
   { thinking: ' Checking what already exists in the project.', delayMs: 160 },
@@ -73,7 +90,7 @@ const DEFAULT_SCRIPT: ScriptStep[] = [
   },
   { text: 'Nothing above it changes.', delayMs: 90 },
   { log: 'Mission complete', logLevel: 'info', delayMs: 100 },
-];
+] as ScriptStep[]).map((step) => Object.freeze(step)));
 
 export class ScriptedEngine implements Engine {
   readonly name = 'scripted';
@@ -82,8 +99,31 @@ export class ScriptedEngine implements Engine {
   private readonly speed: number;
 
   constructor(options: ScriptedEngineOptions = {}) {
-    this.steps = options.steps ?? DEFAULT_SCRIPT;
-    this.speed = options.speed ?? 1;
+    const speed = options.speed ?? 1;
+    // A negative or NaN speed used to silently disable every delay (the
+    // `delay > 0` check swallowed it), turning a slow script instant.
+    if (!Number.isFinite(speed) || speed < 0) {
+      throw new RangeError(`ScriptedEngine speed must be a finite number >= 0, got ${speed}`);
+    }
+    this.speed = speed;
+
+    if (options.steps !== undefined && !Array.isArray(options.steps)) {
+      throw new TypeError('ScriptedEngine steps must be an array');
+    }
+    // Copy (deeply where possible) so later mutation of the caller's array,
+    // step objects, or tool args cannot rewrite a constructed engine — and so
+    // the shared default script is never handed out by reference.
+    this.steps = (options.steps ?? DEFAULT_SCRIPT).map((step) => cloneStep(step));
+    for (const step of this.steps) {
+      if (step.delayMs !== undefined && (!Number.isFinite(step.delayMs) || step.delayMs < 0)) {
+        throw new RangeError(`ScriptStep delayMs must be a finite number >= 0, got ${step.delayMs}`);
+      }
+      if (step.errorType !== undefined && !isEngineErrorType(step.errorType)) {
+        throw new TypeError(
+          `ScriptStep errorType must be one of ${ENGINE_ERROR_TYPES.join(', ')}, got ${String(step.errorType)}`,
+        );
+      }
+    }
   }
 
   async run(prompt: string, ctx: EngineContext): Promise<EngineResult> {
@@ -102,7 +142,11 @@ export class ScriptedEngine implements Engine {
       // Re-check after the wait: abort during a sleep must not produce output.
       if (ctx.signal.aborted) throw new EngineAbortedError();
 
-      if (step.fail) throw new Error(step.fail);
+      if (step.fail) {
+        // Honour the declared kind; without one keep the plain Error the
+        // executor records as `engine_error`.
+        throw step.errorType ? new EngineError(step.fail, step.errorType) : new Error(step.fail);
+      }
       if (step.log) ctx.log(step.log, step.logLevel);
       if (step.tool) {
         lastTool = step.tool;
@@ -144,5 +188,16 @@ export class ScriptedEngine implements Engine {
       };
       signal.addEventListener('abort', onAbort, { once: true });
     });
+  }
+}
+
+/** Deep-copy a step so no mutable state is shared with the caller or defaults. */
+function cloneStep(step: ScriptStep): ScriptStep {
+  try {
+    return structuredClone(step);
+  } catch {
+    // Non-cloneable payloads (functions in toolArgs, say): a shallow copy at
+    // least isolates the step fields themselves.
+    return { ...step };
   }
 }

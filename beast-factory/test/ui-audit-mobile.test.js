@@ -59,7 +59,7 @@ test("ui-audit: js behaviour — tabs, error classes, drafts, guards, voice life
   assert.equal(classify(429), "rate"); assert.equal(classify(401), "auth");
   for (const st of [0, 403, 404, 500, 503, undefined]) assert.equal(classify(st), "net", String(st));
   // runVoiceCommand error handling kept
-  assert.match(js, /Voice command failed/);
+  assert.match(js, /That voice command did not run/);
 });
 
 test("ui-audit: boot smoke — HTML markers served, login required", async () => {

@@ -75,6 +75,6 @@ test("intake checklist: 7 ranked items, guidance only for local, template block"
   assert.equal(intakeGuidance("research budget phones"), "");
   assert.match(intakeTemplate(), /Business intake/);
   const panel = readFileSync(new URL("../public/app-js/intake.js", import.meta.url), "utf8");
-  assert.match(panel, /Add intake block to task/);
+  assert.match(panel, /Add details to my task/);
   assert.match(readFileSync(new URL("../public/app-js/main.js", import.meta.url), "utf8"), /intake\.js/);
 });

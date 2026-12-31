@@ -23,6 +23,52 @@ export function classifyEffort(objective = "", plan = null) {
 
 const PARALLEL_OWNERS = new Set(["research", "design", "study", "architect"]);
 
+// ---- cycle detection -------------------------------------------------------
+// A dependency cycle deadlocks the supervisor: every step in the cycle
+// waits on another, readySteps yields none of them, and nothing runs.
+// buildDag rewires dependencies (brief wave, gates, report), so it must
+// prove the result acyclic instead of trusting each rewiring rule.
+// Returns the cycle as step numbers with the entry repeated ([1, 2, 1]
+// means step 1 depends on 2 and 2 depends back on 1), or null.
+export function findDagCycle(steps) {
+  const byN = new Map();
+  for (const s of Array.isArray(steps) ? steps : [])
+    if (s && Number.isInteger(s.n) && !byN.has(s.n)) byN.set(s.n, s);
+  const state = new Map(); // n -> "visiting" | "done"
+  const stack = [];
+  const visit = (n) => {
+    state.set(n, "visiting"); stack.push(n);
+    for (const d of byN.get(n).dependsOn || []) {
+      if (!byN.has(d)) continue; // dangling dep: not a cycle
+      if (state.get(d) === "visiting")
+        return [...stack.slice(stack.indexOf(d)), d];
+      if (!state.has(d)) { const hit = visit(d); if (hit) return hit; }
+    }
+    stack.pop(); state.set(n, "done");
+    return null;
+  };
+  for (const n of byN.keys()) if (!state.has(n)) {
+    const hit = visit(n); if (hit) return hit;
+  }
+  return null;
+}
+
+// Throws a clear, named error instead of handing the supervisor a DAG
+// that can only deadlock. err.code === "dag_cycle", err.cycle = [n, …, n].
+export function assertAcyclicDag(steps) {
+  const cycle = findDagCycle(steps);
+  if (!cycle) return steps;
+  const byN = new Map((steps || []).map((s) => [s.n, s]));
+  const label = (n) => { const s = byN.get(n);
+    return s ? `step ${n} (${s.owner} "${cap(s.title, 60)}")` : `step ${n}`; };
+  const err = new Error(
+    `orchestration DAG cycle detected: ${cycle.map(label).join(" depends on ")}`
+    + " — a dependency cycle can never become ready and would deadlock the run; "
+    + "fix the plan step order/dependsOn so dependencies only point to earlier steps");
+  err.code = "dag_cycle"; err.cycle = cycle;
+  throw err;
+}
+
 // ---- plan -> DAG -----------------------------------------------------------
 // Dependencies: explicit step.dependsOn (1-based step numbers from the
 // planner) wins. Otherwise sequential, EXCEPT consecutive independent
@@ -36,7 +82,10 @@ export function buildDag(plan, objective = "") {
     n: i + 1, title: cap(s.title, 160) || `Step ${i + 1}`, owner: s.owner || "main-office",
     detail: cap(s.detail, 1200), check: cap(s.check, 500),
     dependsOn: Array.isArray(s.dependsOn)
-      ? [...new Set(s.dependsOn.map(Number).filter((d) => d >= 1 && d < i + 1))]
+      // Earlier steps only, integers only: a forward/self dep can cycle,
+      // and a fractional dep (1.5) names no step, so readySteps would
+      // wait on it forever.
+      ? [...new Set(s.dependsOn.map(Number).filter((d) => Number.isInteger(d) && d >= 1 && d < i + 1))]
       : null,
     status: "pending", attempts: 0, childMissionId: null, summary: null,
     error: null, loadedSkills: [], startedAt: null, finishedAt: null,
@@ -67,10 +116,20 @@ export function buildDag(plan, objective = "") {
     if (firstWriter >= 0 && i >= firstWriter) return;
     if (!PARALLEL_OWNERS.has(st.owner) || explicitDeps.has(st.n)) return;
     if (/\b(verify|check|fix|polish|report)\b/i.test(st.title)) return;
-    st.dependsOn = scope && scope.n !== st.n ? [scope.n] : [];
+    // Only rewire onto an EARLIER scope step. The scope/report step is
+    // itself rewired below to depend on every prior specialist, so a
+    // brief step before it pointing forward at it closes a cycle
+    // (research -> scope -> research) and neither ever becomes ready.
+    // With no earlier scope the step keeps its sequential deps, which
+    // already point backwards only.
+    if (scope && scope.n < st.n) st.dependsOn = [scope.n];
+    else if (!scope) st.dependsOn = [];
   });
   const isGate = (x) => ["qa", "security"].includes(x.owner);
   steps.forEach((st, i) => {
+    // Explicit planner dependsOn wins over every rewiring below;
+    // overwriting it silently dropped dependencies the planner asked for.
+    if (explicitDeps.has(st.n)) return;
     if (isGate(st)) {
       const build = [...steps.slice(0, i)].reverse().find((x) => !isGate(x) && x.owner !== "main-office");
       if (build) st.dependsOn = [build.n];
@@ -101,7 +160,11 @@ export function buildDag(plan, objective = "") {
       loadedSkills: [], startedAt: null, finishedAt: null, gate: "security",
       fileGlobs: [], requiresApproval: false, approved: false });
   }
-  return steps;
+  // Progress guarantee: never hand the supervisor a cyclic DAG. The
+  // rewiring rules above only point dependencies backwards, so this
+  // throws only if a future rule (or a malformed plan shape) breaks
+  // that invariant — with the cycle named, not a silent deadlock.
+  return assertAcyclicDag(steps);
 }
 export const readySteps = (steps) => steps.filter((s) =>
-  s.status === "pending" && s.dependsOn.every((d) => steps[d - 1]?.status === "done"));
+  s.status === "pending" && (s.dependsOn || []).every((d) => steps[d - 1]?.status === "done"));

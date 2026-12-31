@@ -1,4 +1,5 @@
 // Pipeline mission planning + worker-blocker classification (split from backend.js; backend.js re-exports).
+import { createHash } from "node:crypto";
 import { isWorkerBlocked, workerRepairEligible, WORKER_REPAIR_CAP } from "../missions/backend.js";
 import { buildGateState, formatGateState } from "../evidence/backend.js";
 import { STAGES, isPipelineMission, setStage } from "./projects.js";
@@ -7,6 +8,9 @@ import { STAGES, isPipelineMission, setStage } from "./projects.js";
 // injects at run time (artifact chaining) — QA/Security/Video/Deploy never
 // get only a feature-name list again.
 export const PIPELINE_SINGLETONS = ["architect", "qa", "security", "deploy", "video"];
+const byCreatedAtThenId = (a, b) =>
+  String(a.createdAt || "").localeCompare(String(b.createdAt || ""))
+  || String(a.id).localeCompare(String(b.id));
 export function planMissions(engine, project) {
   const features = project.intake?.features?.length ? project.intake.features : ["Core dashboard"];
   const created = [];
@@ -18,14 +22,23 @@ export function planMissions(engine, project) {
   // planning never creates a duplicate active pipeline task.
   const existing = () => engine.store.all("missions", (m) => m.projectId === project.id && m.status !== "superseded" && isPipelineMission(m));
   const add = (factory, title, objective, context = "", keyPart = factory) => {
-    const prior = existing().find((m) => m.factory === factory
-      && (PIPELINE_SINGLETONS.includes(factory) || m.title === title));
+    // Deterministic survivor when legacy duplicates exist: the verified
+    // (done) mission wins, else the earliest created — never store order.
+    const matches = existing().filter((m) => m.factory === factory
+      && (PIPELINE_SINGLETONS.includes(factory) || m.title === title))
+      .sort(byCreatedAtThenId);
+    const prior = matches.find((m) => m.status === "done") || matches[0];
     if (prior) { if (!created.some((m) => m.id === prior.id)) created.push(prior); return; }
     created.push(engine.createMission({ projectId: project.id, factory, title, objective, context,
       idempotencyKey: `pipeline:${project.id}:${keyPart}` }).mission);
   };
   add("architect", `Spec: ${project.name}`, `Complete architecture for ${project.name}: data model, tenancy, auth, screens, build order, risks.`, JSON.stringify(project.intake));
-  features.forEach((f, i) => add("code", `Build: ${f}`, `Build feature "${f}" for ${project.name} from the golden boilerplate, following the verified Architect spec in the upstream artifacts. Observable outcome + tests.`, `Feature of ${project.name}. Features: ${features.join(", ")}`, `code:${i}:${f.trim().toLowerCase().slice(0, 80)}`));
+  // Hash the FULL feature: truncating to 80 chars made distinct long
+  // features sharing a prefix collide on one idempotency key, so planning
+  // returned the wrong feature's mission. No list index either — identity
+  // is the feature itself, so reordering features creates no duplicates.
+  features.forEach((f) => add("code", `Build: ${f}`, `Build feature "${f}" for ${project.name} from the golden boilerplate, following the verified Architect spec in the upstream artifacts. Observable outcome + tests.`, `Feature of ${project.name}. Features: ${features.join(", ")}`,
+    `code:${createHash("sha256").update(String(f).trim()).digest("hex")}`));
   add("qa", `QA: ${project.name}`, `Walk every claimed feature as a first-time user, second tenant, phone layout, negative cases. Check against the verified upstream artifacts (spec + build evidence), not feature names.`, `Features to walk: ${features.join(", ")}`);
   add("security", `Security: ${project.name}`, `Audit auth, tenant isolation, secrets, RLS defaults and public claims for ${project.name} against the verified upstream artifacts.`, `Features in scope: ${features.join(", ")}`);
   add("deploy", `Deploy check: ${project.name}`, `Prepare deploy checklist and smoke-test plan for ${project.name} from the verified upstream artifacts (spec, build, QA, security, video). Complete when checklist + smoke plan + rollback note are ready; execution is the Push to GitHub button after verification. Do not block awaiting approval or env details when recorded gate state shows them settled.`, `Features shipping: ${features.join(", ")}`);
@@ -43,19 +56,36 @@ export function planMissions(engine, project) {
 // Awaiting-verify output is preserved on the record; it simply no
 // longer counts or blocks. Running duplicates are left alone (work in
 // flight), and the verified mission itself is never superseded.
+//
+// BOTH candidate sets are pipeline missions only (bugs-3 HIGH): a done
+// regression/change-request/team-service mission shares a factory with a
+// pipeline stage but must never supersede the real stage mission, and a
+// verified stage mission must never supersede maintenance work.
+// Code missions reconcile per feature title (their planning identity),
+// singletons per factory. Idempotent: superseded records are excluded,
+// so a second run supersedes nothing and returns [].
 export const SUPERSEDABLE_DUPLICATE_STATES = ["queued", "blocked", "failed", "verify"];
 export function reconcileProjectDuplicates(engine, projectId) {
   const store = engine.store;
-  const ms = store.all("missions", (m) => m.projectId === projectId);
+  const ms = store.all("missions", (m) => m.projectId === projectId
+    && m.status !== "superseded" && isPipelineMission(m));
+  const groups = new Map();
+  for (const m of ms) {
+    const key = PIPELINE_SINGLETONS.includes(m.factory) ? m.factory
+      : m.factory === "code" ? `code:${m.title}` : null;
+    if (!key) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(m);
+  }
   const superseded = [];
-  for (const factory of PIPELINE_SINGLETONS) {
-    const stage = ms.filter((m) => m.factory === factory && m.status !== "superseded");
-    const verified = stage.find((m) => m.status === "done");
+  for (const group of groups.values()) {
+    // Deterministic verified survivor: earliest done, then id.
+    const verified = group.filter((m) => m.status === "done").sort(byCreatedAtThenId)[0];
     if (!verified) continue;
-    for (const dup of stage) {
+    for (const dup of [...group].sort(byCreatedAtThenId)) {
       if (dup.id === verified.id || !SUPERSEDABLE_DUPLICATE_STATES.includes(dup.status)) continue;
       engine.supersedeMission(dup.id, { byMissionId: verified.id,
-        reason: `stale duplicate ${factory} task superseded by verified mission "${verified.title}"` });
+        reason: `stale duplicate ${dup.factory} task superseded by verified mission "${verified.title}"` });
       superseded.push(dup.id);
     }
   }

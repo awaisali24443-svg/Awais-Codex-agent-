@@ -86,8 +86,12 @@ test("hardening2-2: boilerplate lockout, caps, no-store, hash-compare behaviour"
     assert.equal(ok.headers.get("strict-transport-security"), null, "no HSTS on plain http dev");
     for (let i = 0; i < 10; i++)
       assert.equal((await fetch(base + "/api/billing/status", { headers: { "x-access-key": "wrong" } })).status, 401);
+    // BUGFIX 5-09 (H17): throttling applies to failures only — a correct
+    // key from the same (possibly shared-NAT) IP must NOT be locked out.
     const lockedRes = await fetch(base + "/api/billing/status", { headers: { "x-access-key": "bp-key" } });
-    assert.equal(lockedRes.status, 429, "correct key locked out after 10 fails");
+    assert.equal(lockedRes.status, 200, "correct key still works after 10 fails from same IP");
+    const stillThrottled = await fetch(base + "/api/billing/status", { headers: { "x-access-key": "wrong" } });
+    assert.equal(stillThrottled.status, 429, "further failures are throttled (success does not reset the bucket)");
   } finally { srv.close(); }
 
   // Caps via injected tenant map (no 1000 HTTP calls needed).
@@ -214,12 +218,12 @@ test("hardening2-5: agent poll caps 20 + truncation note; base https-only; graph
 });
 
 // ---- 6. catalogue split --------------------------------------------------------
-test("hardening2-6: /api/catalogue cacheable; light state excludes skills, measurably smaller; clean UI polls light only", async () => {
+test("hardening2-6: /api/catalogue private no-store; light state excludes skills, measurably smaller; clean UI polls light only", async () => {
   const app = await serve({ BEAST_ACCESS_KEY: "k", BEAST_MOCK: "1" });
   try {
     assert.equal((await fetch(app.base + "/api/catalogue")).status, 401, "catalogue needs login");
     const catRes = await fetch(app.base + "/api/catalogue", { headers: H });
-    assert.equal(catRes.headers.get("cache-control"), "public, max-age=3600");
+    assert.equal(catRes.headers.get("cache-control"), "private, no-store"); // auth-gated: never shared-cacheable (M13)
     const catText = await catRes.text(); const cat = JSON.parse(catText);
     assert.ok(cat.skills.length > 50 && cat.factories.length === 10 && cat.lanes && cat.models.length > 0);
     const fullText = await (await fetch(app.base + "/api/state", { headers: H })).text();

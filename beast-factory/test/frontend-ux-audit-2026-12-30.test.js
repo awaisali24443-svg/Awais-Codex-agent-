@@ -21,7 +21,7 @@ test("ux-audit: WhatsApp config visible+honest in Settings, wired to real endpoi
   for (const m of ["renderWaSettings", "/api/settings/whatsapp-agent-key",
     "/api/settings/whatsapp-agent-key/clear", "/api/whatsapp/agent/poll",
     "Agent key NOT configured", "Never polled yet", "Cloud API not configured",
-    "Poll unavailable — configure the agent key first"])
+    "Add the agent key first, then poll."])
     assert.ok(js.includes(m), `js ${m}`);
   // whatsapp must stay in the render signature or Settings status goes stale
   assert.ok(!js.includes("runLog, whatsapp, teamStatus"), "whatsapp in render sig");

@@ -56,13 +56,22 @@ export function ecommerceCss() {
 // qty +/-, remove, subtotal; checkout form [data-checkout] posts
 // orders collection when a publish key is in the URL, else local.
 export function ecommerceJs() {
-  return `<script>(function(){var KEY='wais-cart-v1',cart=[];
-try{cart=JSON.parse(localStorage.getItem(KEY)||'[]')}catch(e){cart=[]}
+  return `<script>(function(){var appMatch=location.pathname.match(/\\/app\\/([^/]+)/),
+SCOPE=appMatch?appMatch[1]:location.pathname,
+KEY='wais-cart-v1:'+SCOPE,ORDERS_KEY='wais-orders-pending-v1:'+SCOPE,cart=[];
+function cleanCart(v){if(!Array.isArray(v))return[];
+return v.filter(function(i){return i&&typeof i==='object'}).map(function(i){
+return{id:String(i.id||i.name||''),name:String(i.name||'Item'),
+price:Number(i.price),qty:Math.floor(Number(i.qty))}})
+.filter(function(i){return i.id&&isFinite(i.price)&&i.price>=0&&i.qty>=1})
+.map(function(i){i.qty=Math.min(i.qty,999);return i})}
+try{cart=cleanCart(JSON.parse(localStorage.getItem(KEY)||'[]'))}catch(e){cart=[]}
 var drawer=document.querySelector('.w-drawer'),lines=document.querySelector('[data-cart-lines]'),
 count=document.querySelector('[data-cart-count]'),sub=document.querySelector('[data-cart-subtotal]'),
 empty=document.querySelector('[data-cart-empty]');
 function money(n){return 'Rs '+Math.round(n).toLocaleString('en-PK')}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(cart))}catch(e){}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(cart));
+return localStorage.getItem(KEY)===JSON.stringify(cart)}catch(e){return false}}
 function render(){var n=cart.reduce(function(a,i){return a+i.qty},0),
 total=cart.reduce(function(a,i){return a+i.qty*i.price},0);
 if(count)count.textContent=n;if(sub)sub.textContent=money(total);
@@ -91,19 +100,50 @@ document.querySelectorAll('[data-chip]').forEach(function(x){x.setAttribute('ari
 c.setAttribute('aria-pressed','true');var cat=c.dataset.chip;
 document.querySelectorAll('[data-product]').forEach(function(p){
 p.hidden=cat!=='all'&&p.dataset.product!==cat})})});
-var form=document.querySelector('[data-checkout]');
+var form=document.querySelector('[data-checkout]'),sending=false;
+function readOrders(){try{var v=JSON.parse(localStorage.getItem(ORDERS_KEY)||'[]');
+return Array.isArray(v)?v.filter(function(o){return o&&typeof o==='object'&&o.cid&&
+Array.isArray(o.items)&&o.items.length&&o.items.every(function(i){
+return i&&typeof i==='object'&&i.name!=null&&isFinite(Number(i.qty))})}):[]}catch(e){return[]}}
+function writeOrders(list){try{localStorage.setItem(ORDERS_KEY,JSON.stringify(list));
+var back=JSON.parse(localStorage.getItem(ORDERS_KEY)||'null');
+return Array.isArray(back)&&back.length===list.length}catch(e){return false}}
+function persistOrder(order){var list=readOrders().filter(function(o){return o.cid!==order.cid});
+list.push(order);if(list.length>50)list=list.slice(list.length-50);
+return writeOrders(list)}
+function dropOrder(cid){writeOrders(readOrders().filter(function(o){return o.cid!==cid}))}
+function orderPayload(o){var p={items:o.items.map(function(i){
+return i.name+' x'+i.qty}).join('; ').slice(0,1000),total:o.total,
+name:o.name,phone:o.phone,address:o.address,note:o.note||'',cid:o.cid};
+if(o._hp!=null)p._hp=o._hp;return p}
+function postOrder(o){return fetch('/api/app/'+appMatch[1]+'/records/orders',{method:'POST',
+headers:{'content-type':'application/json'},body:JSON.stringify(orderPayload(o))})
+.then(function(r){if(!r.ok)throw 0})}
 if(form)form.addEventListener('submit',function(e){e.preventDefault();
+if(sending)return;
 if(!cart.length){alert('Cart is empty');return}
-var fd=new FormData(form),order={items:cart,
+var fd=new FormData(form),order={cid:'o'+Date.now().toString(36)+Math.random().toString(36).slice(2,8),
+items:JSON.parse(JSON.stringify(cart)),
 total:cart.reduce(function(a,i){return a+i.qty*i.price},0),
-name:fd.get('name'),phone:fd.get('phone'),address:fd.get('address'),note:fd.get('note')||''};
-var m=location.pathname.match(/\\/app\\/([^/]+)/),msg=form.querySelector('[data-checkout-msg]');
-function done(t){if(msg)msg.textContent=t;cart=[];save();render();form.reset()}
-if(m){fetch('/api/app/'+m[1]+'/records/orders',{method:'POST',
-headers:{'content-type':'application/json'},body:JSON.stringify(order)})
-.then(function(r){if(!r.ok)throw 0;done('Order received. We will call to confirm.')})
-.catch(function(){done('Saved on this device — please call/WhatsApp to confirm your order.')})}
-else done('Saved on this device — please call/WhatsApp to confirm your order.')});
+name:fd.get('name'),phone:fd.get('phone'),address:fd.get('address'),note:fd.get('note')||'',
+savedAt:new Date().toISOString()};
+if(fd.get('_hp')!=null)order._hp=fd.get('_hp');
+var msg=form.querySelector('[data-checkout-msg]');
+function done(t){if(msg)msg.textContent=t}
+function clearCart(){cart=[];save();render();form.reset()}
+var saved=persistOrder(order);
+if(!appMatch){if(saved){clearCart();
+done('Saved on this device — it has not been sent yet. Please call/WhatsApp to confirm your order.')}
+else done('Could not save or send your order — your cart is still here. Please call/WhatsApp to place it.');return}
+sending=true;
+postOrder(order).then(function(){dropOrder(order.cid);clearCart();
+done('Order received. We will call to confirm.')})
+.catch(function(){if(saved){clearCart();
+done('Saved on this device — it has not been sent yet. Please call/WhatsApp to confirm, or reopen this page when online and it will send automatically.')}
+else done('Could not save or send your order — your cart is still here. Please try again or call/WhatsApp to place it.')})
+.then(function(){sending=false})});
+if(appMatch)readOrders().forEach(function(o){
+postOrder(o).then(function(){dropOrder(o.cid)}).catch(function(){})});
 render()})();</script>`;
 }
 
@@ -114,8 +154,8 @@ export function formatEcommerceGuidance() {
     'Grid: <div class="w-chips"><button class="w-chip" data-chip="all" aria-pressed="true">All</button>…category chips…</div><div class="w-shop-grid"><article class="w-product" data-product="category"><img src="supplied-or-stock-logged" alt="Product name"><div class="w-product-body"><span class="w-badge">Only if true: New/Bestseller</span><h3>Product</h3><p class="w-price"><s>Rs old</s>Rs price</p><button class="w-add" data-add data-id="slug" data-name="Product" data-price="1234">Add to cart</button></div></article>…</div>',
     'PDP (featured product): <section class="w-pdp"><div class="w-pdp-media"><img alt="…"></div><div><h2>Name</h2><p class="w-price">Rs …</p><p>Real description/sizes/material from brief</p><div class="w-qty">qty buttons</div> <button class="w-add" data-add …>Add to cart</button><p>Delivery/returns ONLY if supplied</p></div></section>',
     'Cart: header <button class="w-cart-btn" data-cart-open>Cart <span class="w-cart-count" data-cart-count>0</span></button> + <div class="w-drawer" data-open="false" role="dialog" aria-label="Cart"><div class="w-drawer-scrim" data-cart-close></div><aside class="w-drawer-panel"><button data-cart-close aria-label="Close cart">×</button><h2>Your cart</h2><p data-cart-empty>Cart is empty.</p><div data-cart-lines></div><div class="w-totals"><div><span>Subtotal</span><b data-cart-subtotal>Rs 0</b></div></div> checkout form below </aside></div>',
-    'Checkout: <form class="w-checkout" data-checkout><label>Name<input name="name" required autocomplete="name"></label><label>Phone<input name="phone" required type="tel" autocomplete="tel"></label><label>Address<textarea name="address" required autocomplete="street-address"></textarea></label><label>Note (optional)<input name="note"></label><button class="w-add" type="submit">Place order</button><p data-checkout-msg aria-live="polite"></p></form> — honeypot field per app-data contract when published.',
-    "Honesty: prices/stock/discounts/delivery charges/return policy ONLY from brief; no fake strikethrough, ratings, countdowns or 'only 2 left'. Out of stock = disabled button 'Out of stock'. Currency from brief (default Rs). Tap targets ≥44px, Esc closes drawer, focus moves into drawer, reduced motion static. Without JS products+prices+phone/WhatsApp order path must still be readable.",
+    'Checkout: <form class="w-checkout" data-checkout><label>Name<input name="name" required autocomplete="name"></label><label>Phone<input name="phone" required type="tel" autocomplete="tel"></label><label>Address<textarea name="address" required autocomplete="street-address"></textarea></label><label>Note (optional)<input name="note"></label><input type="hidden" name="_hp" value=""><button class="w-add" type="submit">Place order</button><p data-checkout-msg aria-live="polite"></p></form> — honeypot field per app-data contract when published.',
+    "Honesty: prices/stock/discounts/delivery charges/return policy ONLY from brief; no fake strikethrough, ratings, countdowns or 'only 2 left'. Out of stock = disabled button 'Out of stock'. Currency from brief (default Rs). Tap targets ≥44px, Esc closes drawer, focus moves into drawer, reduced motion static. Cart and pending orders are stored per-shop in localStorage; a failed checkout really saves the order (auto-retried on next visit when published) before the cart is cleared, and if saving also fails the cart/form are kept and copy says so. Without JS products+prices+phone/WhatsApp order path must still be readable.",
     "Include ECOMMERCE CSS verbatim after WAIS component CSS, ECOMMERCE JS verbatim before </body>:",
     ecommerceCss(),
     ecommerceJs(),

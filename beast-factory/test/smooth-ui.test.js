@@ -6,8 +6,8 @@ const css = fs.readFileSync(new URL("../public/styles.css", import.meta.url), "u
 const html = fs.readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
 const js = readAppJs();
 
-test("smooth ui: warm paper + dark tokens, one accent, mono data", () => {
-  for (const m of ["--bg:#FAFAF5", "--bg:#07090A", "--accent:#4D7C0F", "--accent:#A3E635",
+test("smooth ui: white/ink + dark tokens, lime accent, mono data", () => {
+  for (const m of ["--bg:#FFFFFF", "--bg:#0A0F1A", "--ink:#0A0F1A", "--accent-text:#3F6212", "--accent:#A3E635",
     "--font-mono", "prefers-color-scheme:dark", '[data-theme="dark"]', "--success:", "--danger:"])
     assert.ok(css.includes(m), m);
 });
@@ -18,7 +18,7 @@ test("smooth ui: motion tokens, transform/opacity only, reduced motion", () => {
   assert.ok(!/transition:[^;}]*\b(width|height|top|left|margin|box-shadow)\b/.test(css), "no layout transitions");
 });
 test("smooth ui: labelled bottom nav, safe area, 44px targets, 16px composer", () => {
-  for (const label of ["Studio", "Projects", "Settings"])
+  for (const label of ["Work", "Projects", "Settings"])
     assert.ok(html.includes(`<span>${label}</span>`), label);
   for (const gone of ["Ask specialist", "Skills"])
     assert.ok(!html.includes(`<span>${gone}</span>`), `clean nav has no ${gone}`);
@@ -35,15 +35,15 @@ test("smooth ui: theme toggle, palette, status line, starters, latest pill", () 
   assert.ok(js.includes('e.key.toLowerCase() === "k"'), "Cmd/Ctrl+K");
 });
 test("smooth ui: desktop clean nav + wide main (no sidebar)", () => {
-  assert.ok(css.includes("#main{max-width:980px;padding:12px 28px 48px}"));
+  assert.ok(css.includes("#main{max-width:980px;padding:24px 28px 56px}"));
   assert.ok(css.includes("#mobileNav{position:sticky;top:calc(var(--topbar-h) + 8px)"));
   assert.ok(!html.includes('id="factoryList"') && !html.includes('id="sidebar"'));
   assert.ok(!css.includes("margin-left:300px"));
 });
-test("3d ui: depth layer, tilt, hero scene, stepper, reduced-motion kill", () => {
-  for (const m of ["3D design layer", "perspective:1100px", "--depth-2", "--depth-3",
-    ".simple-hero::before", ".simple-hero::after", "rotateX(64deg)", "orbDrift",
-    ".pipeline-stepper", ".pipe-step.current .pipe-node", "backdrop-filter:blur(14px)"])
+test("clean ui: flat depth layer, no hero orbs/tilt, stepper, reduced-motion kill", () => {
+  for (const m of ["3D design layer", "/* clean: no perspective/tilt */", "--depth-2", "--depth-3",
+    ".simple-hero::before{content:none}", ".simple-hero::after{content:none}", "orbDrift",
+    ".pipeline-stepper", ".pipe-step.current .pipe-node", "backdrop-filter:blur(12px)"])
     assert.ok(css.includes(m), m);
   assert.ok(css.includes(".mission,.starter-chip{transform:none!important}"),
     "reduced-motion kills tilt");
@@ -53,11 +53,20 @@ test("3d ui: depth layer, tilt, hero scene, stepper, reduced-motion kill", () =>
   for (const m of ["initTilt3d", "requestAnimationFrame(apply)", "pointer:fine",
     "prefers-reduced-motion:reduce", "pipeline-stepper", "tilt-card", "--par-x"])
     assert.ok(js.includes(m), m);
-  assert.ok(css.length < 40000, `css size budget ${css.length}`);
+  // Cap 40000 -> 46000 on 2026-12-31: Awais Codex clean-UI overhaul
+  // (ink/lime tokens, state/empty/download styles) grew css to ~43k.
+  assert.ok(css.length < 46000, `css size budget ${css.length}`);
   // js = concatenated public/app-js/*.js modules (was single app.js, cap
   // 120000 at 118921 chars); import/export syntax adds ~6.6k. Cap raised
   // 126000 -> 132000 on 2026-12-31: fix batches E (frontend) + F (F7/F8
   // stale/empty/footer fixes) added real behavior and had already passed
   // 126000 before F; gzip is the shipped cost, this cap only stops bloat.
-  assert.ok(js.length < 132000, `js size budget (sum of app-js modules) ${js.length}`);
+  // Cap 132000 -> 140000 on 2026-12-31: clean-UI copy/states in app-js
+  // modules grew the concatenated source to ~136k.
+  // Cap 140000 -> 200000 on 2026-12-31: readAppJs() previously omitted 4
+  // of the 19 app-js modules (intake, preview-srcdoc, publish,
+  // variants-editor; bug hunt 5 H2), so the old cap under-counted the
+  // shipped frontend by ~28k. The honest all-modules total is ~189k;
+  // this cap now budgets the real sum with ~5% headroom.
+  assert.ok(js.length < 200000, `js size budget (sum of app-js modules) ${js.length}`);
 });

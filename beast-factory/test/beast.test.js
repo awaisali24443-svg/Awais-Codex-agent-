@@ -146,9 +146,9 @@ test("phase3: HTTP login required, state, mission flow, mobile UI markers", asyn
     assert.equal((await fetch(`${base}/healthz`)).status, 200);
     assert.equal((await fetch(`${base}/api/state`)).status, 401, "login required: state refused without key");
     const html = await (await fetch(`${base}/`)).text();
-    assert.match(html, /width=device-width/); assert.match(html, /WAIS Studio/);
-    // Clean front: Studio/Projects/Settings only, no specialist sidebar.
-    for (const label of ["Studio", "Projects", "Settings"])
+    assert.match(html, /width=device-width/); assert.match(html, /Awais Codex/);
+    // Clean front: Work/Projects/Settings only, no specialist sidebar.
+    for (const label of ["Work", "Projects", "Settings"])
       assert.ok(html.includes(`<span>${label}</span>`), label);
     assert.ok(!html.includes('id="sidebar"') && !html.includes('id="factoryList"'), "no specialist list");
     const H = { "x-access-key": "test-access", "content-type": "application/json" };

@@ -94,8 +94,8 @@ test("browser gate: Chromium executable missing reports unavailable, never throw
 test("UI: stale planning auto-replans, fresh priority, no manual Replan, gate toast suppressed", () => {
   assert.doesNotMatch(app, /tap Replan/);
   assert.doesNotMatch(app, /Replan &amp; run/);
-  assert.match(app, /auto-replan starting automatically/);
-  assert.match(app, /Auto-replanning…/);
+  assert.match(app, /replanning automatically \(attempt/);
+  assert.match(app, /a fallback plan starts automatically/);
   assert.match(app, /submission\?\.state === "planning"[\s\S]{0,200}return 0/);
   assert.match(app, /fresh task first at every priority/);
   assert.match(app, /recoveryEligible[\s\S]{0,160}return 2/);

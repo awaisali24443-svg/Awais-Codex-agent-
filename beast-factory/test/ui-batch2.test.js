@@ -70,13 +70,13 @@ test("batch2-1/2: Run-by-id, requeue auto-run, retry ladder card behaviour", () 
 });
 
 test("batch2-3: mobile nav fixed-bottom under 859px, desktop centred pill + wide main (no sidebar)", () => {
-  const mobile = css.slice(css.lastIndexOf("@media(max-width:859px)"));
+  const mobile = css.slice(css.indexOf("@media(max-width:859px)")); // first 859 block = bottom nav; later ones are layout tweaks
   assert.match(mobile, /#mobileNav\{position:fixed;left:0;right:0;bottom:0/, "fixed bottom nav on phones");
   assert.match(mobile, /env\(safe-area-inset-bottom\)/, "safe-area padding kept");
   const desktop = css.slice(css.lastIndexOf("@media(min-width:860px)"));
   // Clean front: no sidebar to clear at 1024px; centred 980px main,
   // sticky pill nav. 360px phone: bottom nav, main padding clears it.
-  assert.match(desktop, /#main\{max-width:980px;padding:12px 28px 48px\}/);
+  assert.match(desktop, /#main\{max-width:980px;padding:24px 28px 56px\}/);
   assert.match(desktop, /#mobileNav\{position:sticky/);
   assert.ok(!css.includes("margin-left:300px"), "no sidebar offset");
   assert.ok(!html.includes('id="sidebar"') && !html.includes('id="factoryList"'), "no sidebar/specialist list");
@@ -93,7 +93,7 @@ test("batch2-4/5: login screen, key never stored, api timeout + requestId", asyn
   for (const marker of ['id="login"', 'id="loginForm"', 'id="accessKey"', 'id="logoutBtn"'])
     assert.ok(html.includes(marker), `login marker ${marker} in index.html`);
   assert.ok(js.includes("showLogin"), "401 shows login");
-  assert.ok(html.includes("Write your task — WAIS completes it."), "one-line what-it-is on first screen");
+  assert.ok(html.includes("Write your task — Awais Codex completes it."), "one-line what-it-is on first screen");
   assert.ok(html.includes("starter-chip"), "starter chips visible immediately");
   assert.ok(js.includes('localStorage.removeItem("beastAccessKey")'), "stale saved key forgotten");
   assert.ok(js.includes("AbortController") && js.includes("API_TIMEOUT_MS = 65000"));
@@ -255,11 +255,11 @@ test("batch2-10: dead code gone, voice language in Settings, one draft across na
     removeItem: (k) => storeMap.delete(k),
   };
   const $ = (s) => (s === "#missionObjective" ? el : count);
-  const code = `let draftFactory = null; const DRAFT_KEY = "beastDraft";\n${extractFn("draftKey")}\n${extractFn("updateDraftCount")}\n${extractFn("saveDraft")}\n${extractFn("restoreDraft")}\n${extractFn("clearDraft")}\nreturn { saveDraft, restoreDraft, clearDraft };`;
+  const code = `let draftFactory = null; const DRAFT_KEY = "beastDraft"; const isLoggedOut = () => false;\n${extractFn("draftKey")}\n${extractFn("updateDraftCount")}\n${extractFn("saveDraft")}\n${extractFn("restoreDraft")}\n${extractFn("clearDraft")}\nreturn { saveDraft, restoreDraft, clearDraft };`;
   const draft = new Function("$", "localStorage", code)($, localStorage);
   draft.restoreDraft("code");
   el.value = "build the thing"; draft.saveDraft();
-  assert.equal(count.textContent, "15 / 4000");
+  assert.equal(count.textContent, "15 / 4,000 characters");
   draft.restoreDraft("qa");
   assert.equal(el.value, "build the thing", "draft follows the user across navigation");
   draft.restoreDraft("code");

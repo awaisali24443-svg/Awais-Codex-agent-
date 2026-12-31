@@ -160,5 +160,5 @@ test("UI: identical cards show run id/time; stale planning and fresh priority up
   assert.match(app, /65000/);
   assert.doesNotMatch(app, /over 90s/);
   assert.match(app, /fresh task first at every priority/);
-  assert.match(app, /provider backoff until/);
+  assert.match(app, /Provider backoff —/);
 });

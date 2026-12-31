@@ -4,7 +4,7 @@ export { ARTIFACT_CONTENT_CAP, artifactSha256, isReportArtifactName, buildQaRepo
   reportBodyIsPageCopy, registerArtifact, ARTIFACTS_MAX_ITEMS, deriveArtifactName,
   normalizeArtifactEntry, registerEvidenceArtifacts, publicArtifact, extractHtmlBody,
   artifactHasRealBody, salvageArtifactBodies, deliverableErrors } from "./artifacts.js";
-export { buildUpstreamArtifacts, formatUpstreamContext, buildTeamResponses,
+export { UPSTREAM_BODY_BUDGET, buildUpstreamArtifacts, formatUpstreamContext, buildTeamResponses,
   formatTeamContext, buildGateState, formatGateState, formatPlanBlock,
   buildContextPack } from "./context.js";
 export { normalizeEvidence, EVIDENCE_SCHEMA, validateEvidence, parseEvidence,

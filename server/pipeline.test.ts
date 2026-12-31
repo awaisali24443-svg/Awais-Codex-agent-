@@ -30,7 +30,7 @@ import { EventBus } from './events.js';
 import { RunExecutor } from './executor.js';
 import { createRun, getRun } from './runs.js';
 import { addMemory, clearMemories, listMemories, updateProfile } from './memory.js';
-import { artifactsRoot, listArtifacts, recordArtifact } from './artifacts.js';
+import { listArtifacts, recordArtifact } from './artifacts.js';
 import { createArtifactRoutes } from './routes/artifacts.js';
 import type { Engine, EngineContext, EngineResult } from './engine/types.js';
 
@@ -54,6 +54,39 @@ let db: Db;
 let agent: Server;
 let base: string;
 let engine: RecordingEngine;
+
+/**
+ * Isolation (bug-report finding 75): `artifactsRoot()` is `<cwd>/data/artifacts`,
+ * so this file chdirs into a unique mkdtemp sandbox before building the app
+ * and only ever removes that sandbox (plus temp dirs it created itself).
+ * It never wipes the real deployment root, and parallel test files each get
+ * their own cwd/sandbox. Snapshot caches are keyed by environment id, so
+ * artifact tests use unique environment ids instead of clearing a shared root.
+ */
+const originalCwd = process.cwd();
+let sandbox = '';
+const tempDirs: string[] = [];
+let envCounter = 0;
+
+function tempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function removeOwnTempDir(dir: string): void {
+  const resolved = path.resolve(dir);
+  if (!resolved.startsWith(path.resolve(os.tmpdir()) + path.sep)) {
+    throw new Error(`refusing to remove non-temp dir ${resolved}`);
+  }
+  fs.rmSync(resolved, { recursive: true, force: true });
+}
+
+/** Unique per test: snapshot caches must never leak between tests. */
+function uniqueEnv(label = 'env'): string {
+  envCounter += 1;
+  return `${label}_${process.pid}_${envCounter}`;
+}
 
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -98,6 +131,8 @@ async function settle(runId: string, timeoutMs = 5_000): Promise<void> {
 }
 
 before(async () => {
+  sandbox = tempDir('codex-pipeline-test-');
+  process.chdir(sandbox);
   db = await createDb('');
   await migrate(db);
 
@@ -122,7 +157,8 @@ before(async () => {
 after(async () => {
   await new Promise<void>((resolve) => agent.close(() => resolve()));
   await db.close();
-  fs.rmSync(artifactsRoot(), { recursive: true, force: true });
+  process.chdir(originalCwd);
+  for (const dir of tempDirs.splice(0)) removeOwnTempDir(dir);
 });
 
 beforeEach(async () => {
@@ -298,18 +334,53 @@ describe('a mission that builds something', () => {
     assert.ok(event, 'the stream must tell the client what was built');
     assert.equal(event.payload.id, stored[0].id, 'the event carries the id, so the UI can link it');
   });
+
+  test('repeated mentions of one output, in any spelling, record one artifact', async () => {
+    class ChattyEngine implements Engine {
+      readonly name = 'chatty';
+      async run(_prompt: string, ctx: EngineContext): Promise<EngineResult> {
+        ctx.artifact?.('out/app.apk');
+        ctx.artifact?.('./out//app.apk');
+        ctx.artifact?.('x/../out/app.apk');
+        ctx.text('built it, mentioned it thrice');
+        return { text: 'built it', environmentId: uniqueEnv('env_chatty') };
+      }
+    }
+
+    const bus = new EventBus();
+    const executor = new RunExecutor({ db, bus, engine: new ChattyEngine(), snapshotIntervalMs: 10 });
+    const run = await createRun(db, { prompt: 'build the app', engine: 'chatty' });
+    executor.start(run);
+    await settle(run.id);
+
+    const deadline = Date.now() + 5_000;
+    let stored = await listArtifacts(db, run.id);
+    while (stored.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      stored = await listArtifacts(db, run.id);
+    }
+    assert.equal(stored.length, 1, 'one file, one row, however often it is mentioned');
+
+    const detail = await get(`/api/runs/${run.id}`);
+    const eventIds = new Set(
+      detail.body.events
+        .filter((e: { type: string }) => e.type === 'artifact')
+        .map((e: { payload: { id: string } }) => e.payload.id),
+    );
+    assert.deepEqual([...eventIds], [stored[0].id], 'every mention links the same artifact');
+  });
 });
 
 describe('artifacts over HTTP', () => {
   /** A tar.gz shaped exactly like the sandbox snapshot. */
   function archiveWith(files: Record<string, string>): Buffer {
-    const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pipe-'));
+    const staging = tempDir('codex-pipe-');
     for (const [relative, content] of Object.entries(files)) {
       const target = path.join(staging, relative);
       fs.mkdirSync(path.dirname(target), { recursive: true });
       fs.writeFileSync(target, content);
     }
-    const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'codex-pipe-tar-')), 'snapshot.tgz');
+    const out = path.join(tempDir('codex-pipe-tar-'), 'snapshot.tgz');
     execFileSync('tar', ['-czf', out, '-C', staging, '.']);
     return fs.readFileSync(out);
   }
@@ -367,7 +438,7 @@ describe('artifacts over HTTP', () => {
   test('downloads the bytes out of the sandbox snapshot', async () => {
     const run = await createRun(db, { prompt: 'build it', engine: 'recording' });
     const artifact = await recordArtifact(db, run.id, 'out/app-release.apk');
-    await db.query('UPDATE runs SET environment_id = $2 WHERE id = $1', [run.id, 'env_pipe']);
+    await db.query('UPDATE runs SET environment_id = $2 WHERE id = $1', [run.id, uniqueEnv('env_pipe')]);
 
     const { url, close } = await serve(archiveWith({ 'out/app-release.apk': 'APK-BYTES' }));
     try {
@@ -384,7 +455,7 @@ describe('artifacts over HTTP', () => {
   test('an expired sandbox explains itself instead of serving an empty file', async () => {
     const run = await createRun(db, { prompt: 'build it', engine: 'recording' });
     const artifact = await recordArtifact(db, run.id, 'out/app-debug.apk');
-    await db.query('UPDATE runs SET environment_id = $2 WHERE id = $1', [run.id, 'env_gone']);
+    await db.query('UPDATE runs SET environment_id = $2 WHERE id = $1', [run.id, uniqueEnv('env_gone')]);
 
     const { url, close } = await serve(null);
     try {
@@ -393,6 +464,64 @@ describe('artifacts over HTTP', () => {
       const body = (await res.json()) as { error: string; message: string };
       assert.equal(body.error, 'artifact_unavailable');
       assert.match(body.message, /expire|not in the sandbox/i);
+    } finally {
+      await close();
+    }
+  });
+
+  test('download serves the exact recorded path, not a same-named file elsewhere', async () => {
+    const run = await createRun(db, { prompt: 'build it', engine: 'recording' });
+    const artifact = await recordArtifact(db, run.id, 'aaa/app-release.apk');
+    await db.query('UPDATE runs SET environment_id = $2 WHERE id = $1', [run.id, uniqueEnv('env_exact')]);
+
+    const snapshot = archiveWith({
+      'aaa/app-release.apk': 'RIGHT-BYTES',
+      'zzz/app-release.apk': 'WRONG-BYTES',
+      'app-release.apk': 'ROOT-BYTES',
+    });
+    const { url, close } = await serve(snapshot);
+    try {
+      const res = await fetch(`${url}/api/artifacts/${artifact?.id}/download`);
+      assert.equal(res.status, 200);
+      assert.equal(await res.text(), 'RIGHT-BYTES');
+    } finally {
+      await close();
+    }
+  });
+
+  test('a traversing environment id on the run downloads nothing and writes nothing outside', async () => {
+    const run = await createRun(db, { prompt: 'build it', engine: 'recording' });
+    const artifact = await recordArtifact(db, run.id, 'out/app-debug.apk');
+    await db.query('UPDATE runs SET environment_id = $2 WHERE id = $1', [run.id, '../../evil-env']);
+
+    const { url, close } = await serve(archiveWith({ 'out/app-debug.apk': 'APK-BYTES' }));
+    try {
+      const res = await fetch(`${url}/api/artifacts/${artifact?.id}/download`);
+      assert.equal(res.status, 404);
+      assert.equal(fs.existsSync(path.join(sandbox, 'evil-env')), false);
+    } finally {
+      await close();
+    }
+  });
+
+  test('a hostile storage_key is never served over HTTP', async () => {
+    const secret = path.join(sandbox, 'http-secret.txt');
+    fs.writeFileSync(secret, 'SECRET-BYTES');
+    const run = await createRun(db, { prompt: 'build it', engine: 'recording' });
+    const artifact = await recordArtifact(db, run.id, 'out/app-debug.apk');
+    assert.ok(artifact);
+    await db.query('UPDATE artifacts SET storage_key = $2, size = $3 WHERE id = $1', [
+      artifact.id,
+      '../../http-secret.txt',
+      'SECRET-BYTES'.length,
+    ]);
+
+    const { url, close } = await serve(null);
+    try {
+      const res = await fetch(`${url}/api/artifacts/${artifact.id}/download`);
+      assert.equal(res.status, 404);
+      assert.notEqual(await res.text(), 'SECRET-BYTES');
+      assert.equal(fs.readFileSync(secret, 'utf-8'), 'SECRET-BYTES');
     } finally {
       await close();
     }

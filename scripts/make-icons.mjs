@@ -1,57 +1,43 @@
 /**
- * Regenerate the icon set from `web/icon.svg`.
- *
+ * Regenerate the Apex A icon set from `web/icon.svg` into web/ (the live
+ * PWA root; v1's public/ is archived under archive/v1-legacy/).
+ * Recipe: reports/wave2-04-icons.md — ink #0A0F1A,
+ * any-purpose = rounded tile as drawn, apple-touch = full-bleed flattened,
+ * maskable = full-bleed with glyph at 75%, favicon 64.
  *   npm run icons
- *
- * Installing a PWA on Android needs real PNGs at 192 and 512, plus a maskable
- * variant that survives being cropped to a circle or a squircle; iOS wants a
- * flattened apple-touch-icon with no transparency of its own. Hand-drawing four
- * sizes of the same mark is how icons drift, so they are all rendered from one
- * source at one moment.
- *
- * `web/` only. v1's `public/` folder belongs to a server that no longer runs and
- * is left exactly as it was.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 
-/** The app's paper colour, matching `--paper` in web/styles.css. */
-const PAPER = { r: 0xf5, g: 0xf3, b: 0xef, alpha: 1 };
+const INK = { r: 0x0a, g: 0x0f, b: 0x1a, alpha: 1 };
+const source = fs.readFileSync(path.join('web', 'icon.svg'), 'utf8');
+// Glyph = everything inside the svg except the tile rect.
+const glyph = source.replace(/^[\s\S]*?<rect[^>]*\/>/, '').replace(/<\/svg>\s*$/, '');
+const wrap = (inner) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${inner}</svg>`;
+const fullBleed = wrap(`<rect width="64" height="64" fill="#0A0F1A"/>${glyph}`);
+const maskable = wrap(`<rect width="64" height="64" fill="#0A0F1A"/><g transform="translate(32 32) scale(0.75) translate(-32 -32)">${glyph}</g>`);
 
-/** Render the SVG mark at `size`, optionally inset inside a paper square. */
-async function mark(svg, size, scale = 1) {
-  const inner = Math.round(size * scale);
-  const rendered = await sharp(svg, { density: 400 })
-    .resize(inner, inner, { fit: 'contain', background: { ...PAPER, alpha: 0 } })
-    .png()
-    .toBuffer();
-
-  if (scale === 1) return rendered;
-
-  return sharp({ create: { width: size, height: size, channels: 4, background: PAPER } })
-    .composite([{ input: rendered, gravity: 'center' }])
-    .png()
-    .toBuffer();
+async function render(svg, size, flatten = false) {
+  let img = sharp(Buffer.from(svg), { density: Math.ceil(72 * (size / 64) * 2) }).resize(size, size);
+  if (flatten) img = img.flatten({ background: INK });
+  return img.png().toBuffer();
 }
-
 async function write(target, buffer) {
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(target, buffer);
   console.log(`  ${target} (${(buffer.length / 1024).toFixed(1)} KB)`);
 }
 
+const files = [
+  ['favicon.png', await render(source, 64)],
+  ['apple-touch-icon.png', await render(fullBleed, 180, true)],
+  ['pwa-192x192.png', await render(source, 192)],
+  ['pwa-512x512.png', await render(source, 512)],
+  ['pwa-maskable-512x512.png', await render(maskable, 512, true)],
+];
 for (const dir of ['web']) {
-  const source = fs.readFileSync(path.join(dir, 'icon.svg'));
-  console.log(`icons from ${dir}/icon.svg`);
-
-  await write(path.join(dir, 'pwa-192x192.png'), await mark(source, 192));
-  await write(path.join(dir, 'pwa-512x512.png'), await mark(source, 512));
-  // 62% keeps the mark inside the safe zone Android may crop to a circle.
-  await write(path.join(dir, 'pwa-maskable-512x512.png'), await mark(source, 512, 0.62));
-  // iOS rounds the corners itself and dislikes alpha, so inset it and flatten.
-  await write(
-    path.join(dir, 'apple-touch-icon.png'),
-    await sharp(await mark(source, 180, 0.7)).flatten({ background: PAPER }).png().toBuffer(),
-  );
+  console.log(`icons -> ${dir}/`);
+  await write(path.join(dir, 'icon.svg'), Buffer.from(source));
+  for (const [name, buf] of files) await write(path.join(dir, name), buf);
 }

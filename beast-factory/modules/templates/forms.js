@@ -68,17 +68,17 @@ var steps=[].slice.call(form.querySelectorAll('.w-form-step')),cur=0,
 bars=[].slice.call(form.querySelectorAll('.w-form-progress span')),
 errBox=form.querySelector('[data-form-errors]'),msg=form.querySelector('[data-form-msg]'),
 state={service:'',date:'',time:''};
-function show(n){cur=Math.max(0,Math.min(steps.length-1,n));
+function show(n,focus){cur=Math.max(0,Math.min(steps.length-1,n));
 steps.forEach(function(s,i){s.dataset.active=i===cur?'true':'false'});
 bars.forEach(function(b,i){b.dataset.done=i<=cur?'true':'false'});
-var h=steps[cur].querySelector('h3');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}
+var h=focus&&steps[cur].querySelector('h3');if(h){h.tabIndex=-1;h.focus({preventScroll:true})}
 if(cur===steps.length-1)review()}
 function fieldError(input,text){input.setAttribute('aria-invalid',text?'true':'false');
 var id=input.name+'-error',el=form.querySelector('#'+CSS.escape(id));
 if(!el&&text){el=document.createElement('span');el.id=id;el.className='w-field-error';
 input.setAttribute('aria-describedby',id);input.insertAdjacentElement('afterend',el)}
 if(el)el.textContent=text||'';return !text}
-function validStep(){var errs=[],step=steps[cur];
+function validStepAt(idx){var errs=[],step=steps[idx];
 step.querySelectorAll('[required]').forEach(function(inp){
 var v=(inp.value||'').trim(),t='';
 if(!v)t='This field is required.';
@@ -87,22 +87,24 @@ else if(inp.type==='email'&&!/^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$/.test(v))t='Enter a
 fieldError(inp,t);if(t)errs.push(t)});
 if(step.querySelector('[data-choices]')&&!state.service)errs.push('Please choose a service.');
 if(step.querySelector('[data-dates]')&&(!state.date||!state.time))errs.push('Please pick a date and time.');
-if(errBox){errBox.hidden=!errs.length;errBox.textContent=errs.length?'Please fix: '+errs.join(' '):''}
+if(errBox&&idx===cur){errBox.hidden=!errs.length;errBox.textContent=errs.length?'Please fix: '+errs.join(' '):''}
 return !errs.length}
-form.querySelectorAll('[data-form-next]').forEach(function(b){b.addEventListener('click',function(){if(validStep())show(cur+1)})});
-form.querySelectorAll('[data-form-back]').forEach(function(b){b.addEventListener('click',function(){show(cur-1)})});
+function validStep(){return validStepAt(cur)}
+function validAll(){for(var i=0;i<steps.length;i++){if(!validStepAt(i)){show(i,true);validStepAt(i);return false}}return true}
+form.querySelectorAll('[data-form-next]').forEach(function(b){b.addEventListener('click',function(){if(validStep())show(cur+1,true)})});
+form.querySelectorAll('[data-form-back]').forEach(function(b){b.addEventListener('click',function(){show(cur-1,true)})});
 form.querySelectorAll('[data-choice]').forEach(function(c){c.addEventListener('click',function(){
 form.querySelectorAll('[data-choice]').forEach(function(x){x.setAttribute('aria-pressed','false')});
 c.setAttribute('aria-pressed','true');state.service=c.dataset.choice})});
 var datesEl=form.querySelector('[data-dates]'),slotsEl=form.querySelector('[data-slots]'),
 slots=[];try{slots=JSON.parse(form.dataset.slots||'[]')}catch(e){slots=[]}
-var closed=(form.dataset.closed||'').split(',').map(Number);
+var closed=(form.dataset.closed||'').split(',').map(function(x){return x.trim()}).filter(function(x){return x!==''}).map(Number).filter(function(x){return x>=0&&x<=6&&Math.floor(x)===x});
 function renderSlots(){if(!slotsEl)return;slotsEl.innerHTML='';state.time='';
-var now=new Date(),today=state.date===now.toISOString().slice(0,10);
+var now=new Date(),today=state.date===now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0')+'-'+String(now.getDate()).padStart(2,'0');
 slots.forEach(function(s){var b=document.createElement('button');b.type='button';
 b.className='w-slot';b.textContent=s;b.setAttribute('aria-pressed','false');
 var parts=String(s).match(/(\\d+):(\\d+)\\s*(am|pm)?/i);
-if(today&&parts){var h=+parts[1]%12+( /pm/i.test(parts[3]||'')?12:0);
+if(today&&parts){var h=parts[3]?(+parts[1]%12+(/pm/i.test(parts[3])?12:0)):+parts[1];
 if(h*60+ +parts[2]<=now.getHours()*60+now.getMinutes())b.disabled=true}
 b.addEventListener('click',function(){slotsEl.querySelectorAll('.w-slot').forEach(function(x){x.setAttribute('aria-pressed','false')});
 b.setAttribute('aria-pressed','true');state.time=s});slotsEl.appendChild(b)});
@@ -130,16 +132,40 @@ a.textContent=r[0];c.textContent=r[1];row.append(a,c);el.appendChild(row)});
 var wa=form.querySelector('[data-wa-link]'),num=form.dataset.whatsapp;
 if(wa&&num){wa.hidden=false;wa.href='https://wa.me/'+num.replace(/[^0-9]/g,'')+
 '?text='+encodeURIComponent('Assalam-o-Alaikum, I want to book: '+[s.service,s.date,s.time,s.name].filter(Boolean).join(' | '))}}
-form.addEventListener('submit',function(e){e.preventDefault();if(!validStep())return;
+var appMatch=location.pathname.match(/\\/app\\/([^/]+)/),
+col=form.dataset.collection||'appointments',
+PENDING_KEY='wais-form-pending-v1:'+(appMatch?appMatch[1]:location.pathname)+':'+col,
+sending=false;
+function readPending(){try{var v=JSON.parse(localStorage.getItem(PENDING_KEY)||'[]');
+return Array.isArray(v)?v.filter(function(r){return r&&typeof r==='object'}):[]}catch(e){return[]}}
+function writePending(list){try{localStorage.setItem(PENDING_KEY,JSON.stringify(list));
+var back=JSON.parse(localStorage.getItem(PENDING_KEY)||'null');
+return Array.isArray(back)&&back.length===list.length}catch(e){return false}}
+function persistPending(rec){var list=readPending().filter(function(r){
+return !(r.phone===rec.phone&&r.date===rec.date&&r.time===rec.time&&r.service===rec.service)});
+list.push(rec);if(list.length>50)list=list.slice(list.length-50);
+return writePending(list)}
+function dropPending(id){writePending(readPending().filter(function(r){return r.cid!==id}))}
+function postRecord(rec){return fetch('/api/app/'+appMatch[1]+'/records/'+col,{method:'POST',
+headers:{'content-type':'application/json'},body:JSON.stringify(rec)})
+.then(function(r){if(!r.ok)throw 0})}
+form.addEventListener('submit',function(e){e.preventDefault();
+if(sending||!validAll())return;
 var s=summary(),hp=form.querySelector('[name=_hp]');if(hp)s._hp=hp.value;
-var m=location.pathname.match(/\\/app\\/([^/]+)/),
-col=form.dataset.collection||'appointments';
+s.cid='f'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 function done(t){if(msg)msg.textContent=t}
-if(m){fetch('/api/app/'+m[1]+'/records/'+col,{method:'POST',
-headers:{'content-type':'application/json'},body:JSON.stringify(s)})
-.then(function(r){if(!r.ok)throw 0;done('Request received. We will call/WhatsApp to confirm.')})
-.catch(function(){done('Saved on this device — please WhatsApp/call to confirm.')})}
-else done('Saved on this device — please WhatsApp/call to confirm.');review()});
+var saved=persistPending(s);
+if(!appMatch){done(saved?'Saved on this device — it has not been sent yet. Please WhatsApp/call to confirm.'
+:'Could not save or send your request — your details are still in the form. Please WhatsApp/call to confirm.');review();return}
+sending=true;
+postRecord(s).then(function(){dropPending(s.cid);
+done('Request received. We will call/WhatsApp to confirm.')})
+.catch(function(){done(saved?'Saved on this device — it has not been sent yet. Please WhatsApp/call to confirm, or reopen this page when online and it will send automatically.'
+:'Could not save or send your request — your details are still in the form. Please try again or WhatsApp/call to confirm.')})
+.then(function(){sending=false;review()})});
+if(appMatch){readPending().forEach(function(rec){if(!rec.cid)return;
+postRecord(rec).then(function(){dropPending(rec.cid);
+if(msg)msg.textContent='A saved request was sent. We will call/WhatsApp to confirm.'}).catch(function(){})})}
 show(0)})();</script>`;
 }
 
@@ -148,13 +174,13 @@ export function formatFormsGuidance(category = "") {
   return [
     "FORMS/BOOKING UX (original WAIS multi-step — service → date/time → details → review):",
     `Use for booking/appointment/quote/admission/contact. Collection: data-collection="${col}" (appointments|bookings|leads|messages).`,
-    'Markup: <form class="w-form" data-booking-form data-collection="' + col + '" data-slots=\'["10:00 am","11:00 am","4:00 pm"]\' data-closed="0" data-whatsapp="92XXXXXXXXXX"> — data-slots ONLY from supplied hours (omit data-slots if hours unknown; page then says time confirmed on call), data-closed = closed weekdays 0=Sun..6=Sat only if supplied, data-whatsapp ONLY supplied number (omit otherwise, no WhatsApp button then).',
+    'Markup: <form class="w-form" data-booking-form data-collection="' + col + '" data-slots=\'["10:00 am","11:00 am","4:00 pm"]\' data-whatsapp="92XXXXXXXXXX"> — data-slots ONLY from supplied hours (omit data-slots if hours unknown; page then says time confirmed on call), data-closed = closed weekdays 0=Sun..6=Sat only if supplied, data-whatsapp ONLY supplied number (omit otherwise, no WhatsApp button then).',
     '<div class="w-form-progress"><span></span><span></span><span></span><span></span></div><p class="w-form-errors" data-form-errors role="alert" hidden></p>',
     'Step1: <section class="w-form-step" data-active="true"><h3>Choose a service</h3><div class="w-choices" data-choices><button type="button" class="w-choice" data-choice="Service name" aria-pressed="false">Service<small>Rs price · 45 min — only if supplied</small></button>…</div><div class="w-form-nav"><span></span><button type="button" class="w-form-next" data-form-next>Next</button></div></section>',
     'Step2: <section class="w-form-step"><h3>Pick date & time</h3><div class="w-dates" data-dates></div><div class="w-slots" data-slots></div><div class="w-form-nav"><button type="button" class="w-form-back" data-form-back>Back</button><button type="button" class="w-form-next" data-form-next>Next</button></div></section> (date strip + slots render by JS; past slots today auto-disable)',
     'Step3: <section class="w-form-step"><h3>Your details</h3><label>Name<input name="name" required autocomplete="name"></label><label>Phone (WhatsApp)<input name="phone" required type="tel" autocomplete="tel" placeholder="03XX-XXXXXXX"></label><label>Email (optional)<input name="email" type="email" autocomplete="email"></label><label>Note (optional)<textarea name="note" rows="3"></textarea></label><input class="w-hp" name="_hp" tabindex="-1" autocomplete="off" aria-hidden="true"><div class="w-form-nav"><button type="button" class="w-form-back" data-form-back>Back</button><button type="button" class="w-form-next" data-form-next>Review</button></div></section>',
     'Step4: <section class="w-form-step"><h3>Review & confirm</h3><div class="w-review" data-review></div><div class="w-form-nav"><button type="button" class="w-form-back" data-form-back>Back</button><button class="w-form-submit" type="submit">Confirm booking</button></div><a class="w-wa-btn" data-wa-link hidden target="_blank" rel="noopener">Confirm on WhatsApp instead</a><p data-form-msg aria-live="polite"></p></section></form>',
-    "Rules: labels always visible (no placeholder-only), inline errors + error summary role=alert, aria-invalid/describedby wired by JS, focus moves to step heading, tap targets ≥48px, progress bar shows step, WhatsApp fallback carries the entered summary (never a fake number), success copy promises only call/WhatsApp confirmation — never 'confirmed' until owner confirms. No invented slots/prices/durations/availability ('only 2 slots left' banned). Without JS: form fields + tel:/wa.me path still readable; add <noscript> note with phone.",
+    "Rules: labels always visible (no placeholder-only), inline errors + error summary role=alert, aria-invalid/describedby wired by JS, focus moves to step heading, tap targets ≥48px, progress bar shows step, WhatsApp fallback carries the entered summary (never a fake number), if sending fails the request is really saved to localStorage (pending queue, auto-retried on next visit when published) and copy says it has not been sent yet; if saving also fails, copy says so and details stay in the form. Success copy promises only call/WhatsApp confirmation — never 'confirmed' until owner confirms. No invented slots/prices/durations/availability ('only 2 slots left' banned). Without JS: form fields + tel:/wa.me path still readable; add <noscript> note with phone.",
     "Include FORMS CSS verbatim after WAIS component CSS, FORMS JS verbatim before </body>:",
     formsCss(),
     formsJs(),

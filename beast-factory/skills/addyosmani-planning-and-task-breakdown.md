@@ -1,6 +1,10 @@
 ---
-name: planning-and-task-breakdown
+name: addyosmani-planning-and-task-breakdown
 description: Breaks work into ordered tasks. Use when you have a spec or clear requirements and need to break work into implementable tasks. Use when a task feels too large to start, when you need to estimate scope, or when parallel work is possible.
+license: unknown
+metadata:
+  status: canonical
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 # Planning and Task Breakdown
@@ -256,4 +260,10 @@ Before starting implementation, confirm:
 
 ## See Also
 
-Acceptance criteria are per-task and answer "did we build the right thing?". They sit on top of the project-wide Definition of Done, the standing bar every task clears before it counts as done. See `references/shared/definition-of-done.md`.
+Acceptance criteria are per-task and answer "did we build the right thing?". They sit on top of the project-wide Definition of Done, the standing bar every task clears before it counts as done:
+
+- [ ] Acceptance criteria met and verification step run, with the result recorded
+- [ ] Tests added/updated for changed behaviour; existing suite still passes
+- [ ] No unrelated changes; diff reviewed against the task scope
+- [ ] Docs/comments updated where behaviour or interfaces changed
+- [ ] Nothing left in a broken or half-migrated state for the next task

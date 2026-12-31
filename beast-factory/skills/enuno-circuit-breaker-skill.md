@@ -1,8 +1,17 @@
 ---
-name: circuit-breaker-skill
+name: enuno-circuit-breaker-skill
 description: Implements circuit breaker pattern with 3-state FSM (CLOSED, OPEN, HALF_OPEN) to prevent cascading failures
+license: unknown
 version: 1.0.0
-tags: [orchestration, circuit-breaker, resilience, fault-tolerance, failure-prevention]
+tags:
+- orchestration
+- circuit-breaker
+- resilience
+- fault-tolerance
+- failure-prevention
+metadata:
+  status: active
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 # Circuit Breaker Skill
@@ -381,8 +390,9 @@ def monitor_circuit_breakers(breakers: dict):
 ### With Resilience Orchestrator
 
 ```python
-# Resilience orchestrator uses circuit breakers for each service
-from skills.orchestration.circuit_breaker import CircuitBreaker
+# Resilience orchestrator uses circuit breakers for each service.
+# CircuitBreaker is the class defined in "Implementation" above —
+# copy it into your project module and import it from there.
 
 class ResilientOrchestrator:
     def __init__(self):
@@ -449,7 +459,7 @@ api_breaker = CircuitBreaker(failure_threshold=5, timeout=60)
 def fetch_user_data(user_id: str) -> dict:
     """Fetch user data from external API."""
     import requests
-    response = requests.get(f"https://api.example.com/users/{user_id}")
+    response = requests.get(f"https://api.example.com/users/{user_id}", timeout=5)
     response.raise_for_status()
     return response.json()
 
@@ -722,21 +732,21 @@ def generate_circuit_breaker_dashboard(breakers: Dict[str, CircuitBreaker]) -> s
        assert cb.state == CircuitState.CLOSED
    ```
 
-## Related Skills
+## Combining With Other Patterns
 
-- `retry-handler-skill`: Combine with circuit breaker for resilient calls
-- `saga-pattern-skill`: Use circuit breaker in saga steps
-- `resilience-orchestrator-skill`: Orchestrates multiple circuit breakers
+- **Retries:** retry only inside a CLOSED circuit, with backoff and a cap;
+  an OPEN circuit fails fast instead of retrying.
+- **Saga / multi-step flows:** put a breaker per downstream step so one
+  failing step does not cascade through the whole flow.
+- **Orchestration:** one breaker per service (see Integration Patterns).
 
 ## References
 
 - [Circuit Breaker Pattern (Martin Fowler)](https://martinfowler.com/bliki/CircuitBreaker.html)
-- Document 15, Section 5: Advanced Error Handling
-- Command: `/fault-tolerant-orchestrator`
 
 ---
 
 **Version**: 1.0.0
-**Status**: Production Ready
+**Status**: Reference implementation — adapt and test in your project before production use (not thread-safe as shown; add locking if shared across threads)
 **Complexity**: Medium (state machine logic)
 **Token Cost**: Minimal (low overhead protection)

@@ -38,12 +38,12 @@ const post = (base, path, body) => fetch(base + path, { method: "POST",
   headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
 // ---- clean nav / no clutter -------------------------------------------------
-test("clean-front: Studio/Projects/Settings nav only, no specialist/skills/lane/model/log/quota/whatsapp clutter", () => {
+test("clean-front: Work/Projects/Settings nav only, no specialist/skills/lane/model/log/quota/whatsapp clutter", () => {
   const tabs = [...html.matchAll(/data-tab="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(tabs, ["work", "projects", "setup"], "exactly three nav tabs");
   const panels = [...html.matchAll(/data-panel="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(panels, ["work", "projects", "setup"], "exactly three panels");
-  for (const label of ["Studio", "Projects", "Settings"])
+  for (const label of ["Work", "Projects", "Settings"])
     assert.ok(html.includes(`<span>${label}</span>`), label);
   for (const gone of ["Ask specialist", "Skills", "Help"])
     assert.ok(!html.includes(`<span>${gone}</span>`), `no ${gone} nav item`);
@@ -58,7 +58,7 @@ test("clean-front: Studio/Projects/Settings nav only, no specialist/skills/lane/
   // The one composer + result stream + projects + settings keys remain.
   for (const m of ['id="missionForm"', 'id="missionObjective"', 'id="board"',
     'id="projectsCard"', 'id="settingsCard"', 'id="agentKeys"', 'id="globalKeyForm"',
-    "Write your task — WAIS completes it."])
+    "Write your task — Awais Codex completes it."])
     assert.ok(html.includes(m), `kept: ${m}`);
   assert.ok(js.includes('factory: "main-office"'), "composer submits to Main Office; backend routes");
   // Settings slice: API keys (+ voice language) only.

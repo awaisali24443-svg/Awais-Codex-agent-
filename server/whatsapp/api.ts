@@ -53,6 +53,14 @@ export class WhatsAppError extends Error {
     readonly status?: number,
     readonly code?: number,
     readonly retryAfterMs?: number,
+    /**
+     * Machine-readable sub-reason the caller must act on, beyond `kind`.
+     * `offset_regressed`: the platform's `next_offset` is below the offset we
+     * requested, so that offset belongs to a different sequence (a replaced
+     * token's new agent, or a reset platform sequence). Retrying the same
+     * offset can never succeed — the poller must re-baseline at the head.
+     */
+    readonly reason?: 'offset_regressed',
   ) {
     super(message);
     this.name = 'WhatsAppError';
@@ -92,9 +100,47 @@ export interface Updates {
   messages: InboundMessage[];
   statuses: InboundStatus[];
   contacts: Array<{ waId: string; name: string | null }>;
-  nextOffset: number;
+  /**
+   * The platform's 64-bit poll cursor as an exact decimal string. It must
+   * never pass through a JS `number`: past 2^53 that silently rounds, and a
+   * rounded cursor replays or skips entries. Compare with `BigInt(...)`.
+   */
+  nextOffset: string;
   agentId: string | null;
+  /** Entries dropped as malformed (e.g. a message with no id). */
+  dropped: number;
   raw: unknown;
+}
+
+/** Largest value the platform's signed 64-bit cursor can hold. */
+export const MAX_CURSOR_OFFSET = 9_223_372_036_854_775_807n;
+
+/** Cap on a server-supplied Retry-After, so one header cannot park the loop. */
+export const MAX_RETRY_AFTER_MS = 300_000;
+
+/**
+ * Validate a cursor from any source and return its exact decimal string.
+ * Numbers are accepted only when they are safe integers — anything larger has
+ * already lost precision and must arrive as a string or bigint instead.
+ */
+export function normalizeCursorOffset(value: string | bigint | number): string {
+  let parsed: bigint;
+  if (typeof value === 'bigint') {
+    parsed = value;
+  } else if (typeof value === 'number') {
+    if (!Number.isSafeInteger(value)) {
+      throw new WhatsAppError(`poll offset ${value} is not an exact integer`, 'invalid');
+    }
+    parsed = BigInt(value);
+  } else if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+    parsed = BigInt(value.trim());
+  } else {
+    throw new WhatsAppError('poll offset is missing or not an integer', 'invalid');
+  }
+  if (parsed < 0n || parsed > MAX_CURSOR_OFFSET) {
+    throw new WhatsAppError(`poll offset ${parsed} is outside the 64-bit cursor range`, 'invalid');
+  }
+  return parsed.toString();
 }
 
 export interface WhatsAppOptions {
@@ -143,7 +189,9 @@ function classify(status: number, code: number | undefined, message: string): Wa
     // 100 = malformed request or bad token; 190 = missing/malformed header.
     return code === 190 ? 'auth' : 'invalid';
   }
-  if (status === 503 && code === 131016) return 'unavailable';
+  // Any 503 means "not delivered, retry is safe" per the contract comment at
+  // the top of this file — with or without the 131016 code attached.
+  if (status === 503) return 'unavailable';
   if (status >= 500) return 'server';
   return 'unknown';
 }
@@ -152,9 +200,13 @@ function retryAfterMs(headers: Headers): number | undefined {
   const raw = headers.get('retry-after');
   if (!raw) return undefined;
   const seconds = Number(raw);
-  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  if (Number.isFinite(seconds)) {
+    return Math.min(MAX_RETRY_AFTER_MS, Math.max(0, seconds * 1000));
+  }
   const when = Date.parse(raw);
-  return Number.isFinite(when) ? Math.max(0, when - Date.now()) : undefined;
+  return Number.isFinite(when)
+    ? Math.min(MAX_RETRY_AFTER_MS, Math.max(0, when - Date.now()))
+    : undefined;
 }
 
 /**
@@ -163,27 +215,66 @@ function retryAfterMs(headers: Headers): number | undefined {
  * Breaks on the last paragraph, then sentence, then word boundary so a chunk
  * never lands mid-word. A single unbreakable run longer than the cap is cut
  * hard — losing a line break is better than failing to deliver the answer.
+ *
+ * Content is preserved as written: chunks are not trimmed, so indented code
+ * keeps its indentation (only the separator a chunk broke on is consumed),
+ * and a hard cut never splits a surrogate pair.
  */
 export function splitText(text: string, limit = MAX_TEXT_CHARS): string[] {
-  const trimmed = text.trim();
-  if (!trimmed) return [];
-  if (trimmed.length <= limit) return [trimmed];
+  if (!Number.isFinite(limit) || Math.floor(limit) < 1) {
+    throw new RangeError(`splitText limit must be a positive integer, got ${limit}`);
+  }
+  const cap = Math.floor(limit);
+  if (!text.trim()) return [];
+  if (text.length <= cap) return [text];
 
   const chunks: string[] = [];
-  let rest = trimmed;
-  while (rest.length > limit) {
-    const window = rest.slice(0, limit);
-    const cut = Math.max(
-      window.lastIndexOf('\n\n'),
-      window.lastIndexOf('\n'),
-      window.lastIndexOf('. '),
-      window.lastIndexOf(' '),
-    );
-    const at = cut > limit * 0.5 ? cut + 1 : limit;
-    chunks.push(rest.slice(0, at).trim());
-    rest = rest.slice(at).trim();
+  let rest = text;
+  while (rest.length > cap) {
+    const window = rest.slice(0, cap);
+    // Candidate breaks: [where the chunk ends, separator chars to skip].
+    // A sentence break keeps its full stop and skips only the space.
+    const sentence = window.lastIndexOf('. ');
+    const candidates: Array<[number, number]> = [
+      [window.lastIndexOf('\n\n'), 2],
+      [window.lastIndexOf('\n'), 1],
+      [sentence === -1 ? -1 : sentence + 1, 1],
+      [window.lastIndexOf(' '), 1],
+    ];
+    // Preference order, not latest position: a space inside the next line's
+    // indentation must not beat the newline before it.
+    let cut = -1;
+    let separator = 0;
+    for (const [index, length] of candidates) {
+      if (index > cap * 0.5) {
+        cut = index;
+        separator = length;
+        break;
+      }
+    }
+
+    let at: number;
+    let skip: number;
+    if (cut !== -1) {
+      // Break on the separator: the chunk ends before it, the next chunk
+      // starts after it — with any indentation that followed it intact.
+      at = cut;
+      skip = separator;
+    } else {
+      at = cap;
+      skip = 0;
+      // Never split a surrogate pair across chunks.
+      const last = rest.charCodeAt(at - 1);
+      const next = rest.charCodeAt(at);
+      if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
+        at = at > 1 ? at - 1 : at + 1;
+      }
+    }
+    const chunk = rest.slice(0, at);
+    if (chunk.trim()) chunks.push(chunk);
+    rest = rest.slice(at + skip);
   }
-  if (rest) chunks.push(rest);
+  if (rest.trim()) chunks.push(rest);
   return chunks;
 }
 
@@ -203,7 +294,8 @@ export class WhatsAppClient {
     }
     this.baseUrl = (options.baseUrl ?? DEFAULT_API_BASE).replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.timeoutSlackMs = options.timeoutSlackMs ?? 15_000;
+    const slack = options.timeoutSlackMs ?? 15_000;
+    this.timeoutSlackMs = Number.isFinite(slack) ? Math.max(0, slack) : 15_000;
   }
 
   private async call(
@@ -216,6 +308,16 @@ export class WhatsAppClient {
       signal?: AbortSignal;
     },
   ): Promise<FetchOutcome> {
+    // An already-aborted caller must not put a request on the wire at all —
+    // least of all a send, which cannot be unsent.
+    if (init.signal?.aborted) {
+      throw new WhatsAppError(`call to ${path} aborted`, 'aborted');
+    }
+    const token = WhatsAppClient.resolveToken(this.options.token);
+    if (!token) {
+      throw new WhatsAppError('WhatsApp token is missing', 'auth');
+    }
+
     const url = new URL(`${this.baseUrl}${path}`);
     for (const [key, value] of Object.entries(init.query ?? {})) {
       url.searchParams.set(key, String(value));
@@ -223,38 +325,46 @@ export class WhatsAppClient {
 
     // The read timeout must outlast the long poll, or every empty poll would
     // look like a network failure.
-    const budget = (init.timeoutMs ?? 30_000) + this.timeoutSlackMs;
+    const budget = Math.max(0, init.timeoutMs ?? 30_000) + this.timeoutSlackMs;
 
     // One controller fed by two sources: the wall clock and the caller's stop
     // signal. A 25-second long poll means `AbortSignal.timeout` alone would
-    // make shutdown wait out the whole window.
+    // make shutdown wait out the whole window. Both stay armed until the
+    // body is fully consumed: headers arriving is not the request finishing,
+    // and a stalled body would otherwise hang the sender queue/poll loop
+    // forever with no way for shutdown to interrupt it.
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(new Error('request timed out')), budget);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort(new Error('request timed out'));
+    }, budget);
     const onExternalAbort = (): void => controller.abort(new Error('aborted'));
     init.signal?.addEventListener('abort', onExternalAbort, { once: true });
 
-    let response: Response;
     try {
-      response = await this.fetchImpl(url, {
+      const response = await this.fetchImpl(url, {
         method: init.method,
         headers: {
-          Authorization: `Bearer ${WhatsAppClient.resolveToken(this.options.token)}`,
+          Authorization: `Bearer ${token}`,
           ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }),
         },
         body: init.body === undefined ? undefined : JSON.stringify(init.body),
         signal: controller.signal,
       });
+      const text = await response.text();
+      return { status: response.status, headers: response.headers, text };
     } catch (err) {
       if (init.signal?.aborted) throw new WhatsAppError(`call to ${path} aborted`, 'aborted');
+      if (timedOut) {
+        throw new WhatsAppError(`call to ${path} timed out after ${budget}ms`, 'network');
+      }
       const message = err instanceof Error ? err.message : String(err);
       throw new WhatsAppError(`network failure calling ${path}: ${message}`, 'network');
     } finally {
       clearTimeout(timer);
       init.signal?.removeEventListener('abort', onExternalAbort);
     }
-
-    const text = await response.text();
-    return { status: response.status, headers: response.headers, text };
   }
 
   private static parseJson(text: string): unknown {
@@ -273,7 +383,8 @@ export class WhatsAppClient {
    * `next_offset`, so the caller must re-poll with the same offset.
    */
   async getUpdates(options: {
-    offset?: number | null;
+    /** Exact 64-bit cursor; a number is accepted only if it is a safe integer. */
+    offset?: string | bigint | number | null;
     limit?: number;
     timeoutSeconds?: number;
     signal?: AbortSignal;
@@ -284,7 +395,11 @@ export class WhatsAppClient {
     // Omitting `offset` resolves to the head *at request time*; only ever done
     // once, on a first run with no stored cursor. After that the stored value
     // is passed explicitly so nothing can slip between two polls.
-    if (options.offset !== null && options.offset !== undefined) query.offset = options.offset;
+    const requestedOffset =
+      options.offset === null || options.offset === undefined
+        ? null
+        : normalizeCursorOffset(options.offset);
+    if (requestedOffset !== null) query.offset = requestedOffset;
 
     const outcome = await this.call('/updates', {
       method: 'GET',
@@ -307,13 +422,35 @@ export class WhatsAppClient {
       );
     }
 
-    return parseUpdates(body);
+    // Read next_offset from the raw text: JSON.parse would already have
+    // rounded a value past 2^53 before parseUpdates ever saw it.
+    const updates = parseUpdates(body, extractRawNextOffset(outcome.text));
+    if (requestedOffset !== null && BigInt(updates.nextOffset) < BigInt(requestedOffset)) {
+      // A regressing cursor would replay the whole buffer; refuse the batch.
+      // The requested offset is not "trusted" here — it is foreign to the
+      // sequence now answering (token replaced with a new agent, or the
+      // platform reset its sequence), so retrying it would wedge the poller
+      // in a permanent error loop. `reason` tells the caller to re-baseline
+      // at the head instead of backing off and retrying the same offset.
+      throw new WhatsAppError(
+        `next_offset ${updates.nextOffset} regressed below requested offset ${requestedOffset}`,
+        'invalid',
+        outcome.status,
+        undefined,
+        undefined,
+        'offset_regressed',
+      );
+    }
+    return updates;
   }
 
   async sendText(
     body: string,
     options: { replyTo?: string | null; previewUrl?: boolean } = {},
   ): Promise<{ messageId: string | null; waId: string | null }> {
+    if (!body.trim()) {
+      throw new WhatsAppError('text is empty; nothing to send', 'invalid');
+    }
     if (body.length > MAX_TEXT_CHARS) {
       throw new WhatsAppError(
         `text is ${body.length} characters; the platform caps a message at ${MAX_TEXT_CHARS}`,
@@ -345,9 +482,19 @@ export class WhatsAppClient {
     }
 
     const messages = (parsed as { messages?: Array<{ id?: unknown }> } | null)?.messages;
+    const messageId = typeof messages?.[0]?.id === 'string' ? messages[0].id : null;
+    if (!messageId) {
+      // A 2xx we cannot parse is not proof of delivery. `unknown` is not
+      // retryable, so the caller will not blindly send a duplicate.
+      throw new WhatsAppError(
+        'send response carried no message id; delivery is unknown',
+        'unknown',
+        outcome.status,
+      );
+    }
     const waId = (parsed as { contacts?: Array<{ wa_id?: unknown }> } | null)?.contacts?.[0]?.wa_id;
     return {
-      messageId: typeof messages?.[0]?.id === 'string' ? messages[0].id : null,
+      messageId,
       waId: typeof waId === 'string' ? waId : null,
     };
   }
@@ -368,6 +515,13 @@ export class WhatsAppClient {
     if (options.typing) payload.typing_indicator = { type: 'text' };
 
     const outcome = await this.call('/statuses', { method: 'POST', body: payload });
+    if (
+      outcome.status >= 200 &&
+      outcome.status < 300 &&
+      (WhatsAppClient.parseJson(outcome.text) as { success?: unknown } | null)?.success === false
+    ) {
+      throw new WhatsAppError('status update was refused by the platform', 'unknown', outcome.status);
+    }
     if (outcome.status < 200 || outcome.status >= 300) {
       const parsed = WhatsAppClient.parseJson(outcome.text);
       const code = parseErrorCode(parsed);
@@ -383,6 +537,19 @@ export class WhatsAppClient {
 }
 
 /**
+ * The last `"next_offset": <integer>` token in the raw body, as text. The
+ * root field rides after `entry`, and a lookalike inside a message string is
+ * backslash-escaped in raw JSON, so the last unescaped match is the cursor.
+ */
+function extractRawNextOffset(text: string): string | undefined {
+  let found: string | undefined;
+  for (const match of text.matchAll(/"next_offset"\s*:\s*"?(-?\d+)"?/g)) {
+    found = match[1];
+  }
+  return found;
+}
+
+/**
  * The platform delivers a webhook-shaped envelope even through the poll:
  *
  *   { object, entry: [{ id, changes: [{ field, value: { messages, statuses,
@@ -391,25 +558,53 @@ export class WhatsAppClient {
  * Several changes can ride in one poll, so messages are flattened — and parsed
  * defensively, because a malformed entry must not take the whole loop down.
  */
-export function parseUpdates(body: unknown): Updates {
+export function parseUpdates(body: unknown, rawNextOffset?: string): Updates {
   const root = (body ?? {}) as {
     entry?: unknown;
     next_offset?: unknown;
   };
 
-  const messages: InboundMessage[] = [];
-  const statuses: InboundStatus[] = [];
-  const contacts: Array<{ waId: string; name: string | null }> = [];
-  let agentId: string | null = null;
+  // A 200 without a usable next_offset must not become offset 0 — that is a
+  // full replay of the buffer. Refuse the batch; the caller retries from the
+  // cursor it already has. (The 204 "nothing yet" case never reaches here.)
+  const nextOffset = normalizeCursorOffset(
+    (rawNextOffset ?? root.next_offset) as string | bigint | number,
+  );
 
+  const contacts: Array<{ waId: string; name: string | null }> = [];
+  const contactById = new Map<string, { waId: string; name: string | null }>();
+  const rawMessages: Array<Record<string, unknown>> = [];
+  const rawStatuses: Array<Record<string, unknown>> = [];
+  let agentId: string | null = null;
+  let dropped = 0;
+
+  const asId = (value: unknown): string | null => {
+    if (typeof value === 'string' && value) return value;
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+    return null;
+  };
+  // Number(null) is 0, which would date a message to 1970; only a real
+  // numeric value counts as a timestamp.
+  const asTimestamp = (value: unknown): number | null => {
+    const ts =
+      typeof value === 'number'
+        ? value
+        : typeof value === 'string' && value.trim()
+          ? Number(value)
+          : NaN;
+    return Number.isFinite(ts) && ts >= 0 ? ts : null;
+  };
+
+  // First pass collects everything, so profile lookup is a Map built once —
+  // and a contact arriving in a later change still names an earlier message.
   const entries = Array.isArray(root.entry) ? root.entry : [];
   for (const entry of entries) {
-    const entryObj = entry as { id?: unknown; changes?: unknown };
-    if (agentId === null && typeof entryObj.id === 'string') agentId = entryObj.id;
+    const entryObj = (entry ?? {}) as { id?: unknown; changes?: unknown };
+    if (agentId === null) agentId = asId(entryObj.id);
 
     const changes = Array.isArray(entryObj.changes) ? entryObj.changes : [];
     for (const change of changes) {
-      const value = (change as { value?: unknown }).value as {
+      const value = (change as { value?: unknown } | null)?.value as {
         messages?: unknown;
         statuses?: unknown;
         contacts?: unknown;
@@ -417,67 +612,77 @@ export function parseUpdates(body: unknown): Updates {
       if (!value) continue;
 
       for (const raw of Array.isArray(value.contacts) ? value.contacts : []) {
-        const contact = raw as { wa_id?: unknown; profile?: { name?: unknown } };
-        if (typeof contact.wa_id !== 'string') continue;
-        contacts.push({
-          waId: contact.wa_id,
-          name: typeof contact.profile?.name === 'string' ? contact.profile.name : null,
-        });
+        const contact = (raw ?? {}) as { wa_id?: unknown; profile?: { name?: unknown } };
+        const waId = asId(contact.wa_id);
+        if (!waId) {
+          dropped += 1;
+          continue;
+        }
+        const name = typeof contact.profile?.name === 'string' ? contact.profile.name : null;
+        const existing = contactById.get(waId);
+        if (existing) {
+          if (existing.name === null && name !== null) existing.name = name;
+        } else {
+          const entryContact = { waId, name };
+          contactById.set(waId, entryContact);
+          contacts.push(entryContact);
+        }
       }
-
       for (const raw of Array.isArray(value.messages) ? value.messages : []) {
-        const message = raw as {
-          id?: unknown;
-          from?: unknown;
-          timestamp?: unknown;
-          type?: unknown;
-          text?: { body?: unknown };
-          context?: { id?: unknown };
-          from_profile_name?: unknown;
-        };
-        if (typeof message.id !== 'string') continue;
-        const ts = Number(message.timestamp);
-        const profile = contacts.find((c) => c.waId === message.from)?.name ?? null;
-        messages.push({
-          id: message.id,
-          from: typeof message.from === 'string' ? message.from : '',
-          timestamp: Number.isFinite(ts) ? ts : null,
-          type: typeof message.type === 'string' ? message.type : 'unknown',
-          text: typeof message.text?.body === 'string' ? message.text.body : '',
-          contextId: typeof message.context?.id === 'string' ? message.context.id : null,
-          profileName:
-            typeof message.from_profile_name === 'string' ? message.from_profile_name : profile,
-        });
+        rawMessages.push((raw ?? {}) as Record<string, unknown>);
       }
-
       for (const raw of Array.isArray(value.statuses) ? value.statuses : []) {
-        const status = raw as {
-          id?: unknown;
-          status?: unknown;
-          recipient_id?: unknown;
-          recipient?: unknown;
-          timestamp?: unknown;
-        };
-        if (typeof status.id !== 'string') continue;
-        const ts = Number(status.timestamp);
-        const recipient = status.recipient_id ?? status.recipient;
-        statuses.push({
-          id: status.id,
-          status: typeof status.status === 'string' ? status.status : 'unknown',
-          recipient: typeof recipient === 'string' ? recipient : null,
-          timestamp: Number.isFinite(ts) ? ts : null,
-        });
+        rawStatuses.push((raw ?? {}) as Record<string, unknown>);
       }
     }
   }
 
-  const nextOffset = Number(root.next_offset);
-  return {
-    messages,
-    statuses,
-    contacts,
-    nextOffset: Number.isFinite(nextOffset) ? nextOffset : 0,
-    agentId,
-    raw: body,
-  };
+  const messages: InboundMessage[] = [];
+  const seenMessages = new Set<string>();
+  for (const message of rawMessages) {
+    const id = asId(message.id);
+    if (!id) {
+      dropped += 1;
+      continue;
+    }
+    if (seenMessages.has(id)) continue; // same wamid twice in one batch
+    seenMessages.add(id);
+    const from = typeof message.from === 'string' ? message.from : '';
+    const text = message.text as { body?: unknown } | undefined;
+    const context = message.context as { id?: unknown } | undefined;
+    messages.push({
+      id,
+      from,
+      timestamp: asTimestamp(message.timestamp),
+      type: typeof message.type === 'string' ? message.type : 'unknown',
+      text: typeof text?.body === 'string' ? text.body : '',
+      contextId: asId(context?.id),
+      profileName:
+        typeof message.from_profile_name === 'string'
+          ? message.from_profile_name
+          : (contactById.get(from)?.name ?? null),
+    });
+  }
+
+  const statuses: InboundStatus[] = [];
+  const seenStatuses = new Set<string>();
+  for (const status of rawStatuses) {
+    const id = asId(status.id);
+    if (!id) {
+      dropped += 1;
+      continue;
+    }
+    const state = typeof status.status === 'string' ? status.status : 'unknown';
+    const key = `${id}\u0000${state}`;
+    if (seenStatuses.has(key)) continue;
+    seenStatuses.add(key);
+    statuses.push({
+      id,
+      status: state,
+      recipient: asId(status.recipient_id ?? status.recipient),
+      timestamp: asTimestamp(status.timestamp),
+    });
+  }
+
+  return { messages, statuses, contacts, nextOffset, agentId, dropped, raw: body };
 }

@@ -107,7 +107,7 @@ test("supervisor candidate respects nextResumeAt backoff even for stale sandbox"
 
 function invoke(app, url, { method = "GET", body = null, headers = {} } = {}) {
   return new Promise((resolve) => {
-    const req = new EventEmitter(); req.url = url; req.method = method; req.headers = headers;
+    const req = new EventEmitter(); req.url = url; req.method = method; req.headers = body ? { "content-type": "application/json", ...headers } : headers;
     const chunks = [];
     const res = { status: null, writableEnded: false, writeHead(code) { this.status = code; },
       write(c) { chunks.push(String(c)); },
@@ -158,5 +158,5 @@ test("Railway fallback + UI storage pause are wired", () => {
   assert.match(server, /Fallback snapshot on EVERY Postgres deployment/);
   assert.match(server, /reason: "storage_wait"/);
   assert.match(app, /state\.server\?\.storageDegraded/);
-  assert.match(app, /Postgres temporarily unavailable/);
+  assert.match(app, /Storage is temporarily unavailable/);
 });

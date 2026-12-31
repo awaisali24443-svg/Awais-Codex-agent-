@@ -32,29 +32,65 @@ export function generateHandover(store, projectId, { persist = false } = {}) {
   return bundle;
 }
 
-// Phase 6 — maintenance loop
-export function createChangeRequest(engine, { projectId, kind = "feature", detail }) {
+// Phase 6 — maintenance loop. Idempotent on retry (bugs-3): previously
+// the CR row was inserted before its missions with no rollback, so a
+// failure (or a lost response) orphaned the CR and a retry duplicated
+// CR + missions. Now a retry finds the existing CR — by explicit
+// idempotencyKey when the caller supplies one, else by identical
+// project+kind+detail whose work is not yet done — and resumes it:
+// mission creation dedupes on cr:<id> / cr-qa:<id> keys, so only the
+// missing mission is created. A partial failure marks the CR
+// "incomplete" (honest, resumable) instead of leaving it "open".
+// Identical detail filed again after both missions are done is new work.
+export function createChangeRequest(engine, { projectId, kind = "feature", detail, idempotencyKey = null }) {
   const store = engine.store;
   const p = store.get("projects", projectId);
   if (!p) throw new Error("project not found");
   if (!["bug", "feature", "improvement"].includes(kind)) throw new Error(`unknown change-request kind: ${kind}`);
   detail = cleanText(detail, "detail", 2000);
   if (!detail) throw new Error("detail required");
-  const cr = store.insert("changeRequests", { projectId, kind, detail, status: "open" });
-  const { mission } = engine.createMission({
-    projectId, factory: kind === "bug" ? "code" : "architect", kind: "change-request",
-    title: `Change (${kind}): ${detail.slice(0, 60)}`,
-    objective: `Handle change request for ${p.name}: ${detail}. Regression QA required after.`,
-    idempotencyKey: `cr:${cr.id}`,
-  });
-  const { mission: regression } = engine.createMission({
-    projectId, factory: "qa", kind: "regression",
-    title: `Regression QA: ${p.name}`,
-    objective: `Regression checklist for ${p.name} after change: ${detail}`,
-    idempotencyKey: `cr-qa:${cr.id}`,
-  });
-  store.log("changeRequest.created", { projectId, changeRequestId: cr.id });
-  return { changeRequest: cr, missions: [mission, regression] };
+  if (idempotencyKey != null && (typeof idempotencyKey !== "string" || !idempotencyKey.trim() || idempotencyKey.length > 200))
+    throw new Error("bad idempotencyKey");
+  const missionsOf = (cr) => ["cr:", "cr-qa:"].map((prefix) =>
+    store.all("missions", (m) => m.idempotencyKey === `${prefix}${cr.id}`)
+      .find((m) => m.status !== "superseded") || null);
+  let cr = null;
+  if (idempotencyKey) {
+    cr = store.all("changeRequests", (c) => c.projectId === projectId && c.idempotencyKey === idempotencyKey)[0] || null;
+    if (cr && (cr.kind !== kind || cr.detail !== detail)) {
+      const e = new Error("idempotencyKey already used for a different change request");
+      e.statusCode = 409; e.code = "idempotency_conflict"; throw e;
+    }
+  }
+  if (!cr) {
+    cr = store.all("changeRequests", (c) => c.projectId === projectId && c.kind === kind
+      && c.detail === detail && ["open", "incomplete"].includes(c.status))
+      .find((c) => !missionsOf(c).every((m) => m?.status === "done")) || null;
+  }
+  const deduplicated = Boolean(cr);
+  if (!cr) cr = store.insert("changeRequests",
+    { projectId, kind, detail, status: "incomplete", ...(idempotencyKey ? { idempotencyKey } : {}) });
+  let mission, regression;
+  try {
+    ({ mission } = engine.createMission({
+      projectId, factory: kind === "bug" ? "code" : "architect", kind: "change-request",
+      title: `Change (${kind}): ${detail.slice(0, 60)}`,
+      objective: `Handle change request for ${p.name}: ${detail}. Regression QA required after.`,
+      idempotencyKey: `cr:${cr.id}`,
+    }));
+    ({ mission: regression } = engine.createMission({
+      projectId, factory: "qa", kind: "regression",
+      title: `Regression QA: ${p.name}`,
+      objective: `Regression checklist for ${p.name} after change: ${detail}`,
+      idempotencyKey: `cr-qa:${cr.id}`,
+    }));
+  } catch (e) {
+    store.update("changeRequests", cr.id, { status: "incomplete" });
+    throw e;
+  }
+  if (cr.status !== "open") cr = store.update("changeRequests", cr.id, { status: "open" });
+  if (!deduplicated) store.log("changeRequest.created", { projectId, changeRequestId: cr.id });
+  return { changeRequest: cr, missions: [mission, regression], deduplicated };
 }
 
 export function clientProgressReport(store, projectId) {

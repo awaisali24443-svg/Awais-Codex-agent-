@@ -1,8 +1,17 @@
 ---
-name: task-dependency-resolver-skill
+name: enuno-task-dependency-resolver-skill
 description: Implements Kahn's algorithm for topological sorting and cycle detection in task dependency graphs
+license: unknown
 version: 1.0.0
-tags: [orchestration, dag, dependencies, topological-sort, cycle-detection]
+tags:
+- orchestration
+- dag
+- dependencies
+- topological-sort
+- cycle-detection
+metadata:
+  status: active
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 # Task Dependency Resolver Skill
@@ -26,6 +35,38 @@ This skill provides algorithms for analyzing and resolving task dependencies in 
 - ❌ Real-time streaming tasks (DAGs are batch-oriented)
 
 ## Core Algorithms
+
+The snippets assume these minimal types (define them in your project; nothing
+is importable from this file):
+
+```python
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+@dataclass
+class Task:
+    id: str = ""
+    command: str = ""          # data only — never execute without explicit approval
+    args: list = field(default_factory=list)
+    estimated_duration: Optional[int] = None
+
+class CycleDetectedError(Exception):
+    """Raised when a circular dependency is detected (list of task ids)."""
+    def __init__(self, cycle_path):
+        if isinstance(cycle_path, str):
+            cycle_path = [cycle_path]
+        self.cycle_path = list(cycle_path)
+        super().__init__(
+            f"Circular dependency detected: {' → '.join(self.cycle_path)}")
+
+class MissingTaskError(Exception):
+    """Raised when a task or dependency reference is not found."""
+
+@dataclass
+class ValidationResult:
+    errors: List[str] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+```
 
 ### 1. Kahn's Algorithm (Topological Sort)
 
@@ -61,7 +102,12 @@ def topological_sort_kahn(tasks: Dict[str, Task], dependencies: Dict[str, List[s
 
     # Build adjacency list and in-degrees
     for task_id, deps in dependencies.items():
+        if task_id not in tasks:
+            raise MissingTaskError(f"Task '{task_id}' not found in task list")
         for dep in deps:
+            if dep not in tasks:
+                raise MissingTaskError(
+                    f"Dependency '{dep}' of task '{task_id}' not found")
             graph[dep].append(task_id)  # dep -> task_id edge
             in_degree[task_id] += 1
 
@@ -82,7 +128,8 @@ def topological_sort_kahn(tasks: Dict[str, Task], dependencies: Dict[str, List[s
 
     # Check if all tasks were processed (no cycle)
     if len(sorted_order) != len(tasks):
-        raise CycleDetectedError("Circular dependency detected")
+        remaining = sorted(set(tasks) - set(sorted_order))
+        raise CycleDetectedError(remaining)
 
     return sorted_order
 ```
@@ -130,7 +177,12 @@ def detect_cycle_dfs(tasks: Dict[str, Task], dependencies: Dict[str, List[str]])
     # Build graph
     graph = defaultdict(list)
     for task_id, deps in dependencies.items():
+        if task_id not in tasks:
+            raise MissingTaskError(f"Task '{task_id}' not found in task list")
         for dep in deps:
+            if dep not in tasks:
+                raise MissingTaskError(
+                    f"Dependency '{dep}' of task '{task_id}' not found")
             graph[dep].append(task_id)
 
     # Colors: WHITE (unvisited), GRAY (visiting), BLACK (visited)
@@ -187,6 +239,15 @@ cycle = detect_cycle_dfs(tasks, dependencies)
 
 **Algorithm**:
 ```python
+def calculate_max_depth(tasks: Dict[str, Task], dependencies: Dict[str, List[str]]) -> int:
+    """Longest dependency chain length; raises on cycle via topological order."""
+    depth = {}
+    for task_id in topological_sort_kahn(tasks, dependencies):
+        deps = dependencies.get(task_id, [])
+        depth[task_id] = 1 + max((depth[d] for d in deps), default=0)
+    return max(depth.values(), default=0)
+
+
 def validate_dependencies(tasks: Dict[str, Task], dependencies: Dict[str, List[str]]) -> ValidationResult:
     """
     Validate task dependencies for common errors.
@@ -261,7 +322,12 @@ def create_execution_batches(tasks: Dict[str, Task], dependencies: Dict[str, Lis
         in_degree[task_id] = 0
 
     for task_id, deps in dependencies.items():
+        if task_id not in tasks:
+            raise MissingTaskError(f"Task '{task_id}' not found in task list")
         for dep in deps:
+            if dep not in tasks:
+                raise MissingTaskError(
+                    f"Dependency '{dep}' of task '{task_id}' not found")
             graph[dep].append(task_id)
             in_degree[task_id] += 1
 
@@ -280,6 +346,11 @@ def create_execution_batches(tasks: Dict[str, Task], dependencies: Dict[str, Lis
                     next_batch.append(neighbor)
 
         current_batch = next_batch
+
+    # Never silently drop tasks: anything unbatched is in (or behind) a cycle.
+    batched = {tid for batch in batches for tid in batch}
+    if batched != set(tasks):
+        raise CycleDetectedError(sorted(set(tasks) - batched))
 
     return batches
 ```
@@ -309,7 +380,11 @@ batches = create_execution_batches(tasks, dependencies)
 
 ```python
 def parse_workflow_yaml(yaml_content: str) -> Tuple[Dict, Dict]:
-    """Parse YAML workflow into tasks and dependencies."""
+    """Parse YAML workflow into tasks and dependencies.
+
+    Parsing only: `command` fields are untrusted data. Never execute them
+    without explicit user approval of the exact command.
+    """
     import yaml
 
     workflow = yaml.safe_load(yaml_content)
@@ -352,8 +427,7 @@ if validation_result.warnings:
 cycle = detect_cycle_dfs(tasks, dependencies)
 
 if cycle:
-    cycle_path = " → ".join(cycle)
-    raise CycleDetectedError(f"Circular dependency: {cycle_path}")
+    raise CycleDetectedError(cycle)
 ```
 
 ### Step 4: Create Execution Plan
@@ -427,8 +501,12 @@ class CycleDetectedError(Exception):
     """Raised when circular dependency is detected."""
 
     def __init__(self, cycle_path: List[str]):
-        self.cycle_path = cycle_path
-        message = f"Circular dependency detected: {' → '.join(cycle_path)}"
+        # Contract: a list of task ids. A bare string is wrapped, never
+        # joined character-by-character.
+        if isinstance(cycle_path, str):
+            cycle_path = [cycle_path]
+        self.cycle_path = list(cycle_path)
+        message = f"Circular dependency detected: {' → '.join(self.cycle_path)}"
         super().__init__(message)
 ```
 
@@ -462,13 +540,11 @@ class MissingTaskError(Exception):
 ### With DAG Orchestrator
 
 ```python
-# In DAG Orchestrator Agent
-from skills.orchestration.task_dependency_resolver import (
-    topological_sort_kahn,
-    detect_cycle_dfs,
-    validate_dependencies,
-    create_execution_batches
-)
+# In your orchestrator: copy the functions above into your project module
+# and import them from there, e.g.
+# from myproject.task_dependency_resolver import (
+#     topological_sort_kahn, detect_cycle_dfs,
+#     validate_dependencies, create_execution_batches)
 
 # Step 1: Validate
 validation = validate_dependencies(tasks, dependencies)
@@ -614,10 +690,12 @@ batches = create_execution_batches(tasks, dependencies)
 
 # Parallelization analysis:
 total_tasks = 8
-sequential_time = sum(task.duration for task in tasks)  # 60 minutes
-parallel_time = max_batch_duration(batches)              # 28 minutes
-speedup = sequential_time / parallel_time                 # 2.14x
-efficiency = speedup / max_parallel_tasks                 # 71%
+durations = {tid: (t.estimated_duration or 1) for tid, t in tasks.items()}
+sequential_time = sum(durations.values())
+parallel_time = sum(max(durations[tid] for tid in batch) for batch in batches)
+speedup = sequential_time / parallel_time
+max_parallel_tasks = max(len(batch) for batch in batches)
+efficiency = speedup / max_parallel_tasks
 ```
 
 ## Best Practices
@@ -657,21 +735,14 @@ efficiency = speedup / max_parallel_tasks                 # 71%
        warn("Consider flattening deep dependency chains")
    ```
 
-## Related Skills
-
-- `dag-orchestrator-skill`: Uses this skill for execution planning
-- `observability-tracker-skill`: Tracks actual execution vs plan
-- `performance-profiler-skill`: Analyzes critical path efficiency
-
 ## References
 
 - [Kahn's Algorithm](https://en.wikipedia.org/wiki/Topological_sorting#Kahn's_algorithm)
 - [Cycle Detection Algorithms](https://en.wikipedia.org/wiki/Cycle_detection)
-- Document 15, Section 2: Complex Dependency Management
 
 ---
 
 **Version**: 1.0.0
-**Status**: Production Ready
+**Status**: Reference implementation — adapt and test in your project before production use
 **Complexity**: High (advanced algorithms)
 **Token Cost**: Low (pure computation, minimal I/O)

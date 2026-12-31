@@ -1,6 +1,11 @@
 ---
-name: orchestration
+name: duyet-orchestration
 description: Split large work into independent lanes, run them as parallel background subagents, verify each result, and synthesize one answer. Use for multi-component features, broad investigations, or reviews that benefit from parallel workers.
+license: unknown
+metadata:
+  status: deprecated
+  superseded_by: sickn33-orchestrate
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 # Orchestration

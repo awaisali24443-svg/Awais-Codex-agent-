@@ -28,7 +28,7 @@ test("UI: child thinking aggregates, progress bar, faster poll, open preview", (
   const app = readAppJs();
   assert.match(app, /rootMissionId === m\.id/);
   assert.match(app, /tl-bar/); assert.match(app, /think-dot/);
-  assert.match(app, /elapsed/); assert.match(app, /\/preview\/\$\{esc\(a\.id\)\}/);
+  assert.match(app, /elapsed/); assert.match(app, /\/preview\/\$\{esc\(encodeURIComponent\(a\.id\)\)\}/);
   assert.match(app, /4000/);
   const css = readFileSync(new URL("../public/styles.css", import.meta.url), "utf8");
   assert.match(css, /thinkPulse/); assert.match(css, /prefers-reduced-motion/);

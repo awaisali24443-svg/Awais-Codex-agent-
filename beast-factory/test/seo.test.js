@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { seoTitle, seoDescription, metaTags, localBusinessJsonLd, robotsTxt, sitemapXml, formatSeoGuidance } from "../modules/templates/seo.js";
+import { seoTitle, seoDescription, metaTags, localBusinessJsonLd, jsonLdScript, safeJsonForScript, robotsTxt, sitemapXml, formatSeoGuidance } from "../modules/templates/seo.js";
 import { selectDesign, formatDesignGuidance } from "../modules/templates/select.js";
 
 test("title/description from supplied facts only, length capped", () => {
@@ -29,6 +29,61 @@ test("JSON-LD supplied-only: missing omitted, rating gated by source", () => {
   assert.equal(rated.aggregateRating.ratingValue, 4.9);
   assert.equal(localBusinessJsonLd({}, "bakery"), null);
   assert.equal(localBusinessJsonLd({ name: "Admin" }, "dashboard-crud"), null);
+});
+test("JSON-LD script: </script> / <!-- in supplied facts cannot break out (stored XSS)", () => {
+  const payloads = [
+    'Evil </script><script>alert(1)</script>',
+    'Evil </ScRiPt ><img src=x onerror=alert(1)>',
+    'Evil <!-- <script>alert(1)</script> -->',
+    'Evil </script\n><svg onload=alert(1)>',
+    'A & B <C> "quoted" \\ backslash',
+  ];
+  for (const name of payloads) {
+    const html = jsonLdScript({ name }, "bakery");
+    // Exactly one script element: the ld+json one we emitted.
+    assert.equal(html.match(/<script/gi).length, 1, name);
+    assert.equal(html.match(/<\/script/gi).length, 1, name);
+    assert.ok(html.startsWith('<script type="application/ld+json">'), name);
+    assert.ok(html.endsWith("</script>"), name);
+    const inner = html.slice('<script type="application/ld+json">'.length, -"</script>".length);
+    // No raw markup-significant chars survive inside the JSON.
+    assert.doesNotMatch(inner, /[<>&]/, name);
+    assert.doesNotMatch(inner, /<!--/, name);
+    // Escaping is lossless: parsers/search engines see the original name
+    // (clean() only collapses whitespace runs, e.g. the \n payload).
+    assert.equal(JSON.parse(inner).name, name.replace(/\s+/g, " ").trim(), name);
+  }
+  // Malicious values in fields other than name are escaped too.
+  const html = jsonLdScript({
+    name: "Noor", description: "</script><script>alert(1)</script>",
+    street: "<!--x-->", place: "Lahore</script>", cuisine: "A&B <fusion>",
+    openingHours: ["Mo-Fr </script>"], priceRange: "<$$>",
+  }, "restaurant-cafe");
+  assert.equal(html.match(/<\/script/gi).length, 1);
+  const inner = html.slice('<script type="application/ld+json">'.length, -"</script>".length);
+  assert.doesNotMatch(inner, /[<>&\u2028\u2029]/);
+  const ld = JSON.parse(inner);
+  assert.equal(ld.description, "</script><script>alert(1)</script>");
+  assert.equal(ld.address.streetAddress, "<!--x-->");
+  assert.equal(ld.servesCuisine, "A&B <fusion>");
+  assert.match(inner, /\\u003c\/script\\u003e/);
+  assert.match(inner, /\\u0026/);
+  // No schema = no script at all, unchanged.
+  assert.equal(jsonLdScript({}, "bakery"), "");
+  assert.equal(jsonLdScript({ name: "Admin" }, "dashboard-crud"), "");
+  // Ordinary facts still produce parseable JSON-LD.
+  const ok = jsonLdScript({ name: "Noor Coffee", place: "Lahore" }, "restaurant-cafe");
+  assert.equal(JSON.parse(ok.slice('<script type="application/ld+json">'.length, -"</script>".length))["@type"], "Restaurant");
+});
+test("safeJsonForScript escapes <, >, &, U+2028, U+2029 losslessly", () => {
+  const value = { a: "</script><!-- & <b>", b: "line\u2028sep\u2029para", c: [1, "x>y"] };
+  const json = safeJsonForScript(value);
+  assert.doesNotMatch(json, /[<>&\u2028\u2029]/);
+  assert.match(json, /\\u003c\/script\\u003e\\u003c!-- \\u0026 \\u003cb\\u003e/);
+  assert.match(json, /line\\u2028sep\\u2029para/);
+  assert.deepEqual(JSON.parse(json), value);
+  assert.equal(safeJsonForScript(undefined), "null");
+  assert.equal(safeJsonForScript("plain"), '"plain"');
 });
 test("robots/sitemap need real base URL; guidance + select wiring", () => {
   assert.equal(robotsTxt("not-a-url"), null); assert.equal(sitemapXml(""), null);

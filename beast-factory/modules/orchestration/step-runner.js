@@ -13,6 +13,16 @@ import { contextWSCI } from "./context.js";
 import { handoffContext } from "./handoff.js";
 import { buildQaReportContent, reportBodyIsPageCopy } from "../evidence/backend.js";
 
+// Progress guarantee for claim waits: a queued child that cannot be
+// claimed (parallel cap / lease held elsewhere) waits visibly with the
+// supervisor's ~15s resume backoff, but not forever. Child leases run
+// 120s and only live leases count toward the cap, so a claimable child
+// clears in a few windows; 40 waits (~10 min) without a claim means
+// starvation or a stuck holder, and the step fails visibly (same child
+// preserved for a manual Run) instead of claim_wait looping forever.
+export const CLAIM_WAIT_MAX = 40;
+export const CLAIM_WAIT_DELAY_MS = 15000;
+
 export async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, event, save, deadline = Date.now() + 52000, nowMs = Date.now }) {
   const store = engine.store;
   // Speed: Main Office intake/report steps are deterministic supervisor
@@ -72,8 +82,16 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
     const repairNote = step.attempts > 1
       ? `\n\nREPAIR ROUND ${step.attempts - 1}/${ORCH_CAPS.repairCap} — previous attempt failed: ${cap(step.error, 800)}\nFix exactly that; do not repeat the same failure.` : "";
     let child = reusingChild ? resumeChild : null;
+    let requeueError = null;
     if (child && ["blocked", "failed"].includes(child.status) && recoveryEligible(child, { now: nowMs() })) {
-      try { child = engine.requeueMission(child.id, { now: nowMs() }); } catch {}
+      try { child = engine.requeueMission(child.id, { now: nowMs() }); }
+      catch (e) {
+        // Never swallow: a failed requeue leaves the child blocked/failed
+        // and non-claimable, which the routing below must see (with the
+        // reason) instead of looping on claim_wait.
+        requeueError = cap(redactSecrets(e?.message || e), 300);
+        child = store.get("missions", child.id) || child;
+      }
     }
     if (!child) {
       const created = engine.createMission({
@@ -93,7 +111,29 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
         attempt: step.attempts, skills: step.loadedSkills.join(",") });
     // Already-finished child (crash-window heal): adopt its evidence.
     let after = store.get("missions", child.id);
-    if (!["verify", "done"].includes(after.status)) {
+    if (["blocked", "failed"].includes(after.status)) {
+      // Deadlock fix: a resumed blocked/failed child that was not
+      // requeued above (not recovery-eligible, or the requeue threw)
+      // can NEVER be claimed — claimMission only takes queued or
+      // lease-expired running missions. Sending it to claimMission
+      // returned null every window and the step claim_wait-looped
+      // forever, never reaching the provider/failure handling below.
+      // Route it there instead: provider failures queue with bounded
+      // backoff, other failures take the capped repair path, and both
+      // terminate visibly. The resumed attempt was already counted
+      // when the child first ran; floor at 1 so the caps still bind
+      // for a child whose attempt was refunded by an earlier wait.
+      step.attempts = Math.max(1, step.attempts || 0);
+      step.error = cap([after.blockedReason,
+        requeueError ? `requeue failed: ${requeueError}` : null,
+        !after.blockedReason && !requeueError
+          ? `child mission ${after.status} and not recovery-eligible` : null,
+      ].filter(Boolean).join(" | "), 800);
+      event("orchestration_step_resume_terminal",
+        { step: step.n, owner: step.owner, childMissionId: child.id,
+          childStatus: after.status, error: cap(step.error, 300) });
+    }
+    if (!["verify", "done", "blocked", "failed"].includes(after.status)) {
       if (store.degraded) {
         step.status = "pending"; step.resumeChildId = child.id;
         if (!reusingChild) step.attempts = Math.max(0, step.attempts - 1);
@@ -103,12 +143,29 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
       }
       const claimed = engine.claimMission(child.id, `main-office:orch-${step.n}`, (step.gateRepair || step.gate || ["qa", "security"].includes(step.owner)) ? { ignoreParallelCap: true } : {}); // gate-fix/QA verification child: old leases/cap must not starve it (dental/kiryana 20m freeze; T2 QA pending >10min)
       if (!claimed) {
-        step.status = "pending"; step.resumeChildId = child.id;
+        step.claimWaits = (step.claimWaits || 0) + 1;
+        step.claimWaitSince = step.claimWaitSince || now();
+        step.resumeChildId = child.id;
+        if (step.claimWaits > CLAIM_WAIT_MAX) {
+          // Bounded wait exhausted: fail visibly instead of waiting
+          // forever. Counter resets so a manual Run (which resets the
+          // failed step to pending) gets a fresh wait budget against
+          // the same preserved child; no quota was spent on the waits.
+          const waits = step.claimWaits;
+          step.claimWaits = 0; step.claimWaitSince = null;
+          step.status = "failed"; step.finishedAt = now();
+          step.attempts = Math.max(1, step.attempts || 0);
+          step.error = `child mission could not be claimed after ${waits} waits (parallel cap or lease held by other work for ~${Math.round(waits * CLAIM_WAIT_DELAY_MS / 60000)} min) — step failed visibly instead of waiting forever; Run again to retry the same child`;
+          event("orchestration_step_failed", { step: step.n, owner: step.owner, attempts: step.attempts, error: cap(step.error, 300) });
+          save(); return;
+        }
+        step.status = "pending";
         if (!reusingChild) step.attempts = Math.max(0, step.attempts - 1); // attempt not spent
-        step.error = "child mission could not be claimed yet (parallel cap or lease held) — server supervisor retries shortly";
+        step.error = `child mission could not be claimed yet (parallel cap or lease held; wait ${step.claimWaits}/${CLAIM_WAIT_MAX}) — server supervisor retries shortly`;
         event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
-        save(); return { waiting: true, reason: "claim_wait" };
+        save(); return { waiting: true, reason: "claim_wait", delayMs: CLAIM_WAIT_DELAY_MS, detail: step.error };
       }
+      step.claimWaits = 0; step.claimWaitSince = null; // progress: wait budget resets
       const callsBefore = claimed.requestCount || 0;
       // Sandbox poll-resume spends NO model call — counting it burned
       // the budget during a long Code step and blocked the team.

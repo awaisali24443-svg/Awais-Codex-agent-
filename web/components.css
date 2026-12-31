@@ -1,0 +1,272 @@
+/* ==========================================================================
+   Awais Codex — components.css
+   Styles for the classes web/app.js renders that styles.css does not cover
+   yet (see reports/screen-3-webapp.md). Load AFTER styles.css: this file
+   builds on its tokens (--text, --surface, --border, --danger, radii, …)
+   and only adds the brand accent on top.
+
+   Brand: ink #0A0F1A · white · lime #A3E635.
+   Lime is a fill/accent on dark; as text on light it is lime-700 #4D7C0F
+   (lime #A3E635 on white fails contrast). Text on a lime fill is ink.
+   Cleanest UI: flat surfaces, hairline borders, no gradients, no glows.
+   ========================================================================== */
+
+:root {
+  --brand-ink: #0A0F1A;
+  --brand-lime: #A3E635;
+  --brand-lime-700: #4D7C0F;
+  --lime-text: var(--brand-lime); /* lime as text/icon on dark surfaces */
+}
+
+[data-theme="light"], .light {
+  --lime-text: var(--brand-lime-700); /* lime as text/icon on light surfaces */
+}
+
+/* ------------------------------------------------------------ empty state */
+
+.empty-title {
+  display: block;
+  font-size: 14.5px; font-weight: 600; line-height: 1.45;
+  color: var(--text);
+}
+.empty-hint {
+  display: block; margin-top: 3px;
+  font-size: 13px; line-height: 1.55;
+  color: var(--text-muted);
+}
+
+/* ------------------------------------------------------- conversation list */
+
+.convo .convo-meta {
+  display: block; margin-top: 2px;
+  font-size: 12px; line-height: 1.45;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.convo.on .convo-meta { color: var(--text-muted); }
+
+/* ----------------------------------------------------------------- notices */
+
+.notice-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+.notice.is-loading { color: var(--text-muted); }
+.notice.is-loading svg {
+  color: var(--lime-text);
+  animation: components-spin 1.1s linear infinite;
+  transform-origin: center;
+}
+@keyframes components-spin { to { transform: rotate(360deg); } }
+
+.notice.is-empty {
+  background: transparent;
+  border-style: dashed;
+  color: var(--text-muted);
+}
+.notice.is-empty svg { color: var(--text-faint); }
+
+/* ---------------------------------------------------------------- thinking */
+
+.thinking-body.is-placeholder {
+  font-family: var(--sans);
+  font-size: 13.5px; font-style: italic;
+  color: var(--text-faint);
+}
+
+/* ------------------------------------------------------------------- steps */
+
+.step.is-active .step-name { color: var(--text); font-weight: 500; }
+.step.is-active .step-icon { color: var(--lime-text); }
+
+.step.is-done .step-name { color: var(--text-muted); }
+.step.is-done .step-icon { color: var(--success); }
+
+/* -------------------------------------------------------------- run outcome */
+/* Quiet signals only: the thinking card's label carries the outcome,
+   the answer itself is never dimmed or tinted. */
+
+.run.is-done .thinking-head .label { color: var(--text); }
+
+.run.is-failed .thinking { border-color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.run.is-failed .thinking-head .label { color: var(--danger); }
+.run.is-failed .spinner.done { background: var(--danger); }
+
+.run.is-cancelled .thinking-head .label { color: var(--text-muted); }
+.run.is-cancelled .spinner.done { background: var(--text-faint); }
+
+/* ------------------------------------------------------------------- files */
+
+.files-title {
+  flex: 1 1 100%;
+  margin: 2px 0 0;
+  font-size: 12px; font-weight: 600;
+  letter-spacing: .04em; text-transform: uppercase;
+  color: var(--text-faint);
+}
+.files-note {
+  flex: 1 1 100%;
+  margin: 0;
+  font-size: 13px; line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.file-name {
+  min-width: 0; max-width: min(46vw, 320px);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.file-size {
+  flex: none;
+  font-size: 11.5px; color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+.file[aria-busy="true"] .file-name { color: var(--text-muted); }
+
+/* ------------------------------------------------------------------ budget */
+
+.budget-label {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 12px;
+  font-size: 13px; color: var(--text-muted);
+}
+.budget-count {
+  flex: none;
+  font-weight: 600; color: var(--text);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------- memory/settings */
+
+.memory-text { overflow-wrap: anywhere; }
+
+.setting-label .setting-source {
+  display: block; margin-top: 2px;
+  font-style: normal;
+  font-size: 11px; line-height: 1.45;
+  color: var(--text-faint);
+  overflow-wrap: anywhere;
+}
+
+.secret-dot {
+  display: inline-block;
+  width: 7px; height: 7px; margin-right: 6px;
+  border-radius: 50%;
+  background: currentColor; /* inherits .secret-state ok/bad colour */
+  vertical-align: 1px;
+}
+
+/* ----------------------------------------------------------------- buttons */
+/* Normalised button used by settings/secrets (.btn, .btn.primary, .btn.danger).
+   Primary is the brand pairing: lime fill, ink text, in both themes. */
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: var(--touch-min, 44px); padding: 8px 14px;
+  font: inherit; font-size: 13px; font-weight: 500; line-height: 1.3;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border); border-radius: 10px;
+  cursor: pointer; white-space: nowrap;
+  transition: background var(--dur-fast) var(--ease-in-out),
+              color var(--dur-fast) var(--ease-in-out),
+              border-color var(--dur-fast) var(--ease-in-out);
+}
+.btn:hover { background: var(--surface-hover); color: var(--text); }
+.btn:active { background: var(--surface-hover); }
+.btn:focus-visible { outline: 2px solid var(--lime-text); outline-offset: 2px; }
+.btn:disabled, .btn[aria-disabled="true"] {
+  background: var(--disabled-bg); color: var(--disabled-text);
+  border-color: transparent; cursor: default;
+}
+.btn[aria-busy="true"] { opacity: .6; pointer-events: none; }
+
+.btn.primary {
+  font-weight: 600;
+  color: var(--brand-ink);
+  background: var(--brand-lime);
+  border-color: var(--brand-lime);
+}
+.btn.primary:hover {
+  color: var(--brand-ink);
+  background: #95D62E; border-color: #95D62E;
+  background: color-mix(in srgb, var(--brand-lime) 86%, #000);
+  border-color: color-mix(in srgb, var(--brand-lime) 86%, #000);
+}
+.btn.primary:active {
+  background: #84CC16; border-color: #84CC16;
+  background: color-mix(in srgb, var(--brand-lime) 76%, #000);
+  border-color: color-mix(in srgb, var(--brand-lime) 76%, #000);
+}
+
+.btn.danger { color: var(--danger); }
+.btn.danger:hover { background: var(--danger-soft); color: var(--danger); }
+
+/* In the secret row the buttons share the row evenly (matches styles.css). */
+.secret-actions .btn { flex: 1 1 7.5rem; }
+
+/* ---------------------------------------------------------------- markdown */
+
+.answer .md-link {
+  color: var(--lime-text);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.answer .md-link:hover { text-decoration-thickness: 2px; }
+.answer .md-link:focus-visible { outline: 2px solid var(--lime-text); outline-offset: 2px; }
+
+.answer .code-block {
+  margin: 0 0 12px; padding: 13px 14px;
+  background: var(--brand-ink); color: #FFFFFF;
+  border: 1px solid var(--brand-ink);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.answer .code-block code {
+  background: none; border: 0; padding: 0;
+  font-family: var(--mono); font-size: 12.5px; line-height: 1.6;
+  color: inherit;
+}
+
+.answer .md-quote {
+  margin: 0 0 12px; padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--brand-lime);
+  color: var(--text-muted);
+}
+.answer .md-quote:last-child { margin-bottom: 0; }
+
+.answer .md-rule {
+  border: 0; border-top: 1px solid var(--border);
+  margin: 20px 0;
+}
+
+/* Markdown pipe tables (web/app.js emits table.md-table): hairline ink
+   grid, lime-tinted header, zebra rows; block + overflow-x so a wide
+   table scrolls inside the bubble instead of widening the page. */
+.answer .md-table {
+  display: block; max-width: 100%; overflow-x: auto;
+  margin: 0 0 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); border-collapse: collapse;
+  font-size: var(--text-sm); line-height: 1.5; scrollbar-width: thin;
+}
+.answer .md-table:last-child { margin-bottom: 0; }
+.answer .md-table th, .answer .md-table td {
+  padding: 8px 12px; text-align: left; vertical-align: top;
+  border-bottom: 1px solid var(--border); overflow-wrap: anywhere;
+}
+.answer .md-table thead th {
+  background: var(--accent-soft); color: var(--text);
+  font-weight: 600; border-bottom: 2px solid var(--brand-lime);
+  white-space: nowrap;
+}
+.answer .md-table tbody tr:nth-child(even) { background: var(--surface-hover); }
+.answer .md-table tbody tr:last-child td { border-bottom: 0; }
+
+/* ---------------------------------------------------------- reduced motion */
+
+@media (prefers-reduced-motion: reduce) {
+  .notice.is-loading svg { animation: none; }
+  .btn { transition: none; }
+}

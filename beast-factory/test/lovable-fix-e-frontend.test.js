@@ -64,8 +64,14 @@ const lineStarting = (prefix) => {
   assert.ok(line, `line starting ${prefix}`);
   return line;
 };
-// esc + safeUrl are single-line declarations in app-js/state.js.
-const escSafe = lineStarting("function esc(") + "\n" + lineStarting("const safeUrl =");
+// esc is a single-line declaration in app-js/state.js; safeUrl is a
+// multi-line const arrow there, so slice the whole declaration through
+// its terminating "};".
+const safeUrlStart = js.indexOf("const safeUrl =");
+assert.ok(safeUrlStart >= 0, "const safeUrl = found");
+const safeUrlEnd = js.indexOf("\n};", safeUrlStart);
+assert.ok(safeUrlEnd > safeUrlStart, "safeUrl declaration terminates");
+const escSafe = lineStarting("function esc(") + "\n" + js.slice(safeUrlStart, safeUrlEnd + 3);
 
 // ---- h1: dictation must not duplicate final transcript -------------------
 function makeListener() {
@@ -105,7 +111,7 @@ test("h1 dictation: interim replaced by final in the same slot, interim-only is 
 });
 
 // ---- h4: liveUrl/stableUrl scheme validation ------------------------------
-test("h4 safeUrl: https only, everything else becomes #", () => {
+test("h4 safeUrl: https (plus loopback http / root-relative), everything else becomes #", () => {
   const { safeUrl } = new Function(`${escSafe}\nreturn { safeUrl };`)();
   assert.equal(safeUrl("https://example.com/x?a=1&b=2"), "https://example.com/x?a=1&amp;b=2");
   for (const bad of ["javascript:alert(1)", "JaVaScRiPt:alert(1)", "data:text/html,<b>x</b>",
@@ -113,6 +119,12 @@ test("h4 safeUrl: https only, everything else becomes #", () => {
     assert.equal(safeUrl(bad), "#", `blocked: ${String(bad)}`);
   assert.ok(!safeUrl('https://e.com/" onclick="x').includes('" onclick'),
     "quote breakout escaped");
+  // Intended allowances in the current safeUrl: local liveUrl and
+  // same-origin preview paths stay usable.
+  assert.equal(safeUrl("http://localhost:3000/preview/1"), "http://localhost:3000/preview/1");
+  assert.equal(safeUrl("/preview/art1"), "/preview/art1");
+  for (const bad of ["http://localhost.evil.example/", "\\evil.example", "/\\evil.example"])
+    assert.equal(safeUrl(bad), "#", `blocked: ${bad}`);
   // Source: no deploy/live href bypasses safeUrl any more.
   for (const raw of ['href="${esc(live.liveUrl)}"', 'href="${esc(live.stableUrl)}"',
     'href="${esc(d.liveUrl)}"', 'href="${esc(d.stableUrl)}"'])
@@ -129,7 +141,10 @@ async function deployBoxHtml(deployment, duringFetch) {
   const $ = (s) => els[s] ??= mk();
   const harness = new Function(
     "$", "act", "api", "actionKey", "clearActionKey", "toast",
-    `${escSafe}\nlet previewGen = 0;\n${extractFn("deployWithApproval")}\n`
+    // deployWithApproval now re-checks previewArtifact (the artifact
+    // open in the modal) before publishing; seed it as the real
+    // openPreview would have.
+    `${escSafe}\nlet previewGen = 0;\nlet previewArtifact = { id: "art1", name: "art1" };\n${extractFn("deployWithApproval")}\n`
     + "return { deployWithApproval, bumpGen: () => ++previewGen };")(
     $, async (fn) => fn(),
     async () => { duringFetch?.(harness); return { deployment }; },
@@ -172,7 +187,10 @@ function makePreview() {
       removeAttribute(k) { this[k] = undefined; },
       focus() { this.focused = true; } };
   };
-  const $ = (s) => els[s] ??= mk();
+  // #deployApprove must read as absent until a deploy prompt is really
+  // rendered: openPreview checks it to avoid clobbering that prompt, and
+  // an auto-created stub would suppress the live-link deploy box.
+  const $ = (s) => s === "#deployApprove" ? (els[s] ?? null) : (els[s] ??= mk());
   const pending = new Map();
   const api = (url) => new Promise((resolve, reject) =>
     pending.set(decodeURIComponent(url.split("/").pop()), { resolve, reject }));
@@ -312,7 +330,7 @@ test("h3+h2: different submission while one is in flight queues, sends after, ne
   h.composer.value = "Task B";
   const pB = h.submitObjective(null);
   assert.equal(h.calls.length, 1, "B not sent yet, and not merged into A");
-  assert.ok(h.toasts.some(([m]) => /Queued — “Task B” will send right after/.test(m)),
+  assert.ok(h.toasts.some(([m]) => /Queued — “Task B” sends next\./.test(m)),
     "user told B is queued");
   const queuedRow = h.upserts.find((r) => r.objective === "Task B" && r.state === "pending");
   assert.ok(queuedRow, "queued B has a visible pending card");
@@ -367,7 +385,7 @@ test("h3: same-objective double-tap dedupes to one send; empty composer sends no
   h.composer.value = "   ";
   await h.submitObjective(null);
   assert.equal(h.calls.length, 0);
-  assert.ok(h.toasts.some(([m, e]) => m === "Write the task first." && e));
+  assert.ok(h.toasts.some(([m, e]) => m === "Write your task first." && e));
 
   h.composer.value = "Task G";
   const p1 = h.submitObjective(null);
@@ -386,7 +404,7 @@ test("h3: Retry clicked while another task sends queues with its original idempo
   const pRetry = h.submitObjective(
     { id: "retry-9", title: "Retry task", objective: "Retry task", at: "2026-12-30T00:00:00Z" });
   assert.equal(h.calls.length, 1, "retry waits instead of vanishing");
-  assert.ok(h.toasts.some(([m]) => /Queued — “Retry task” will send/.test(m)));
+  assert.ok(h.toasts.some(([m]) => /Queued — “Retry task” sends next\./.test(m)));
   h.composer.value = "Another draft";
   h.calls[0].resolve(okMission("mA"));
   await pA;

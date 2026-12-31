@@ -1,15 +1,13 @@
 ---
-name: orchestrating-skills
-description: >-
-  Skill-aware orchestration with context routing. Decomposes complex tasks into
-  skill-typed subtasks, extracts targeted context subsets, executes subagents in
-  parallel, and synthesizes results. Self-answers trivial lookups inline. No SDK
-  dependency — uses raw HTTP via httpx. Use when tasks require multiple analytical
-  perspectives, when context is large and subtasks only need portions, or when
-  orchestrating-chat-agents spawns too many redundant subagents.
+name: oaustegard-orchestrating-skills
+description: Skill-aware orchestration with context routing. Decomposes complex tasks into skill-typed subtasks, extracts targeted context subsets, executes subagents in parallel, and synthesizes results. Self-answers trivial lookups inline. No SDK dependency — uses raw HTTP via httpx. Use when tasks require multiple analytical perspectives, when context is large and subtasks only need portions, or when orchestrating-chat-agents spawns too many redundant subagents.
+license: unknown
 metadata:
   version: 0.4.6
   depends_on: []
+  status: deprecated
+  superseded_by: sickn33-orchestrate
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 ## SURFACE ROUTING — read first
@@ -31,7 +29,11 @@ Discriminator: do you have a native subagent/Task tool or a workflow command? Ye
 
 # Skill-Aware Orchestration
 
-Skill folder: `${CLAUDE_SKILL_DIR}`. Paths that begin with it point into this skill's own files. If you see CLAUDE_SKILL_DIR unexpanded (in a reference file, or when this file was read without Claude Code loading it as a skill), it stands for the folder this SKILL.md was read from.
+This file ships alone: no `scripts/` module, skill library, or reference
+docs are bundled with it. It is a design spec for the pipeline below — to use
+it outside a native runtime you must implement the `orchestrate()` interface
+yourself in the target project (or have an agent write it from this spec and
+review the result). Nothing here is importable as shipped.
 
 Orchestrate complex multi-step tasks through a four-phase pipeline that eliminates
 redundant context processing and reflexive subagent spawning.
@@ -48,13 +50,10 @@ redundant context processing and reflexive subagent spawning.
 - Tasks requiring tool use or code execution (this is text-analysis orchestration)
 - Real-time streaming requirements (this is batch-oriented)
 
-## Quick Start
+## Interface to implement
 
 ```python
-import sys
-sys.path.insert(0, "${CLAUDE_SKILL_DIR}/scripts")
-from orchestrate import orchestrate
-
+# Pseudocode — implement this in the target project; it is not bundled.
 result = orchestrate(
     context=open("report.md").read(),
     task="Compare the two proposed architectures, extract cost figures, and recommend one",
@@ -63,11 +62,10 @@ result = orchestrate(
 print(result["result"])
 ```
 
-## Dependencies
+## Dependencies (for an implementation)
 
-- **httpx** (usually pre-installed; `pip install httpx` if not)
-- **No Anthropic SDK required**
-- API key: reads `ANTHROPIC_API_KEY` env var or `/mnt/project/claude.env`
+- An HTTP client (e.g. httpx) if calling the API directly; no vendor SDK is required by the design.
+- API key: inject `ANTHROPIC_API_KEY` from the platform secret store / environment at runtime. Never hard-code it, put it in a shell command, or read it from a project file.
 
 ## Four-Phase Pipeline
 
@@ -127,7 +125,7 @@ Eight analytical skills plus one pipeline skill:
 | `classification` | Categorize items with rationale |
 | `summarization` | Produce concise summaries |
 | `gap_analysis` | Identify missing information |
-| `remember` | Persist key findings to long-term memory via `remembering` skill (pipeline-only, runs post-synthesis) |
+| `remember` | Persist key findings to a memory backend you provide (pipeline-only, runs post-synthesis; see below) |
 
 ## API Reference
 
@@ -149,7 +147,7 @@ Returns:
 Parameters:
 - `context` (str): Full context to process
 - `task` (str): What to accomplish
-- `model` (str): Claude model, default `claude-sonnet-5-6` ($2/$10 per MTok)
+- `model` (str): model id, chosen and priced by the implementer at build time — verify current availability and pricing before use
 - `max_tokens` (int): Per-subagent token limit, default 2048
 - `synthesis_max_tokens` (int): Synthesis token limit, default 4096
 - `max_workers` (int): Parallel subagent limit, default 5
@@ -157,20 +155,15 @@ Parameters:
 - `persist` (bool): Auto-append a `remember` subtask to store findings, default False
 - `verbose` (bool): Print progress to stderr
 
-### CLI
+### CLI (optional, if you build one)
 
-```bash
-python orchestrate.py \
-    --context-file report.md \
-    --task "Analyze this report" \
-    --verbose --json
-```
+Expose the same inputs as flags (`--context-file`, `--task`, `--verbose`,
+`--json`) in your own implementation; no CLI ships with this file.
 
 ## Extending the Skill Library
 
 ```python
-from skill_library import SKILLS
-
+# SKILLS = your implementation of the built-in library table above.
 custom_skills = {
     **SKILLS,
     "code_review": {
@@ -187,7 +180,7 @@ result = orchestrate(context=code, task="Review this PR", skills=custom_skills)
 
 `remember` is a **pipeline skill** — it executes in Phase 4 after synthesis, not as a
 parallel subagent. It uses LLM distillation to extract the key insight from the synthesized
-result, then writes it to long-term memory via the `remembering` skill.
+result, then writes it to the memory backend you configured (none is bundled).
 
 ### Two ways to activate persistence
 
@@ -218,12 +211,18 @@ implies storage:
 
 ### Requirements
 
-- `remembering` skill must be installed (side-loaded from muninn-utilities under
-  `/mnt/skills/*/remembering`, or a checkout at `/home/user/claude-skills/remembering`)
-- Turso credentials must be available (auto-detected by the remembering skill)
-- If unavailable, persistence is skipped silently and `memory_ids` returns `[]`
+- A memory/persistence backend that you provide and configure yourself; none
+  is bundled with this file, and its credentials come from your secret store.
+- If persistence is requested (`persist=True` or a planner-emitted `remember`
+  subtask) but no backend is configured, the implementation must fail loudly
+  or report the skip in its result — never silently return `memory_ids: []`
+  as if findings were stored.
 
-## Architecture Details
+## Architecture notes
 
-See [references/architecture.md](references/architecture.md) for design decisions,
-token efficiency analysis, and comparison with SkillOrchestra (arXiv 2602.19672).
+The token saving comes from Phase 2: each subagent receives only its context
+slice plus one skill prompt, instead of every subagent re-reading the full
+context. The trade-off is planner quality — a bad plan (wrong slices, wrong
+skill assignment) caps the whole run, so log the plan and make `verbose`
+output show subtask count, self-answered count, and per-subtask context size
+before trusting the synthesis.

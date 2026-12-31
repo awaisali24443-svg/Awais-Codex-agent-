@@ -25,7 +25,7 @@ function extractFn(name) {
 test("stranger 1: section change updates hero; legacy specialist link lands on Studio", () => {
   for (const m of ["SECTION_CONTEXT", "applySectionContext", 'id="heroTagline"'])
     assert.ok((js + html).includes(m), m);
-  for (const h of ["What should WAIS Studio do?", "Client projects", "Settings"])
+  for (const h of ["What should Awais Codex do?", "Client projects", "Settings"])
     assert.ok(js.includes(`heading: "${h}"`), h);
   for (const gone of ["Ask specialist", "Skills"])
     assert.ok(!js.includes(`heading: "${gone}"`), `no ${gone} section`);
@@ -63,14 +63,14 @@ test("stranger 2: status line and board counts share one source", () => {
 
 test("stranger 3: composer draft persists across navigation", () => {
   assert.ok(js.includes('const DRAFT_KEY = "beastDraft"'));
-  assert.ok(/function setActiveTab\(tab\) \{\s*\n\s*saveDraft\(\)/.test(js), "save before switch");
-  assert.ok(js.includes('if (activeTab === "work") restoreDraft(current);'), "restore on return");
+  assert.ok(/function setActiveTab\(tab\) \{\s*\n\s*if \(draftRestored\) saveDraft\(\)/.test(js), "save before switch, but never before first restore (boot would delete stored draft)");
+  assert.ok(js.includes('if (activeTab === "work") { restoreDraft(current); draftRestored = true; }'), "restore on return");
   const el = { value: "", maxLength: 4000 }, count = { textContent: "" };
   const storeMap = new Map();
   const localStorage = { getItem: (k) => storeMap.get(k) ?? null,
     setItem: (k, v) => storeMap.set(k, v), removeItem: (k) => storeMap.delete(k) };
   const $ = (s) => (s === "#missionObjective" ? el : count);
-  const code = `let draftFactory = null; const DRAFT_KEY = "beastDraft";
+  const code = `let draftFactory = null; const DRAFT_KEY = "beastDraft"; const isLoggedOut = () => false;
     ${extractFn("draftKey")}\n${extractFn("updateDraftCount")}\n${extractFn("saveDraft")}
     ${extractFn("restoreDraft")}\n${extractFn("clearDraft")}
     return { saveDraft, restoreDraft, clearDraft };`;

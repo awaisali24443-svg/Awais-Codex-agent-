@@ -2,4 +2,5 @@
 export { githubConfigured, githubStatus, redactGithubError, scanForSecrets,
   assertPushableFile, slugifyRepo } from "./guards.js";
 export { createGitHubClient } from "./client.js";
-export { recomputePushGate, isAtomicCommitFallbackEligible, pushProjectToGitHub } from "./push.js";
+export { recomputePushGate, verifiedPushFiles, bindPushFiles,
+  isAtomicCommitFallbackEligible, pushProjectToGitHub } from "./push.js";

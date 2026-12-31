@@ -126,7 +126,7 @@ test("core: legacy 896-byte prose stub is summary-only + regenerate path", async
 
 test("core: client submit always yields pending or persistent error card", () => {
   for (const needle of ["localSubmissions", "submissionCardsHtml", "data-sub-retry",
-    "submission failed", "idempotencyKey: row.id", "upsertSubmission({ ...row, state: \"pending\"",
+    "Not sent", "idempotencyKey: row.id", "upsertSubmission({ ...row, state: \"pending\"",
     "state: \"error\"", "waisSubmissions", "data-art-regen"])
     assert.ok(js.includes(needle), needle);
   assert.ok(!js.includes("Check the card; its status will update there"),

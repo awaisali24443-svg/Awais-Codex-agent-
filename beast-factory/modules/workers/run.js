@@ -3,7 +3,8 @@
 import { resolveModel, autoRecoveryFallback, rotationCandidates } from "../models/backend.js";
 import { resolveApiKey } from "../auth-vault/backend.js";
 import { buildContextPack, parseEvidence, rawReplySnippet, buildPrompt, extractHtmlBody } from "../evidence/backend.js";
-import { uniqueWorkerId, isProductionEnv, PROVIDER_RETRY_CAP, isPlanningMission, isLeaseExpired } from "../missions/backend.js";
+import { uniqueWorkerId, PROVIDER_RETRY_CAP, isPlanningMission, isLeaseExpired } from "../missions/backend.js";
+import { isProductionEnv, mockAllowed } from "../../src/config.js";
 import { createAntigravityInteraction, summarizeSteps, interactionState } from "../antigravity/backend.js";
 import { redactSecrets } from "../security/backend.js";
 import { circuitState, recordProviderOutcome, appendMissionEvent } from "../reliability/backend.js";
@@ -12,6 +13,16 @@ import { blockModelError, finishEvidence } from "./evidence-finish.js";
 import { pollAntigravityMission } from "./poll.js";
 import { primaryTimeoutMs, fallbackTimeoutMs, switchDelayMs, chainEligible, isPageMission } from "./provider-chain.js";
 import { templateFallbackEvidence } from "./template-fallback.js";
+
+// Renew our own lease for its ORIGINAL duration (capped 120s): a
+// confirm/backoff delay must not eat the lease, but renewal must not
+// stretch a deliberately short lease either (expiry-resume relies on it).
+function renewOwnLease(engine, missionId, fence) {
+  const lease = engine.store.get("missions", missionId)?.lease;
+  const dur = lease?.expiresAt && lease?.claimedAt
+    ? Math.min(120000, Math.max(1, lease.expiresAt - lease.claimedAt)) : 120000;
+  try { engine.heartbeat(missionId, fence.workerId, dur, fence.token); } catch {}
+}
 
 // ---- run one mission end to end -------------------------------------------
 export async function runMission(engine, mission, { workerId = null, env = process.env, fetchImpl = fetch, simulateCrashAfterCheckpoint = false, pollWindowMs, pollIntervalMs, sleepImpl = sleep, random = Math.random, now = Date.now } = {}) {
@@ -40,15 +51,20 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   const store = engine.store;
   // BEAST_MOCK is refused in production (fail closed): mock evidence must
   // never be produced on the live deployment, whatever the env says.
-  const mock = env.BEAST_MOCK === "1" && !isProductionEnv(env);
+  const mock = mockAllowed(env);
   const { key } = resolveApiKey(store, env);
   // BF-01: cross-instance claim gate before spending anything — and
   // before BLOCKING anything: the missing-key block used to fire on a
   // mission this runner might not own (audit P1). Confirm first.
   const confirmed = await engine.confirmClaim(mission.id, mission.lease?.token);
   if (!confirmed && store.degraded) {
+    // Hand back ONLY our own claim: a stale snapshot whose lease was
+    // taken over must never requeue (steal) the live owner's run just
+    // because storage is degraded. Fence = exact worker + token.
     const cur = store.get("missions", mission.id);
-    if (cur?.status === "running") { try { engine.transition(cur, "queued", { lease: null }); } catch {} }
+    if (cur?.status === "running"
+        && engine.leaseFenceOk(mission.id, { workerId, token: mission.lease?.token || null }))
+      { try { engine.transition(cur, "queued", { lease: null }); } catch {} }
     return { ok: false, reason: "storage_wait", detail: "Postgres is temporarily unavailable — claim was not durable, so no model call was made; server supervisor retries after the storage probe", mission: store.get("missions", mission.id) };
   }
   if (!confirmed) return { ok: false, reason: "claim_lost", detail: "another instance won this mission claim — no model call made" };
@@ -56,8 +72,22 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   // Runner fence for every side effect below (block/spend/checkpoint/
   // record): if the lease is taken over mid-run, this runner goes inert.
   const fence = { workerId, token: mission.lease?.token || null };
+  // Renew immediately: confirmClaim's flush/refresh may have eaten most
+  // of the claim lease, and a lapsed lease invites a second runner.
+  renewOwnLease(engine, mission.id, fence); mission = store.get("missions", mission.id);
+  // Paid-interaction resume FIRST, before the missing-key block, model
+  // resolution, circuit-breaker skip, oversized-input routing and quota
+  // rotation: an interaction already created (and paid for) is polled to
+  // completion whatever model would be resolved now. Routing first
+  // abandoned the sandbox build and spent a second request. A missing
+  // key is handled inside poll as resumable, never as a block (a block
+  // + requeue clears the interaction id and loses the paid work).
+  if (!mock && mission.antigravity?.interactionId) {
+    const pack = buildContextPack(store, mission, env);
+    return pollAntigravityMission(engine, mission.id, { workerId, leaseToken: fence.token, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, internal: true });
+  }
   if (!mock && !key) {
-    engine.blockMission(mission.id, env.BEAST_MOCK === "1" && isProductionEnv(env)
+    engine.blockMission(mission.id, String(env.BEAST_MOCK ?? "").trim() === "1" && isProductionEnv(env)
       ? "key not configured: BEAST_MOCK is refused in production and GEMINI_API_KEY is not set on the server"
       : "key not configured: set GEMINI_API_KEY on the server (one global key for all factories)", fence);
     return { ok: false, reason: "key_not_configured" };
@@ -82,13 +112,8 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       mission = store.get("missions", mission.id);
     } else pack = compactPack(pack, ANTIGRAVITY_INPUT_CHAR_CAP);
   }
-  // Antigravity resume: an interaction already exists for this attempt.
-  // Poll it — NO new quota reservation, NO new request record, NO second
-  // interaction. This is how a minutes-long sandbox build survives the
-  // 60s serverless window.
-  if (!mock && selected.engine === "antigravity" && mission.antigravity?.interactionId) {
-    return pollAntigravityMission(engine, mission.id, { workerId, leaseToken: fence.token, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, internal: true });
-  }
+  // (Antigravity resume is handled above, before model routing: polling
+  // an existing interaction spends NO quota and creates NO second one.)
   // Attempt/request 3+ provider ladder is automatic, not manual Reclaim:
   // record bounded approval before reserve when last failure was quota/input.
   if ((mission.requestCount || 0) >= 2 && (mission.requestCount || 0) < PROVIDER_RETRY_CAP
@@ -122,6 +147,10 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   }
   const isRepair = (mission.requestCount || 0) >= 1;
   const approvedFor = mission.providerRecovery?.approvedForRequest || ((mission.requestCount || 0) + 1);
+  // reserveQuota itself is unfenced: a runner that lost the lease during
+  // routing must not reserve (or later spend) against the new owner.
+  if (!engine.leaseFenceOk(mission.id, fence))
+    return { ok: false, reason: "claim_lost", detail: "lease lost before quota reservation — no model call made" };
   const reserve = engine.reserveQuota(mission, { reason: mission.workerRepair?.approvedAt && mission.workerRepair.approvedForRequest === (mission.requestCount || 0) + 1
       ? `worker-blocked repair round ${mission.workerRepair.round}/${mission.workerRepair.cap}: corrected context after worker-reported block`
       : mission.providerRecovery?.approvedAt && (mission.requestCount || 0) >= 2
@@ -144,7 +173,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   if (mock) {
     engine.recordRequest(mission.id, { mock: true, model: selected.apiModel, modelId: selected.modelId, lane: selected.lane, reason: reserve.entry.reason, skills: pack.skills.map((x) => x.name), requestNumber: reserve.requestNumber, ...fence });
     if (selected.engine === "antigravity")
-      store.update("missions", mission.id, { antigravity: { interactionId: `mock-interaction-${mission.id.slice(0, 8)}`, environmentId: `mock-env-${mission.id.slice(0, 8)}`, status: "completed", stepsCount: 0, stepTypes: {}, polls: 0, mock: true, filesDownload: "mock: no sandbox files" } });
+      store.update("missions", mission.id, { antigravity: { interactionId: `mock-interaction-${mission.id.slice(0, 8)}`, environmentId: `mock-env-${mission.id.slice(0, 8)}`, status: "completed", stepsCount: 0, stepTypes: {}, polls: 0, mock: true, modelId: selected.modelId, model: selected.apiModel, filesDownload: "mock: no sandbox files" } });
     const evidence = mockEvidence(mission, pack.skills); evidence.model = selected.apiModel; evidence.modelId = selected.modelId;
     return finishEvidence(engine, mission, { workerId, leaseToken: fence.token, requestNumber: reserve.requestNumber, pack, evidence, rawText: null, key, mock });
   }
@@ -164,7 +193,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   catch (e) { return { ok: false, reason: "storage_wait", detail: `storage flush failed before the model call (${redactSecrets(e.message)}) — no model call made; supervisor retries after the storage probe`, mission: store.get("missions", mission.id) }; }
   if (store.degraded || !engine.leaseFenceOk(mission.id, fence))
     return { ok: false, reason: store.degraded ? "storage_wait" : "claim_lost", detail: "claim/storage not durable before the model call — no model call made", mission: store.get("missions", mission.id) };
-  const beat = setInterval(() => { try { engine.heartbeat(mission.id, workerId, 120000, fence.token); } catch {} }, 20000); // coalesced save persists; no whole-doc flush per beat
+  const beat = setInterval(() => { renewOwnLease(engine, mission.id, fence); }, 20000); // coalesced save persists; no whole-doc flush per beat
   try {
     if (selected.engine === "antigravity") {
       let interaction;
@@ -175,15 +204,32 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
         engine.blockMission(mission.id, `Antigravity interaction create returned no id — raw reply start: ${rawReplySnippet(JSON.stringify(interaction || {}), key)}`, fence);
         return { ok: false, reason: "invalid_evidence" };
       }
+      // Lease lost while creating: the new owner may already have its
+      // own interaction stored — writing ours over it would orphan
+      // theirs and steal the mission back. Log the paid id for manual
+      // recovery and go inert instead of overwriting.
+      if (!engine.leaseFenceOk(mission.id, fence)) {
+        store.log("mission.antigravityOrphaned", { missionId: mission.id, interactionId: interaction.id,
+          environmentId: interaction.environment_id || interaction.environmentId || null, workerId });
+        return { ok: false, reason: "claim_lost", interactionId: interaction.id,
+          detail: "lease lost while creating the Antigravity interaction — paid interaction id logged (mission.antigravityOrphaned), new owner's state untouched",
+          mission: store.get("missions", mission.id) };
+      }
       // Store ids IMMEDIATELY: any later crash/resume polls this same
       // interaction instead of creating (and paying for) a second one.
+      // Creator model is persisted so completion is attributed to the
+      // model that actually ran, not whatever resolves at poll time.
       store.update("missions", mission.id, { antigravity: {
         interactionId: interaction.id, environmentId: interaction.environment_id || interaction.environmentId || null,
         status: interactionState(interaction), ...summarizeSteps(interaction.steps), polls: 0,
+        modelId: selected.modelId, model,
         startedAt: new Date().toISOString(), lastProgressAt: new Date().toISOString(),
         filesDownload: "documented variants tried in order; unverified live (root path 404 live 2026-12-26)" } });
-      engine.checkpoint(mission.id, "antigravity-running", { interactionId: interaction.id, environmentId: interaction.environment_id || null }, fence);
+      const cp = engine.checkpoint(mission.id, "antigravity-running", { interactionId: interaction.id, environmentId: interaction.environment_id || null }, fence);
       engine.spendQuota(mission, "confirmed", { ...fence, requestNumber: reserve.requestNumber, entryId: reserve.entry.id }); // the one request is made; polling is free
+      if (!cp) return { ok: false, reason: "claim_lost", interactionId: interaction.id,
+        detail: "lease lost after storing the Antigravity interaction — the stored id is polled by the new owner, paid work not abandoned",
+        mission: store.get("missions", mission.id) };
       // Flush the interaction id durably BEFORE polling (audit P1): a
       // crash that loses it would resume by creating (and paying for) a
       // second interaction. Best-effort only here — the id is already
@@ -223,6 +269,12 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   tried = tried || [selected.modelId];
   const store = engine.store;
   const fence = { workerId, token: mission.lease?.token || null }; // snapshot token, never the store's current owner token
+  // Lease taken over during the failed call: go inert. Blocking,
+  // template-finishing or reserving fallback quota now would act on
+  // the new owner's run. An expired-but-still-ours lease is renewed.
+  if (!engine.leaseFenceOk(mission.id, fence))
+    return { ok: false, reason: "claim_lost", detail: "lease lost during the provider call — stale runner did not block, finish or spend on this mission", mission: store.get("missions", mission.id) };
+  renewOwnLease(engine, mission.id, fence);
   const kind = isAutoRecoverableError(error);
   const fresh = store.get("missions", mission.id);
   // Provider failures use the bounded ladder to PROVIDER_RETRY_CAP, even
@@ -250,6 +302,11 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   else if (kind === "429") delayMs = Math.min(Math.max((pf?.retryDelaySec || 5) * 1000, 1000), 10000);
   const cappedDelay = Math.min(delayMs, Math.max(0, deadline - Date.now() - 15000));
   if (cappedDelay >= 500) await sleepImpl(cappedDelay); // sleep only if >=15s remains after it
+  // The backoff sleep above is a takeover window: re-fence before any
+  // unfenced write (providerRecovery) or quota reservation below.
+  if (!engine.leaseFenceOk(mission.id, fence))
+    return { ok: false, reason: "claim_lost", detail: "lease lost during provider backoff — no fallback call made", mission: store.get("missions", mission.id) };
+  renewOwnLease(engine, mission.id, fence);
   recordProviderOutcome(store, selected.modelId, false, now()); // breaker sees primary failure even when fallback rescues
   engine.spendQuota(mission, "confirmed", { ...fence, requestNumber: fresh.requestCount || null }); // the failed request is spent, honestly
   if (kind === "input-limit") pack = compactPack(pack);

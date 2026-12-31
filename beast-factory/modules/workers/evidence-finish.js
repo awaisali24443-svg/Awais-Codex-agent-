@@ -9,6 +9,9 @@ import { classifyProviderError } from "./provider-call.js";
 
 export function blockModelError(engine, mission, e, what, { now = Date.now, random = Math.random } = {}) {
   const fence = { workerId: mission.lease?.owner || null, token: mission.lease?.token || null };
+  // Stale runner blocks/spends nothing on the new owner's mission.
+  if ((fence.workerId != null || fence.token != null) && !engine.leaseFenceOk(mission.id, fence))
+    return { ok: false, reason: "claim_lost", detail: "lease lost — stale runner did not block this mission" };
   const cur = engine.store.get("missions", mission.id);
   const lastModelId = cur?.requests?.at(-1)?.modelId;
   if (classifyProviderError(e)) recordProviderOutcome(engine.store, lastModelId, false, now());
@@ -32,6 +35,12 @@ export function finishEvidence(engine, mission, { workerId, leaseToken = null, r
   // the store: reading the current owner's token let a stale runner
   // complete a mission it had lost (audit P1).
   const fence = { workerId, token: leaseToken ?? mission.lease?.token ?? null };
+  // Fence BEFORE any side effect (outcome/spend/block/artifacts): a
+  // runner that lost the lease mid-call must not finish, block or file
+  // work on the new owner's mission. The new owner re-polls/re-runs
+  // and completes from the same paid interaction.
+  if ((fence.workerId != null || fence.token != null) && !engine.leaseFenceOk(mission.id, fence))
+    return { ok: false, reason: "claim_lost", detail: "lease lost — stale runner did not complete or block this mission" };
   if (!mock && evidence.modelId) recordProviderOutcome(engine.store, evidence.modelId, true);
   engine.spendQuota(mission, "confirmed", { ...fence, requestNumber: requestNumber || mission.requestCount || null });
   // Real body first: salvage complete HTML emitted outside content, then
@@ -72,17 +81,29 @@ export function finishEvidence(engine, mission, { workerId, leaseToken = null, r
     // Structured worker-blocked flag + the worker's own next/risks, so UI
     // and pipeline can classify repair vs human decision without parsing
     // prose alone (2026-12-27: Deploy blocked, no control, loop toast).
-    engine.blockMission(mission.id, `worker reported blocked: ${evidence.summary}`, { ...fence,
+    const blocked = engine.blockMission(mission.id, `worker reported blocked: ${evidence.summary}`, { ...fence,
       workerBlocked: { summary: String(evidence.summary || "").slice(0, 1000),
         next: String(evidence.next || "").slice(0, 1000),
         risks: (evidence.risks || []).slice(0, 10).map((r) => String(r).slice(0, 500)),
         at: new Date().toISOString() } });
+    if (blocked.status !== "blocked") return { ok: false, reason: "claim_lost", detail: "lease lost — stale runner did not block this mission" };
     return { ok: false, reason: "model_blocked", evidence };
   }
   if (!engine.checkpoint(mission.id, "evidence-validated", { status: evidence.status, mock }, fence))
     return { ok: false, reason: "claim_lost", detail: "lease lost — stale runner did not complete this mission" };
+  // Complete BEFORE registering artifacts: completeToVerify is the
+  // fenced transition, so a stale runner registers nothing. Both are
+  // synchronous, so no observer sees verify-without-artifacts; the
+  // evidence object stored by the transition is the same reference
+  // registerEvidenceArtifacts annotates with artifact refs.
+  let m;
+  try { m = engine.completeToVerify(mission.id, workerId, evidence, fence.token); }
+  catch (e) {
+    if (/lease/i.test(e.message))
+      return { ok: false, reason: "claim_lost", detail: "lease lost — stale runner did not complete this mission or register artifacts" };
+    throw e;
+  }
   const artifacts = registerEvidenceArtifacts(engine.store, mission, evidence);
-  const m = engine.completeToVerify(mission.id, workerId, evidence, fence.token);
   if (artifacts.length) engine.store.log("artifact.registered", { missionId: mission.id, count: artifacts.length });
   return { ok: true, mission: m, evidence };
 }

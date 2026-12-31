@@ -22,18 +22,40 @@ Settings if `BEAST_VAULT_SECRET` is set (stored AES-256-GCM encrypted, only
 a ••••last4 hint is ever shown).
 
 ## Env vars (names only)
-`PORT` · `BEAST_ACCESS_KEY` (owner login key, gate ON: required in
-production — unset = every data request refused 503, fail closed) · `GEMINI_API_KEY` · `BEAST_VAULT_SECRET` ·
-`BEAST_MOCK` · `BEAST_DATA` (JSON store path) · `DATABASE_URL`
-(Postgres — see Persistent storage below) ·
-`GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY` (optional lane
-model pins — catalogue IDs verified in AI Studio 2026-12-24, lane budgets
-from MODEL-LANES.md checked 2026-12-24) ·
-`WHATSAPP_AGENT_API_KEY` (Personal Agent route — or paste key in Settings, vault-encrypted) ·
-`WHATSAPP_VERIFY_TOKEN` · `WHATSAPP_APP_SECRET` · `WHATSAPP_TOKEN` ·
-`WHATSAPP_PHONE_NUMBER_ID` · `WHATSAPP_ALLOWED_NUMBERS` (WhatsApp front
-door — see WHATSAPP-SETUP.md; unset = panel shows exactly what is missing,
-replies recorded not-configured, never fake-sent).
+Canonical list: `.env.example` (grouped, with defaults/notes) — this
+section mirrors it; keep the two in sync. Names only, never values.
+- Core: `NODE_ENV` (**set `production` on every deployed host** —
+  Railway/Render included; without it a non-Vercel host is treated as
+  development, so the login gate does not fail closed and
+  `BEAST_MOCK`/unsigned webhooks would be honoured) · `PORT` ·
+  `BEAST_ACCESS_KEY` (owner login key, gate ON: required in
+  production — unset = every data request refused 503, fail closed) ·
+  `GEMINI_API_KEY` · `BEAST_VAULT_SECRET` · `BEAST_MOCK` (refused in
+  production) · `BEAST_DATA` (JSON store path) · `DATABASE_URL`
+  (Postgres — see Persistent storage below) · `GITHUB_TOKEN` ·
+  `BEAST_TRUST_PROXY` (1 only behind a trusted proxy; Vercel auto).
+- Model lanes: `GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY`
+  (optional lane model pins — catalogue IDs verified in AI Studio
+  2026-12-24; lane budgets/defaults in docs/MODEL-LANES.md) ·
+  `ANTIGRAVITY_AGENT` (agent version override).
+- WhatsApp: `WHATSAPP_AGENT_API_KEY` (Personal Agent route — or paste
+  key in Settings, vault-encrypted) · `WHATSAPP_AGENT_BASE` ·
+  `WHATSAPP_VERIFY_TOKEN` · `WHATSAPP_APP_SECRET` · `WHATSAPP_TOKEN` ·
+  `WHATSAPP_PHONE_NUMBER_ID` · `WHATSAPP_ALLOWED_NUMBERS` ·
+  `WHATSAPP_GRAPH_VERSION` · `WHATSAPP_ALLOW_UNSIGNED_WEBHOOK`
+  (dev only, refused in production). See WHATSAPP-SETUP.md; unset =
+  panel shows exactly what is missing, replies recorded
+  not-configured, never fake-sent.
+- Cost caps: `WAIS_DAILY_COST_CAP_USD` · `WAIS_TASK_COST_CAP_USD` ·
+  `WAIS_EST_COST_PER_1K_TOKENS_USD`.
+- Advanced/tuning (sane defaults, rarely set): `BEAST_SUPERVISOR`,
+  `BEAST_SUPERVISOR_TICK_MS`, `BEAST_ASYNC_SUBMIT`, `BEAST_SERVERLESS`,
+  `BEAST_FALLBACK_DATA`, `BEAST_PER_TABLE`, `BEAST_BROWSER_GATE`,
+  `BEAST_ALLOW_DEMO_FLAGS`, `BEAST_SANDBOX_NO_PROGRESS_MS`,
+  `BEAST_SANDBOX_MAX_AGE_MS`, `BEAST_RATE_LIMIT_*`,
+  `BEAST_HEALTH_PROBE_WAIT_MS`, `BEAST_READINESS_PROBE_WAIT_MS`.
+- Platform-set, never set by hand: `VERCEL`, `RAILWAY_ENVIRONMENT`,
+  `RAILWAY_PROJECT_ID`.
 
 ## Layout (verified against code 2026-12-31)
 - Real code lives in small modules under `modules/<name>/` (missions,
@@ -54,7 +76,8 @@ replies recorded not-configured, never fake-sent).
   `src/config.js` holds lanes + factory registry wiring.
 - `public/` mobile-first control room: `index.html` + `styles.css` +
   ES modules in `public/app-js/` (entry `public/app-js/main.js`; there is
-  no `public/app.js` any more). `data/skills.json` curated skills catalogue
+  no `public/app.js` any more). `data/skills.json` curated skills catalogue +
+  `data/skills_registry.json` orchestration-skill registry
   · `boilerplate/` golden SaaS template · `test/` suite.
 - `MODULES-A-TO-Z.md` module map (2026-12-26 plan + 2026-12-31 current-layout
   correction at the top) · `STRATEGY-A-TO-Z.md` strategy/history.
@@ -122,7 +145,7 @@ yet browser/phone verified.
 **Live host is Railway** (long-lived Node process, `npm start`; the
 server-side supervisor tick runs there, so an open browser tab is not
 required for planning/orchestration/recovery). Set env vars in Railway
-Variables — `BEAST_ACCESS_KEY` first: the login gate is ON and production
+Variables — `NODE_ENV=production` and `BEAST_ACCESS_KEY` first: the login gate is ON and production
 without it refuses every data request (503, fail closed). Platform
 healthcheck `/healthz` = liveness, always 200 with degraded storage
 disclosed; `/readyz` = readiness, 503 until state is servable. Render
@@ -134,17 +157,23 @@ double-spends.
 `api/index.js` exports the same handler as `src/server.js`; `vercel.json`
 rewrites `/`, `/api/*`, `/healthz`, `/readyz` and static assets (`/styles.css`,
 `/app-js/main.js`, `/app-js/*`, `/manifest.webmanifest`) to it, passing the
-original path as `?__path=`. `public/**` and `data/skills.json` are bundled
-via `includeFiles`. Function `maxDuration` is 60s (one mission = one model
+original path as `?__path=`. `public/**`, `data/skills.json`, `data/skills_registry.json`,
+`skills/*.md` and `modules/**` are bundled via `includeFiles`. Function `maxDuration` is 60s (one mission = one model
 request). Serverless limits: no supervisor interval (tab/poll driven),
 ephemeral `/tmp` store unless `DATABASE_URL` is set.
 Steps: import the repo in Vercel (framework: Other, root = this folder),
 set env vars, deploy, open the URL and enter the access key.
-Env vars (names only): `BEAST_ACCESS_KEY` (required), `GEMINI_API_KEY`
-(ONE global key for all factories), `BEAST_VAULT_SECRET` (only if the key
-will be pasted in Settings instead of env), optional
+Env vars (names only; canonical list in `.env.example` / Env vars
+above): `NODE_ENV=production`, `BEAST_ACCESS_KEY` (required),
+`GEMINI_API_KEY` (ONE global key for all factories),
+`BEAST_VAULT_SECRET` (only if the key will be pasted in Settings
+instead of env), `DATABASE_URL` (required for state to survive cold
+starts — see below), `GITHUB_TOKEN` (push/PR), the `WHATSAPP_*` set
+(front door), `ANTIGRAVITY_AGENT` and the `WAIS_*` cost caps
+(optional), optional
 `GEMINI_MODEL_BUILDER|BRAIN|WORKHORSE|BULK|ROUTER|MEMORY`, `BEAST_DATA`
-(optional store path override). Do not set `BEAST_MOCK` in production.
+(optional store path override). `BEAST_TRUST_PROXY` is not needed on
+Vercel (detected automatically). Do not set `BEAST_MOCK` in production.
 Honest serverless limits:
 - **State persistence depends on `DATABASE_URL`:** set it (Postgres) and
   state survives cold starts/redeploys. Unset, the JSON store defaults to
@@ -231,9 +260,9 @@ record per mission (MediaRecorder) with playback; transcript comes from
 browser recognition only — **transcription never burns model quota**.
 Honest limits: speech recognition availability varies by browser (best in
 Chrome/Edge; unsupported browsers get a disabled button with the reason,
-typing always works), mic permission denial is messaged plainly, and on
-On serverless/ephemeral storage voice-note audio lives in the ephemeral store until
-`DATABASE_URL` (Postgres) is set.
+typing always works), mic permission denial is messaged plainly. On
+serverless/ephemeral storage voice-note audio lives in the ephemeral
+store until `DATABASE_URL` (Postgres) is set.
 
 ## Real-user audit + fix loop (2026-12-24)
 Walked like a real user (mock + no-key, HTTP + UI files) until clean;
@@ -349,7 +378,6 @@ poll endpoint every minute; UI auto-poll chains it while the page is open
 **Cloud API route alongside:** Official WhatsApp Business Cloud API — no QR/linked-device bridge
 (number-ban risk, documented in WHATSAPP-SETUP.md). Built without Awais's
 number/token: `GET/POST /api/whatsapp/webhook` (hub challenge against
-`WHATSAPP_AGENT_API_KEY` (Personal Agent route — or paste key in Settings, vault-encrypted) ·
 `WHATSAPP_VERIFY_TOKEN`; HMAC `x-hub-signature-256` verified when
 `WHATSAPP_APP_SECRET` set; sender allowlist `WHATSAPP_ALLOWED_NUMBERS`,
 empty = nobody), deterministic EN/Roman-Urdu commands (`status`/`hal`,

@@ -150,6 +150,12 @@ function recordedTarget(store, projectId) {
 }
 
 export async function repoEditProject(store, projectId, { env = process.env, fetchImpl, edits, message, approved = false, dryRun = false } = {}) {
+  // Strict-boolean gates (bugfix4-06): only the boolean true approves a
+  // commit. Truthy non-booleans — "false", "true", 1, {}, [] — are NOT
+  // approval and fall back to preview; likewise only dryRun === true is
+  // a dry run. Never use truthiness here: approved:"false" must not commit.
+  const isApproved = approved === true;
+  const isDryRun = dryRun === true;
   const { project, owner, repo, branch } = recordedTarget(store, projectId);
   const gh = createGitHubClient({ env, fetchImpl });
   const paths = [...new Set((Array.isArray(edits) ? edits : []).map((e) => e?.path).filter(Boolean))];
@@ -161,9 +167,9 @@ export async function repoEditProject(store, projectId, { env = process.env, fet
   const plan = planRepoEdit({ files, edits });
   const summary = { owner, repo, branch, totals: plan.totals, proof: plan.proof,
     changed: plan.changed.map(({ content, ...c }) => c) };
-  if (dryRun || !approved)
+  if (isDryRun || !isApproved)
     return { dryRun: true, ...summary,
-      note: approved ? "dry-run — nothing committed" : "preview only — set approved:true to commit to the recorded branch and update the PR" };
+      note: isApproved ? "dry-run — nothing committed" : "preview only — set approved:true to commit to the recorded branch and update the PR" };
   const r = await gh.commitFiles(owner, repo, { branch,
     files: plan.changed.map(({ path, content }) => ({ path, content })),
     message: String(message || `WAIS Studio repo-edit: ${project.name}`).slice(0, 200) });
@@ -188,8 +194,11 @@ export async function reviewProjectPullRequest(store, projectId, { env = process
   ]);
   const review = reviewPullRequestFiles(files);
   const out = { owner, repo, pr: prInfo, ...review };
-  if (!submit) return { submitted: false, ...out, note: "review preview — submit:true + approved:true posts it to GitHub" };
-  if (!approved) throw err("approved:true required to post a PR review", 409);
+  // Strict-boolean gates (bugfix4-06), same rule as repoEditProject:
+  // submit/approved must be the boolean true — "false", "true", 1, {}
+  // neither submit nor approve a review.
+  if (submit !== true) return { submitted: false, ...out, note: "review preview — submit:true + approved:true posts it to GitHub" };
+  if (approved !== true) throw err("approved:true required to post a PR review", 409);
   const posted = await gh.createReview(owner, repo, pr.number,
     { event: review.verdict, body: review.body, comments: review.comments });
   store.log("github.pr-review", { projectId, repo: `${owner}/${repo}`, pr: pr.number, verdict: review.verdict, blockers: review.blockers });

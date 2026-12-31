@@ -59,7 +59,7 @@ export function artifactVersions(store, artifact) {
     id: v.id, version: v.version || i + 1, bytes: v.bytes ?? Buffer.byteLength(v.content || ""),
     size: formatBytes(v.bytes ?? Buffer.byteLength(v.content || "")),
     summary: v.summary || "", summaryOnly: !hasBody(v), sha256: v.sha256,
-    previewPath: hasBody(v) ? `/preview/${v.id}` : null,
+    previewPath: hasBody(v) ? `/preview/${encodeURIComponent(v.id)}` : null,
     stablePath: stablePath(v), versionPath: hasBody(v) ? versionPath(v) : null,
     deployment: (() => { const d = deploymentsOf(store, v.id).find((x) => x.liveUrl) || deploymentsOf(store, v.id)[0] || null;
       return d ? { status: d.status, liveUrl: d.liveUrl || null, stableUrl: d.stableUrl || null, createdAt: d.createdAt || null } : null; })(),

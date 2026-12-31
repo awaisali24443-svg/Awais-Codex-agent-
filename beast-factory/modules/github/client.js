@@ -39,7 +39,7 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
       if (data?.errors !== undefined) {
         // Preserve GitHub's structured errors (e.g. PR 422 detail), scrubbed.
         try { e.errors = JSON.parse(redactGithubError(JSON.stringify(data.errors), env)); }
-        catch { e.errors = data.errors; }
+        catch { e.errors = [{ message: "(structured GitHub errors withheld — could not be scrubbed safely)" }]; }
         e.githubErrors = e.errors;
       }
       throw e;
@@ -243,6 +243,11 @@ export function createGitHubClient({ env = process.env, fetchImpl } = {}) {
           additions: f.additions, deletions: f.deletions, changes: f.changes,
           ...(typeof f.patch === "string" ? { patch: f.patch } : {}) })));
         if (batch.length < 100) break;
+        // 10 pages x 100 = GitHub's 1,000-file PR ceiling: a full last
+        // page may mean more files exist. Flag it on the array (shape
+        // stays an array for existing callers) instead of truncating
+        // silently.
+        if (page === 10) out.truncated = true;
       }
       return out;
     },

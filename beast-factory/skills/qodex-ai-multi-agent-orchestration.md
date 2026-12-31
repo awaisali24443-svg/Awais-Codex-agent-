@@ -1,6 +1,11 @@
 ---
-name: multi-agent-orchestration
+name: qodex-ai-multi-agent-orchestration
 description: Design and coordinate multi-agent systems where specialized agents work together to solve complex problems. Covers agent communication, task delegation, workflow orchestration, and result aggregation. Use when building coordinated agent teams, complex workflows, or systems requiring specialized expertise across domains.
+license: unknown
+metadata:
+  status: reference-only
+  superseded_by: sickn33-orchestrate
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 # Multi-Agent Orchestration
@@ -9,16 +14,13 @@ Design and orchestrate sophisticated multi-agent systems where specialized agent
 
 ## Quick Start
 
-Get started with multi-agent implementations in the examples and utilities:
-
-- **Examples**: See [`examples/`](examples/) directory for complete implementations:
-  - [`orchestration_patterns.py`](examples/orchestration_patterns.py) - Sequential, parallel, hierarchical, and consensus orchestration
-  - [`framework_implementations.py`](examples/framework_implementations.py) - Templates for CrewAI, AutoGen, LangGraph, and Swarm
-
-- **Utilities**: See [`scripts/`](scripts/) directory for helper modules:
-  - [`agent_communication.py`](scripts/agent_communication.py) - Message broker, shared memory, and communication protocols
-  - [`workflow_management.py`](scripts/workflow_management.py) - Workflow execution, optimization, and monitoring
-  - [`benchmarking.py`](scripts/benchmarking.py) - Team performance and agent effectiveness metrics
+This file is a self-contained design reference: no example code, framework
+templates, or utility modules are bundled with it. The patterns below
+(sequential, parallel, hierarchical, consensus), the communication and
+workflow guidance, and the inline snippets are the whole skill. Snippets are
+illustrative pseudocode — check any framework's current API, version, auth,
+and cost model before adapting one, and write the implementation in the
+target project rather than expecting importable helpers from here.
 
 ## Overview
 

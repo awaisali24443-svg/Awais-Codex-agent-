@@ -1,15 +1,23 @@
 ---
-name: subagent-orchestrator
+name: sickn33-subagent-orchestrator
+description: Coordinate quota-aware parallel subagents for large, multi-file Antigravity tasks.
+license: CC-BY-4.0
+license_source: https://github.com/sickn33/agentic-awesome-skills/blob/6c09354c33274d7ae6f279e8ad92b4c49bdf3768/LICENSE-CONTENT
+license_attribution: 'Guide submitted by sulavmgr456-byte in PR #604. Applies to original written content. Code and third-party material have separate terms.'
 risk: critical
 source: community
-date_added: "2026-05-21"
-description: Coordinate quota-aware parallel subagents for large, multi-file Antigravity tasks.
+date_added: '2026-05-21'
 version: 1.0.0
 author: community
-tags: [subagents, orchestration, quota, parallel, multi-agent]
-license: CC-BY-4.0
-license_source: "https://github.com/sickn33/agentic-awesome-skills/blob/6c09354c33274d7ae6f279e8ad92b4c49bdf3768/LICENSE-CONTENT"
-license_attribution: "Guide submitted by sulavmgr456-byte in PR #604. Applies to original written content. Code and third-party material have separate terms."
+tags:
+- subagents
+- orchestration
+- quota
+- parallel
+- multi-agent
+metadata:
+  status: deprecated
+  superseded_by: obra-subagent-driven-development
 ---
 
 # Subagent Orchestrator
@@ -192,10 +200,15 @@ If verified provider usage approaches the user’s actual limit/budget:
 
 ## Examples
 
-See `examples/` folder:
-- `nextjs-feature.md` — Building a full Next.js feature with 3 parallel agents
-- `api-plus-frontend.md` — Backend API agent + Frontend UI agent running in parallel
-- `debug-mission.md` — Repair mission for a broken build using minimal quota
+Illustrative missions (no example files are bundled; scope each one from the
+rules above before dispatching):
+
+- **Full feature:** split a Next.js feature into non-overlapping file scopes
+  for up to 3 parallel agents, then integrate and run the full test suite.
+- **API + frontend:** one agent owns the API contract and implementation,
+  another builds the frontend against the agreed contract; integrate last.
+- **Debug mission:** one agent reproduces the broken build and narrows the
+  cause before any fix agent is dispatched, to avoid parallel guesswork.
 
 ## Limitations
 
@@ -205,4 +218,4 @@ See `examples/` folder:
 
 ## Capability and integration boundaries
 
-This is planning guidance, not a scheduler, model router or quota monitor. Use only the host’s exposed delegation tools and user-authorized model choices; Gemini/Claude availability, costs and quota separation are not established here. Numeric percentages in examples are invented planning illustrations and must not be reported as measured. Partition write ownership, use isolated worktrees when needed, and bind integration checks to the actual combined diff; spot checks alone do not prove correctness. Read-only reviewers must not repair files without reassignment. Scope repairs to the real contract and run relevant checks; no placeholder exports or mental build pass. The installer now refuses an existing destination and source symlinks/special files; it is not transactional and may leave a partial new directory on failure, so inspect before any manual retry. Assumes a trusted, non-concurrently-mutated parent directory; do not claim hostile-filesystem race protection or automatically alter global agent setup.
+This is planning guidance, not a scheduler, model router or quota monitor. Use only the host’s exposed delegation tools and user-authorized model choices; Gemini/Claude availability, costs and quota separation are not established here. Numeric percentages in examples are invented planning illustrations and must not be reported as measured. Partition write ownership, use isolated worktrees when needed, and bind integration checks to the actual combined diff; spot checks alone do not prove correctness. Read-only reviewers must not repair files without reassignment. Scope repairs to the real contract and run relevant checks; no placeholder exports or mental build pass. No installer ships with this file; do not automatically alter global agent setup.

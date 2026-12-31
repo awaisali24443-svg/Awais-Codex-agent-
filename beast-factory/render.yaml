@@ -10,6 +10,10 @@ services:
     startCommand: npm start
     healthCheckPath: /healthz
     envVars:
+      # Fail-closed login/mock/unsigned-webhook gates key off production
+      # detection (src/config.js detectProductionEnv); never omit this.
+      - key: NODE_ENV
+        value: "production"
       - key: BEAST_ACCESS_KEY
         sync: false
       - key: GEMINI_API_KEY

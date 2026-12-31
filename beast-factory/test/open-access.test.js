@@ -16,7 +16,7 @@ test("login-required: prod shell shows login, API refused without key, healthz l
     const home = await fetch(base + "/");
     assert.equal(home.status, 200);
     const html = await home.text();
-    assert.ok(html.includes("Write your task — WAIS completes it."), "one-line what-it-is");
+    assert.ok(html.includes("Write your task — Awais Codex completes it."), "one-line what-it-is");
     for (const marker of ['id="login"', 'id="loginForm"', 'id="accessKey"', 'id="logoutBtn"'])
       assert.ok(html.includes(marker), `login marker: ${marker}`);
     assert.equal((await fetch(base + "/api/state")).status, 401, "API refused without login");

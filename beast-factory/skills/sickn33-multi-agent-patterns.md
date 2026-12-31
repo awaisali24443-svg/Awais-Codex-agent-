@@ -1,12 +1,15 @@
 ---
-name: multi-agent-patterns
+name: sickn33-multi-agent-patterns
 description: This skill should be used when the user asks to "design multi-agent system", "implement supervisor pattern", "create swarm architecture", "coordinate multiple agents", or mentions multi-agent patterns, context isolation, agent handoffs, sub-agents, or parallel agent execution.
+license: MIT
+license_source: https://github.com/muratcankoylan/agent-skills-for-context-engineering/blob/1bda9bd46e28d344dc260f476258423e7c06ccf3/LICENSE
+license_attribution: Adapted for AAS from muratcankoylan/agent-skills-for-context-engineering (skills/multi-agent-patterns/SKILL.md).
 risk: critical
 source: community
-date_added: "2026-01-30"
-license: MIT
-license_source: "https://github.com/muratcankoylan/agent-skills-for-context-engineering/blob/1bda9bd46e28d344dc260f476258423e7c06ccf3/LICENSE"
-license_attribution: "Adapted for AAS from muratcankoylan/agent-skills-for-context-engineering (skills/multi-agent-patterns/SKILL.md)."
+date_added: '2026-01-30'
+metadata:
+  status: reference-only
+  superseded_by: sickn33-orchestrate
 ---
 
 # Multi-Agent Architecture Patterns

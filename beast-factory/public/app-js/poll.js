@@ -1,4 +1,4 @@
-// WAIS Studio — state polling cadence, wake-up refresh, stuck-team auto-resume.
+// Awais Codex — state polling cadence, wake-up refresh, stuck-team auto-resume.
 import { state } from "./state.js";
 import { api, toast } from "./api.js";
 import { load, setRenderDeferredForFocus } from "./load.js";
@@ -51,11 +51,11 @@ function maybeAutoResume() {
       // auto-resume failure toast.
       if (/playwright|chromium executable|browser gate unavailable/i.test(e.message || "")) {
         orchResumeAt.set(stuckRoot.id, Date.now() + 60000);
-        toast(`Browser test unavailable on this server for “${stuckRoot.title}” — deterministic QA still applies, no browser pass claimed.`);
+        toast(`Browser test unavailable on this server for “${stuckRoot.title}” — other checks still apply.`);
         return;
       }
-      if (e.code === "timeout") { toast(`“${stuckRoot.title}” is still working on the server — no tap needed.`); return; }
-      toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message} — server supervisor will retry.`, true);
+      if (e.code === "timeout") { toast(`“${stuckRoot.title}” is still working — no tap needed.`); return; }
+      toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message}. It will retry automatically.`, true);
     })
     .finally(() => { window.__orchResuming = false; load().catch(() => {}); });
   return true;

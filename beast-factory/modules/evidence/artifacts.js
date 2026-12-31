@@ -50,14 +50,17 @@ export function reportBodyIsPageCopy(entry, otherEntries = []) {
   return /<html[\s>]/i.test(body) && !/\b(qa verdict|verdict|pass(ed)?|fail(ed)?|defects?|checked artifact)\b/i.test(body.slice(0, 4000));
 }
 export function registerArtifact(store, { name, content = "", summary = "", missionId = null, projectId = null, factory = null, producer = null, status = "verify" }) {
-  const cleanName = String(name || "artifact").slice(0, 200);
+  const rawName = String(name || "artifact");
+  const cleanName = rawName.slice(0, 200);
   const rawContent = String(content ?? "");
+  const rawSummary = String(summary || "");
   // Truncation is never silent: flag + original size ride on the record and
   // surface via publicArtifact / UI. (HTTP create rejects oversize with 400;
   // model evidence over the cap fails validation before registering.)
   const truncated = rawContent.length > ARTIFACT_CONTENT_CAP;
   let cleanContent = rawContent.slice(0, ARTIFACT_CONTENT_CAP);
-  let cleanSummary = String(summary || "").slice(0, 2000);
+  let cleanSummary = rawSummary.slice(0, 2000);
+  const summaryTruncated = rawSummary.length > 2000;
   // Never store prose as an .html body (legacy 896-byte stub): move it to
   // summary, leave content empty, flag summary-only honestly.
   if (cleanContent && isSummaryStub({ name: cleanName, content: cleanContent })) {
@@ -76,7 +79,24 @@ export function registerArtifact(store, { name, content = "", summary = "", miss
   // Identical re-register (repair rerun / duplicate evidence entry) is
   // the same version, not a new one.
   const sha = artifactSha256(cleanContent);
-  if (parent && cleanContent && parent.sha256 === sha) return parent;
+  // Exact-body dedupe only: a truncated registration's stored prefix can
+  // hash-match a DIFFERENT oversize body, and returning the parent would
+  // serve that stale prefix as the new artifact. Oversize re-registers
+  // create a new (explicitly truncated) version instead.
+  if (parent && cleanContent && !truncated && !parent.truncated
+      && parent.content === cleanContent && parent.sha256 === sha) {
+    // Same body, newer metadata: refresh it so a stale summary/producer
+    // is not served as current for this version.
+    const patch = {};
+    if (cleanSummary && cleanSummary !== parent.summary) patch.summary = cleanSummary;
+    if (summaryTruncated && !parent.summaryTruncated)
+      Object.assign(patch, { summaryTruncated: true, originalSummaryChars: rawSummary.length });
+    if (factory && factory !== parent.factory) patch.factory = factory;
+    if (producer && producer !== parent.producer) patch.producer = producer;
+    if (Object.keys(patch).length && typeof store.update === "function")
+      return store.update("artifacts", parent.id, patch);
+    return parent;
+  }
   // Cross-name duplicate in the same scope: same bytes, different
   // name/role. Flag it on the record (duplicateOf + integrityWarning)
   // so UI/download/gates never present it as a distinct deliverable.
@@ -96,8 +116,11 @@ export function registerArtifact(store, { name, content = "", summary = "", miss
     version: (parent?.version || 0) + 1, parentId: parent?.id || null,
     sha256: sha,
     bytes: Buffer.byteLength(cleanContent),
+    complete: Boolean(cleanContent) && !truncated,
     ...(truncated ? { truncated: true, originalChars: rawContent.length,
-      truncateWarning: `artifact body truncated at ${ARTIFACT_CONTENT_CAP} characters (original ${rawContent.length}) — stored file is incomplete` } : {}),
+      truncateWarning: `artifact body truncated at ${ARTIFACT_CONTENT_CAP} characters (original ${rawContent.length}) — stored file is incomplete, never serve it as the complete file` } : {}),
+    ...(rawName.length > 200 ? { nameTruncated: true, originalNameChars: rawName.length } : {}),
+    ...(summaryTruncated ? { summaryTruncated: true, originalSummaryChars: rawSummary.length } : {}),
   });
 }
 // Audit fix (2026-12-28): a full HTML/app artifact is thousands of chars —
@@ -129,18 +152,37 @@ export function normalizeArtifactEntry(a) {
   }
   if (a && typeof a === "object") {
     const content = typeof a.content === "string" ? a.content : "";
+    const rawName = typeof a.name === "string" ? a.name.trim() : "";
+    const rawSummary = typeof a.summary === "string" ? a.summary : "";
     return {
-      name: (typeof a.name === "string" && a.name.trim() ? a.name.trim().slice(0, 200) : deriveArtifactName(content)),
+      name: (rawName ? rawName.slice(0, 200) : deriveArtifactName(content)),
+      ...(rawName.length > 200 ? { nameTruncated: true, originalNameChars: rawName.length } : {}),
       content: content || null,
-      summary: typeof a.summary === "string" ? a.summary.slice(0, 500) : "",
+      summary: rawSummary.slice(0, 500),
+      ...(rawSummary.length > 500 ? { summaryTruncated: true, originalSummaryChars: rawSummary.length } : {}),
     };
   }
   return { name: "artifact", content: null, summary: "" };
 }
 export function registerEvidenceArtifacts(store, mission, evidence) {
   const registered = [], normalized = [], refs = [];
-  const entries = (evidence.artifacts || []).slice(0, ARTIFACTS_MAX_ITEMS)
-    .map(normalizeArtifactEntry);
+  const allEntries = Array.isArray(evidence.artifacts) ? evidence.artifacts : [];
+  const entries = allEntries.slice(0, ARTIFACTS_MAX_ITEMS).map(normalizeArtifactEntry);
+  // Overflow past the item cap is explicit, never a silent slice: the
+  // omitted entries are named on the evidence and in integrityWarnings.
+  const overflow = allEntries.slice(ARTIFACTS_MAX_ITEMS);
+  if (overflow.length) {
+    const omittedNames = overflow.map((a) => normalizeArtifactEntry(a).name);
+    evidence.artifactsTruncated = { shown: ARTIFACTS_MAX_ITEMS, total: allEntries.length,
+      omitted: overflow.length, omittedNames };
+    evidence.integrityWarnings = [...(evidence.integrityWarnings || []),
+      `artifacts[] truncated: showing ${ARTIFACTS_MAX_ITEMS} of ${allEntries.length} entries — ${overflow.length} omitted (${omittedNames.join(", ")}); evidence is NOT the complete artifact set`];
+  }
+  for (const entry of entries) {
+    if (entry.nameTruncated || entry.summaryTruncated)
+      evidence.integrityWarnings = [...(evidence.integrityWarnings || []),
+        `${entry.name}: ${entry.nameTruncated ? `name truncated from ${entry.originalNameChars} characters` : ""}${entry.nameTruncated && entry.summaryTruncated ? "; " : ""}${entry.summaryTruncated ? `summary truncated from ${entry.originalSummaryChars} characters` : ""}`];
+  }
   // F5 integrity pass over the batch before anything registers:
   // 1) report-role artifact carrying a page copy / no verdict gets a
   //    real report body built from this evidence;
@@ -182,10 +224,12 @@ export function registerEvidenceArtifacts(store, mission, evidence) {
     });
     registered.push(rec);
     const summary = entry.summary || String(evidence.summary || "").slice(0, 300);
-    refs.push({ id: rec.id, name: rec.name, summary, sha256: rec.sha256, bytes: rec.bytes, version: rec.version });
+    refs.push({ id: rec.id, name: rec.name, summary, sha256: rec.sha256, bytes: rec.bytes, version: rec.version,
+      truncated: Boolean(rec.truncated), complete: Boolean(rec.content) && !rec.truncated,
+      ...(rec.truncated ? { originalChars: rec.originalChars } : {}) });
     if (entry.legacy != null) normalized.push(entry.legacy);
     else {
-      const suffix = ` (sha256:${rec.sha256.slice(0, 16)}…, ${rec.bytes} bytes, artifact:${rec.id})`;
+      const suffix = ` (sha256:${rec.sha256.slice(0, 16)}…, ${rec.bytes} bytes, artifact:${rec.id}${rec.truncated ? `, TRUNCATED — stored prefix only, original ${rec.originalChars} characters, NOT the complete file` : ""})`;
       const head = `${rec.name} — ${summary}`.slice(0, Math.max(0, 500 - suffix.length));
       normalized.push(head + suffix);
     }
@@ -197,11 +241,20 @@ export function registerEvidenceArtifacts(store, mission, evidence) {
   return registered;
 }
 export const publicArtifact = ({ content, ...a }) => {
-  const stub = isSummaryStub({ ...a, content });
+  const stub = isSummaryStub({ ...a, content }) || !String(content || "").trim();
+  const truncated = Boolean(a.truncated);
+  const hasContent = Boolean(content) && !stub;
   return { ...a,
-    hasContent: Boolean(content) && !stub,
+    hasContent,
+    // A truncated stored prefix is never "complete", however it is served.
+    truncated, complete: hasContent && !truncated,
+    ...(truncated ? { originalChars: a.originalChars ?? null,
+      truncateWarning: a.truncateWarning
+        || `artifact body was truncated at registration${a.originalChars ? ` (original ${a.originalChars} characters)` : ""} — stored file is incomplete, not the complete file` } : {}),
     summaryOnly: stub,
     summary: a.summary || (stub && content ? String(content).slice(0, 2000) : a.summary || ""),
+    ...(stub && content && String(content).length > 2000 && !a.summary
+      ? { summaryTruncated: true, originalSummaryChars: String(content).length } : {}),
     bytes: a.bytes ?? Buffer.byteLength(content || "") };
 };
 // Salvage a real HTML document the model emitted outside the artifact

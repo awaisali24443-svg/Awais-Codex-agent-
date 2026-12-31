@@ -1,6 +1,11 @@
 // Mission state machine helpers: statuses, provider-retry ladder, recovery/
 // repair eligibility, planning + lease liveness, transition table.
 import { randomUUID } from "node:crypto";
+// Single fail-closed production check lives in src/config.js
+// (detectProductionEnv: hosted signals + NODE_ENV typo = production).
+// Re-exported here only so existing missions/backend importers keep
+// working — do not re-define it locally (integration-7).
+export { isProductionEnv } from "../../src/config.js";
 
 // BF-01: every runner gets a unique worker id by default; a claim carries
 // a random token + fence (attempt number). After flush+refresh the token
@@ -17,7 +22,6 @@ export const STATUSES = ["queued", "running", "verify", "done", "blocked", "fail
 // effectiveModel!==flash-lite conditions each hid it).
 export const PROVIDER_FAILURE_RE = /Gemini API 503\b|\b503\b[^\n]*(high demand|unavailable|overloaded)|high demand|\bUNAVAILABLE\b|overloaded|timed out|timeout/i;
 export const isProviderFailure = (reason) => PROVIDER_FAILURE_RE.test(String(reason || ""));
-export const isProductionEnv = (env = process.env) => env.VERCEL === "1" || env.NODE_ENV === "production";
 // Bounded provider-retry ladder (2026-12-27 live: Security Flash Lite 503'd
 // again on request 3 and had NO path left). Structured provider failures
 // only (503 / 429-short / timeout, no output): rotate alternate models,

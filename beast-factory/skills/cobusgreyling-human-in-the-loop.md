@@ -1,18 +1,15 @@
 ---
-name: human-in-the-loop
-description: >-
-  Design where, when, and how a human gates, reviews, or rescues an LLM
-  agent — without turning the agent into a button labelled "approve".
-  Use when the user is building an agent that takes irreversible actions
-  or operates in regulated workflows and mentions human-in-the-loop, HITL,
-  approval gate, escalation, review queue, oversight, or asks "when should
-  a human approve this?" / "how do I add review without killing the agent's
-  speed?".
+name: cobusgreyling-human-in-the-loop
+description: Design where, when, and how a human gates, reviews, or rescues an LLM agent — without turning the agent into a button labelled "approve". Use when the user is building an agent that takes irreversible actions or operates in regulated workflows and mentions human-in-the-loop, HITL, approval gate, escalation, review queue, oversight, or asks "when should a human approve this?" / "how do I add review without killing the agent's speed?".
+license: unknown
 tags:
-  - safety
-  - oversight
-  - production
-  - workflow
+- safety
+- oversight
+- production
+- workflow
+metadata:
+  status: canonical
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 # Human-in-the-Loop
@@ -95,17 +92,10 @@ The right tier per action is a function of (a) failure cost, (b) reversibility, 
 
 Human-in-the-loop is the most-cited and least-designed safety control in agent systems. Teams add approval gates after an incident, hit throughput collapse, drop the gates, and ship the next incident. The discipline — tier actions, confidence-gate, design the decision UI, measure approval-quality — converts HITL from "we have a meeting about it" into a working control.
 
-## References
+## Design notes
 
-- `references/action-tiers.md` — auto / notify / confirm / review / override-only — examples per tier and failure cost.
-- `references/decision-ui.md` — what context the human needs in the approval UI, with do/don't sketches.
-- `references/escalation-routing.md` — queue design, ownership, SLAs, default-safe directions.
-
-## Related skills
-
-- HITL is one defense in [[guardrails-and-safety]] and [[prompt-injection-defense]].
-- Irreversible actions live behind HITL — [[tool-failure-handling]], [[tool-use-schema-design]].
-- HITL adds latency — [[latency-budgeting]] must reflect it.
-- HITL adds cost — [[agent-cost-modeling]] should include human-minute pricing.
-- Every approval is a trace event — [[agent-observability]].
-- Confidence gating depends on [[model-routing]] tier behaviour.
+- **Action tiers:** use the five tiers above (auto / notify / confirm / review / override-only); record, per action, its tier and the failure cost that justifies it.
+- **Decision UI:** show what will happen, to what, the amount/scope, why the agent proposes it, and the default-safe outcome on timeout. Do not show raw transcripts or truncated previews as the approval artifact.
+- **Escalation routing:** every confirm/review item lands in a named queue with an owner, an SLA, and a default-safe direction if the SLA expires — never in a chat channel for someone to maybe see.
+- **Cost and latency:** budget human minutes and gate latency explicitly; a gate the workflow cannot afford will be bypassed or rubber-stamped.
+- **Audit:** every approval, rejection, timeout, and override is a logged trace event (who, when, what was shown, what was decided).

@@ -36,7 +36,9 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   // provider-recovery path — never a silent dead-end (2026-12-27: Security
   // 503 sat blocked while pipeline said "verify, then run again").
   const nowMs = typeof opts.now === "function" ? opts.now() : (opts.now ?? Date.now());
-  for (const m of store.all("missions", (x) => x.projectId === projectId && ["blocked", "failed"].includes(x.status))) {
+  // Pipeline missions only: blocked/failed change-request/regression
+  // work is maintenance, never requeued (or held on) by this runner.
+  for (const m of store.all("missions", (x) => x.projectId === projectId && isPipelineMission(x) && ["blocked", "failed"].includes(x.status))) {
     if (providerRetryWaiting(m, { now: nowMs })) {
       // Bounded ladder backoff: honest waiting, not a dead-end verify ask.
       report.steps.push(`waiting: provider retry at ${m.nextRetryAt} [${m.factory}] "${m.title}" (backoff after provider failure, retry ${m.providerRetryCount || 0}, cap ${PROVIDER_RETRY_CAP} total requests)`);
@@ -73,19 +75,23 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   const runFactory = async (factory) => {
     let guard = 0;
     while (guard++ < 50) {
-      const backoff = projectMissions().find((m) => m.factory === factory && providerRetryWaiting(m, { now: nowMs }));
+      // Pipeline missions only in every hold/run decision below: an
+      // unrelated verify/blocked/queued maintenance mission of the same
+      // factory must neither hold the stage nor be run by the pipeline.
+      const stageMissions = () => projectMissions().filter((m) => m.factory === factory && isPipelineMission(m));
+      const backoff = stageMissions().find((m) => providerRetryWaiting(m, { now: nowMs }));
       if (backoff) {
         report.steps.push(`waiting: provider retry at ${backoff.nextRetryAt} [${factory}] "${backoff.title}" (backoff after provider failure)`);
         report.nextAction = `waiting: provider retry at ${backoff.nextRetryAt} [${factory}] — Run pipeline again after that time`;
         return "held";
       }
-      const held = projectMissions().find((m) => m.factory === factory && m.status === "verify");
+      const held = stageMissions().find((m) => m.status === "verify");
       if (held) {
         report.steps.push(`waiting: verify ${factory} mission "${held.title}" (evidence in Verify column — pipeline does not self-certify)`);
         report.nextAction = `Click ✓ Verify & close on [${factory}] "${held.title}" mission card, then ▶ Run pipeline button`;
         return "held";
       }
-      const planning = projectMissions().find((m) => m.factory === factory && m.status === "queued" && m.submission?.state === "planning" && !m.plan);
+      const planning = stageMissions().find((m) => m.status === "queued" && m.submission?.state === "planning" && !m.plan);
       if (planning) {
         const stale = Date.now() - (Date.parse(planning.submission?.at || "") || 0) >= 65000;
         report.steps.push(`waiting: ${factory} mission "${planning.title}" is ${stale ? "stale-planning (planner died) — replan needed, pipeline will not run it unplanned" : "still planning"}`);
@@ -94,20 +100,34 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
           : `Wait for planning [${factory}] "${planning.title}", then Run pipeline again`;
         return "held";
       }
-      const running = projectMissions().find((m) => m.factory === factory && m.status === "running");
+      const running = stageMissions().find((m) => m.status === "running");
       if (running && running.lease?.expiresAt >= Date.now()) {
         report.steps.push(`waiting: ${factory} mission "${running.title}" is running`);
         report.nextAction = `Wait for [${factory}] "${running.title}", then Run pipeline again`;
         return "held";
       }
       if (running) report.steps.push(`reclaiming lease-expired ${factory} mission "${running.title}" (killed runner — resume, no silent hold)`);
+      // Run THAT pipeline mission by id — never "next in factory queue",
+      // which could claim a queued change-request/regression mission.
+      const target = running || stageMissions().find((m) => m.status === "queued");
+      if (!target) return null;
       if (stepBudget <= 0) { report.nextAction = "Click ▶ Run pipeline button for the next mission (step mode)"; return "step"; }
-      const r = running ? await runNext(engine, { ...opts, factory, projectId, missionId: running.id }) : await runNext(engine, { ...opts, factory, projectId }); // ONLY this project's missions; lease-expired = reclaim that one
+      let r;
+      try {
+        r = await runNext(engine, { ...opts, factory, projectId, missionId: target.id });
+      } catch (e) {
+        if (["claim_conflict", "mission_not_queued", "already_running"].includes(e.code)) {
+          report.steps.push(`waiting: ${factory} mission "${target.title}" could not be claimed (${e.message})`);
+          report.nextAction = `Wait for [${factory}] "${target.title}", then Run pipeline again`;
+          return "held";
+        }
+        throw e;
+      }
       if (!r.ok && r.reason === "queue_empty") return null;
       stepBudget--;
       if (!r.ok) {
         report.steps.push(`${factory}: ${r.reason}${r.detail ? " — " + r.detail : ""}`);
-        const blockedNow = store.get("missions", r.mission?.id) || projectMissions().find((m) => m.factory === factory && m.status === "blocked");
+        const blockedNow = store.get("missions", r.mission?.id) || stageMissions().find((m) => m.status === "blocked");
         const clsNow = blockedNow ? classifyWorkerBlocker(store, blockedNow, opts.env || process.env) : null;
         report.nextAction = r.reason === "antigravity_running"
           ? `Antigravity sandbox chal raha hai [${factory}] — thodi dair baad ▶ Run pipeline button dabao`
@@ -131,12 +151,13 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
     }
     return null;
   };
-  const unfinished = (factories) => projectMissions().filter((m) => factories.includes(m.factory) && !["done", "superseded"].includes(m.status));
+  const unfinished = (factories) => projectMissions().filter((m) => factories.includes(m.factory) && isPipelineMission(m) && !["done", "superseded"].includes(m.status));
   const waiting = (msg, next) => { report.steps.push(msg); if (next) report.nextAction = next; return finish(); };
 
   project = advanceStage(store, project, "spec");
   if (await runFactory("architect") === "step") return finish();
-  const arch = projectMissions().find((m) => m.factory === "architect" && m.status !== "superseded" && isPipelineMission(m));
+  const archCandidates = projectMissions().filter((m) => m.factory === "architect" && m.status !== "superseded" && isPipelineMission(m));
+  const arch = archCandidates.find((m) => m.status === "done") || archCandidates[0];
   if (arch?.status !== "done")
     return waiting(`waiting: spec mission is ${arch?.status || "missing"}${arch?.blockedReason ? " — " + arch.blockedReason : ""}`,
       report.nextAction || "Use the ↻ Requeue & run / Repair & requeue button on the spec mission card, then ▶ Run pipeline button");
@@ -167,13 +188,16 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
     else return waiting("waiting: deploy approval", "Click ✓ Approve deploy button, then ▶ Run pipeline button");
   }
   if (await runFactory("deploy") === "step") return finish();
-  const dep = projectMissions().find((m) => m.factory === "deploy" && m.status !== "superseded" && isPipelineMission(m));
+  const depCandidates = projectMissions().filter((m) => m.factory === "deploy" && m.status !== "superseded" && isPipelineMission(m));
+  const dep = depCandidates.find((m) => m.status === "done") || depCandidates[0];
   if (dep?.status !== "done")
     return waiting(`waiting: deploy check is ${dep?.status || "missing"}${dep?.blockedReason ? " — " + dep.blockedReason : ""}`,
       report.nextAction || "Click Repair & requeue on the Deploy mission card (project panel), then ▶ Run pipeline button; after verify, ⬆ Push to GitHub button");
   syncProjectArtifacts(store, projectId);
-  const handover = generateHandover(store, projectId, { persist: true });
+  // Advance BEFORE generating: the bundle reads project.stage, so
+  // generating first labelled the final bundle draft:true.
   project = advanceStage(store, project, "handover");
+  const handover = generateHandover(store, projectId, { persist: true });
   report.steps.push("handover bundle generated");
   report.handover = handover;
   report.nextAction = "Handover bundle tayyar hai — ⬆ Push to GitHub button se push/PR karo, phir Handover bundle button se client ko do";

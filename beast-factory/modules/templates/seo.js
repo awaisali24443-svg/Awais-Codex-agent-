@@ -93,9 +93,26 @@ export function localBusinessJsonLd(facts = {}, category) {
   return ld;
 }
 const put2 = (obj, k, v) => { if (v) obj[k] = v; };
+// JSON.stringify alone is NOT safe inside <script>: a supplied value
+// containing "</script>" (any case/spacing) terminates the element and
+// the rest is parsed as HTML — stored XSS on the generated page.
+// "<!--" can likewise flip the parser into script-data-escaped state.
+// Escape <, >, & as \uXXXX (valid JSON string escapes, so JSON.parse
+// and search engines see the exact original values) and also
+// U+2028/U+2029, which are line terminators if the JSON is ever
+// inlined as JS. Escaping every "<" covers </script>, <script, <!--.
+const JSON_SCRIPT_ESCAPES = {
+  "<": "\\u003c", ">": "\\u003e", "&": "\\u0026",
+  "\u2028": "\\u2028", "\u2029": "\\u2029",
+};
+export function safeJsonForScript(value) {
+  const json = JSON.stringify(value);
+  if (json === undefined) return "null";
+  return json.replace(/[<>&\u2028\u2029]/g, (ch) => JSON_SCRIPT_ESCAPES[ch]);
+}
 export function jsonLdScript(facts = {}, category) {
   const ld = localBusinessJsonLd(facts, category);
-  return ld ? `<script type="application/ld+json">${JSON.stringify(ld)}</script>` : "";
+  return ld ? `<script type="application/ld+json">${safeJsonForScript(ld)}</script>` : "";
 }
 // Publish-time files: only with a real published base URL.
 export function robotsTxt(baseUrl) {

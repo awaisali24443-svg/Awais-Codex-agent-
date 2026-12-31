@@ -103,8 +103,8 @@ test("railway async submit: 202 saved card, server tick plans+runs without tab",
 
 test("UI/server: timeout reconciles, supervisor starts on long-lived process", () => {
   assert.match(appJs, /m\.idempotencyKey === row\.id/);
-  assert.match(appJs, /No Retry needed/);
-  assert.match(appJs, /still working on the server/);
+  assert.match(appJs, /No need to tap again/);
+  assert.match(appJs, /is still working — no tap needed/);
   assert.match(serverJs, /startSupervisor\(\)/);
   assert.match(serverJs, /BEAST_ASYNC_SUBMIT/);
   assert.match(serverJs, /archiveStaleRoots/);

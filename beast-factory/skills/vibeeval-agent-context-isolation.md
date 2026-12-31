@@ -1,7 +1,11 @@
 ---
-name: agent-context-isolation
-description: Agent Context Isolation
+name: vibeeval-agent-context-isolation
+description: Isolate each subagent in its own context so parallel work does not pollute the coordinator. Use when dispatching multiple agents whose intermediate output should stay out of the main context.
+license: unknown
 user-invocable: false
+metadata:
+  status: active
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 # Agent Context Isolation

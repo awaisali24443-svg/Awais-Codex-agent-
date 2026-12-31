@@ -1,24 +1,39 @@
 ---
-name: orchestrator
-description: Meta-router + prompt generator for Claude Code — decides which workflow system (OMC, GSD, ECC, Adversarial Spec, Graphify, MCPs, direct), which tier (L1–L4), which agent, and which pattern to use for any task, and generates ready-to-paste prompts. Use this skill when the user asks "which agent should I use", "what's the right approach for X", "route this task", "give me the prompt", "set up the agents for X", mentions "ralplan", "autopilot", "ralph", "team mode", "ultrawork", "ultraqa", "self-improve", "sciomc", "ccg", references any specialist role (backend architect, security engineer, growth hacker, UX researcher, etc.), or is planning work that would benefit from multi-agent orchestration. Also triggers on `/cortex-log`, `/cortex-learn`, `/cortex-reroute` for self-learning loop operations. For always-on routing behaviour, install the companion `cortex.md` include (see README).
+name: amitvijapur-orchestrator
+description: Meta-router + prompt generator for Claude Code — decides which workflow system (OMC, GSD, ECC, Adversarial Spec, Graphify, MCPs, direct), which tier (L1–L4), which agent, and which pattern to use for any task, and generates ready-to-paste prompts. Use this skill when the user asks "which agent should I use", "what's the right approach for X", "route this task", "give me the prompt", "set up the agents for X", mentions "ralplan", "autopilot", "ralph", "team mode", "ultrawork", "ultraqa", "self-improve", "sciomc", "ccg", references any specialist role (backend architect, security engineer, growth hacker, UX researcher, etc.), or is planning work that would benefit from multi-agent orchestration. External-reference only: the cortex/OMC/GSD/ECC ecosystem it describes is not bundled with this file; use it only to draft prompts for tools the user already has installed and verified.
+license: unknown
+metadata:
+  status: deprecated
+  superseded_by: sickn33-orchestrate
+  license_note: No license/provenance in source file; verify before redistribution.
+  usage: 'external-reference only: depends on absent cortex/OMC/GSD/ECC ecosystem; do not follow autonomous merge defaults.'
 ---
 
 # Orchestrator
 
-Meta-routing layer for Claude Code. Two modes:
+Reference notes for an external Claude Code ecosystem (OMC/GSD/ECC and
+specialist agents) that is **not bundled with this file** — no `cortex.md`
+include, CLI, flowchart, or agent library ships here, and nothing in this
+file installs them. Use it only as a prompt-drafting aid for tools the user
+already has installed and verified; if a named command/agent is not present
+in the user's environment, say so instead of emitting a prompt that assumes
+it. Two ideas are worth borrowing regardless of ecosystem:
 
-1. **Meta-router (always-on).** Install `cortex.md` as a CLAUDE.md include. Before every non-trivial task, Claude classifies → calibrates tier (L1–L4) → picks system → picks agent + pattern → logs the decision. See `cortex.md` for the full routing protocol.
-2. **Prompt generator (on-demand).** Invoke this skill to generate ready-to-paste prompts combining OMC orchestration with 180+ Agency Agents specialists at `~/.claude/agents/` (list with `/agents`).
-
-The meta-router decides *what* to run. The prompt generator writes *how* to run it. Use them together or independently.
+1. **Tier before routing.** Classify each non-trivial task L1–L4 (below)
+   before choosing a pattern; log the decision and rationale where the
+   project keeps its records.
+2. **Prompt generator.** Draft ready-to-paste prompts naming a verified
+   specialist role and pattern, with context pointers and an output path.
 
 **OMC Version:** 4.10.1 | **OMC Agents:** 19 built-in (explore, analyst, planner, architect, debugger, executor, verifier, tracer, security-reviewer, code-reviewer, test-engineer, designer, writer, qa-tester, scientist, document-specialist, git-master, code-simplifier, critic)
 
 ---
 
-## Mode 1 — Meta-router (cortex.md)
+## Mode 1 — Tiering (borrowed from the external meta-router)
 
-The companion `cortex.md` file (shipped in this repo) is the always-on routing layer. Install it once, add `@cortex.md` to your `~/.claude/CLAUDE.md`, and every non-trivial request will be classified, tier-calibrated, and routed before execution.
+Classify and tier-calibrate every non-trivial request before execution. (The
+original always-on router file and its self-learning CLI are external and not
+included; do not reference or install them from here.)
 
 ### Tiers (L1–L4)
 
@@ -29,15 +44,11 @@ The companion `cortex.md` file (shipped in this repo) is the always-on routing l
 | **L3** | Deep | opus | think hard | ralplan | verifier pass |
 | **L4** | Max | opus | ultrathink | ralph / team | full verify loop |
 
-### Self-learning commands
+### Routing log
 
-| Command | Purpose |
-|---------|---------|
-| `/cortex-log` | Show last 20 routes with full reasoning |
-| `/cortex-learn` | Detect repeating patterns, propose shortcuts |
-| `/cortex-reroute "new route"` | Mark last route as corrected |
-
-Routes are logged to `~/.claude/cortex-log.jsonl` via `bin/cortex` (shipped). Patterns surface automatically after ~20 logged routes.
+Keep a plain routing log in the project (date, task, tier, pattern chosen,
+outcome, corrections). Review it periodically for repeating patterns and
+propose shortcuts from evidence — no external command does this for you.
 
 ---
 
@@ -49,11 +60,11 @@ Routes are logged to `~/.claude/cortex-log.jsonl` via `bin/cortex` (shipped). Pa
 |---------|--------|----------|
 | **ralplan** | `ralplan "task"` | Important work needing planning + verify/fix loops. **Default choice.** |
 | **autopilot** | `autopilot: task` | Well-defined, lower-risk tasks. Full lifecycle: spec → plan → execute → QA → validate. |
-| **ralph** | `ralph: task` | Must be bulletproof. PRD-driven, story-by-story, deslop pass, won't stop until verified. |
+| **ralph** | `ralph: task` | Must be bulletproof. PRD-driven, story-by-story, deslop pass, iterates until verified **or its iteration/time cap trips** — always set a cap and a human checkpoint. |
 | **team** | `/team N:executor "task"` | Parallel execution, multiple perspectives. Uses team pipeline: plan → prd → exec → verify → fix. |
 | **ultrawork** | `ulw: task` | Parallel burst execution. Model-tiered agents (haiku/sonnet/opus). No persistence — use ralph for that. |
 | **ultraqa** | `/ultraqa` | QA cycling — test, verify, fix, repeat until goal met. |
-| **self-improve** | `/self-improve` | Autonomous evolutionary code improvement with tournament selection and benchmarks. |
+| **self-improve** | `/self-improve` | Evolutionary code improvement with tournament selection and benchmarks. Cap iterations/cost, and a human reviews and merges any winner — never auto-merge. |
 | **deep-interview** | `/deep-interview` | Requirements unclear. Socratic clarification with ambiguity gating. Run before building. |
 | **sciomc** | `/sciomc` | Parallel scientist agents for comprehensive data analysis. |
 | **ccg** | `/ccg` | Tri-model orchestration: Claude + Codex + Gemini synthesis. |
@@ -304,8 +315,10 @@ Block on critical issues, warn on medium. Save to 'reviews/stripe-audit.md'"
 ```
 /self-improve
 # Interactive setup: point at target repo, define goal (e.g. "reduce backtest latency"),
-# confirm benchmark command (e.g. "python benchmarks/backtester_benchmark.py").
-# Runs autonomously: research → plan → execute → tournament selection → merge winners.
+# confirm benchmark command (e.g. "python benchmarks/backtester_benchmark.py"),
+# and set iteration/cost caps before starting.
+# Runs: research → plan → execute → tournament selection → propose winner.
+# A human reviews the diff and benchmark evidence and merges — never auto-merge.
 # Stops on: target reached, plateau, max iterations, or circuit breaker.
 ```
 
@@ -327,18 +340,11 @@ Cap at 5 cycles. Report any fundamental blockers."
 ```
 
 ### Scripted pipeline (CI/cron)
-Chain steps so each only runs if the previous succeeds:
-```
-# Step 1 — Lint
-ANTHROPIC_API_KEY=$KEY claude --bare -p "Run eslint on src/ and fix auto-fixable issues. Save report to reports/lint-$(date +%F).txt"
-
-# Step 2 — Test (only if lint passed)
-ANTHROPIC_API_KEY=$KEY claude --bare -p "Run full test suite. If any fail, diagnose root cause and append to reports/test-failures-$(date +%F).md"
-
-# Step 3 — Deploy (only if tests passed)
-ANTHROPIC_API_KEY=$KEY claude --bare -p "Deploy to staging and verify health endpoint returns 200. Save log to reports/deploy-$(date +%F).txt"
-```
-Wire these in your CI config (GitHub Actions, GitLab CI) with step dependencies.
+Chain steps so each only runs if the previous succeeds (lint → test →
+deploy). Wire these in your CI config (GitHub Actions, GitLab CI) with step
+dependencies, and inject any API key from the CI secret store at runtime —
+never write a key value, or a key assignment, into a command, script, or
+prompt (shell history and CI logs retain it).
 
 ---
 
@@ -355,6 +361,6 @@ Keep explanations short. The prompts are the deliverable.
 
 ## See Also
 
-- **`cortex.md`** — Meta-router include. Install as `@cortex.md` in your `~/.claude/CLAUDE.md` for always-on routing.
-- **`assets/cortex-flowchart.html`** — Visual reference of all workflow systems and decision shortcuts. Open in a browser.
-- **`bin/cortex`** — Python CLI for the self-learning log (`/cortex-log`, `/cortex-learn`, `/cortex-reroute`).
+Nothing else ships with this file. For orchestration that works with what is
+actually installed, prefer the host's native subagent/workflow tools and the
+canonical orchestration skill in this collection.

@@ -17,8 +17,11 @@ test("fallback: stale cache write never erases missions/history in snapshot file
   const snap = emptyState();
   snap.missions = [{ id: "m-old", title: "old work", status: "done" }];
   snap.runLog = [{ id: "r1", type: "mission.transition" }];
-  writeFileSync(path, JSON.stringify(snap));
   const a = new NeonStore(URL_, { fetchImpl: async () => { throw new Error("down"); }, fallbackPath: path });
+  writeFileSync(path, JSON.stringify(snap));
+  // Snapshot must carry this DB's fingerprint meta or it is unverified
+  // and must not be merged/served (bugfix4-08).
+  writeFileSync(`${path}.meta.json`, JSON.stringify({ dbFingerprint: a.dbFingerprint, unpersisted: true }));
   a.degraded = true;
   a.insert("missions", { factory: "code", title: "new work", status: "queued" });
   a.writeFallback(true);
@@ -32,8 +35,9 @@ test("fallback: local mission created before degradation survives loadFallback m
   const path = tmp();
   const snap = emptyState();
   snap.missions = [{ id: "m-snap", title: "snapshot", status: "verify" }];
-  writeFileSync(path, JSON.stringify(snap));
   const a = new NeonStore(URL_, { fetchImpl: async () => { throw new Error("down"); }, fallbackPath: path });
+  writeFileSync(path, JSON.stringify(snap));
+  writeFileSync(`${path}.meta.json`, JSON.stringify({ dbFingerprint: a.dbFingerprint, unpersisted: true }));
   const local = a.insert("missions", { factory: "code", title: "local first", status: "queued" });
   a.loadFallback();
   assert.ok(a.get("missions", local.id), "local mission lost by fallback replace");

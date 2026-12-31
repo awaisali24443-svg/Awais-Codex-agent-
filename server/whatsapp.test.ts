@@ -507,16 +507,24 @@ describe('whatsapp intake', () => {
   });
 
   it('explains a spent budget instead of starting a task', async () => {
-    await db.query(`INSERT INTO budgets (day, bucket, count) VALUES (CURRENT_DATE, 'whatsapp', $1)`, [
-      config.dailyRunBudget,
-    ]);
+    // The budget day is the UTC date (see budget.ts), not CURRENT_DATE.
+    await db.query(
+      `INSERT INTO budgets (day, bucket, count)
+       VALUES ((now() AT TIME ZONE 'UTC')::date, 'whatsapp', $1)`,
+      [config.dailyRunBudget],
+    );
     platform.queueUpdate(updateEnvelope([textMessage('one too many')], 4));
 
     await poller.pollOnce();
     await waitFor(() => platform.to('/messages').length > 0);
 
     const reply = sentText();
-    assert.match(reply, /Daily whatsapp run budget exhausted/);
+    // Seeding the whatsapp bucket at the cap also exhausts the global
+    // `engine` floor (max of engine row / channel sum), and accept claims
+    // the global bucket first, so the refusal may name either cap. The
+    // claim under test is that the spent budget is explained, not which
+    // of the two caps is named.
+    assert.match(reply, /Daily (whatsapp|engine) run budget exhausted/);
     assert.match(reply, /Resets at/);
 
     // The run row exists only to be closed: it never reaches the engine, so a
@@ -681,7 +689,7 @@ describe('the admin view', () => {
       // Both endpoints read the poller at request time, not at boot: a value
       // frozen at startup would still say "running" long after it died.
       const ready = await (await fetch(`${base}/readyz`)).json();
-      assert.equal(ready.checks.poller, 'running');
+      assert.equal(ready.checks.poller, 'ok' /* public /readyz is generic; detail is on /api/status */);
 
       const status = await fetch(`${base}/api/status`, {
         headers: { 'x-access-key': config.accessKey },
@@ -734,7 +742,9 @@ describe('the client', () => {
     const updates = await client.getUpdates({ offset: 0, timeoutSeconds: 1 });
 
     assert.equal(updates?.agentId, '123456789');
-    assert.equal(updates?.nextOffset, 99);
+    // Exact decimal string, never a JS number: offsets are signed 64-bit
+    // and a number would round past 2^53 (see api.ts Updates.nextOffset).
+    assert.equal(updates?.nextOffset, '99');
     assert.equal(updates?.messages[0]?.id, 'wamid.PARSE');
     assert.equal(updates?.messages[0]?.text, 'hello there');
     assert.equal(updates?.statuses[0]?.status, 'delivered');

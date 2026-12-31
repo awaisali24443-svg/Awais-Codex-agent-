@@ -81,7 +81,7 @@ test("round3-4: clean nav — no sidebar/specialist list, mobile bottom nav + de
   // bottom on phones, sticky centred pill on desktop, no overlay padding.
   assert.ok(!html.includes('id="factoryList"') && !html.includes('id="sidebar"'), "no specialist list/sidebar");
   assert.ok(!js.includes("placeSectionsMenu"), "no menu-placement machinery");
-  for (const label of ["Studio", "Projects", "Settings"])
+  for (const label of ["Work", "Projects", "Settings"])
     assert.ok(html.includes(`<span>${label}</span>`), label);
   assert.ok(css.includes("@media(max-width:859px)") && css.includes("#mobileNav{position:fixed;left:0;right:0;bottom:0"), "mobile bottom nav unchanged");
   assert.ok(css.includes("@media(min-width:860px)") && css.includes("#mobileNav{position:sticky"), "desktop nav sticky pill");
@@ -90,7 +90,7 @@ test("round3-4: clean nav — no sidebar/specialist list, mobile bottom nav + de
 
 test("round3-5: project counts exclude superseded with honest note", () => {
   assert.ok(js.includes('m.status !== "superseded"'), "counts filter superseded");
-  assert.ok(js.includes("superseded duplicate(s) (recorded, not counted)"), "honest UI note");
+  assert.ok(js.includes("superseded duplicate(s) recorded, not counted"), "honest UI note");
 });
 
 test("round3-6: verify-state duplicate superseded — live 6/7 becomes 6/6, handover clean", async () => {

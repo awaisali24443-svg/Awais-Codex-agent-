@@ -10,7 +10,10 @@ export class PostgresPersist extends PostgresQuery {
   // start — quota burn); create/seed only when the row/table is absent.
   loadFromDb() {
     if (!this.loadPromise) {
-      this.loadPromise = this.loadFromDbOnce().finally(() => { this.loadPromise = null; });
+      const run = this.loadFromDbOnce().finally(() => {
+        if (this.loadPromise === run) this.loadPromise = null; // never wipe a newer chained load
+      });
+      this.loadPromise = run;
     }
     return this.loadPromise;
   }
@@ -19,7 +22,12 @@ export class PostgresPersist extends PostgresQuery {
     try {
       rows = await this.query(`SELECT value, version FROM beast_store WHERE key = $1`, [STATE_KEY]);
     } catch (e) {
-      if (!/does not exist|relation/i.test(e.message)) throw e;
+      // Only a genuinely missing beast_store table seeds; a broad
+      // /does not exist|relation/ match masked schema drift (missing
+      // column/function) as an empty store.
+      const missingTable = e?.code === "42P01"
+        || /relation\s+"?beast_store"?\s+does not exist/i.test(String(e?.message || ""));
+      if (!missingTable) throw e;
       rows = [];
     }
     if (!rows.length) {
@@ -43,6 +51,11 @@ export class PostgresPersist extends PostgresQuery {
     this.probeBackoffMs = this.probeMs;
     this.lastRefreshAt = this.now(); this.wroteSinceRefresh = false;
     this.writeFallback(true); // snapshot for a later quota cold start
+    // writeFallback may have merged verified fallback-only edits into
+    // data AFTER dirty was computed above; recompute against remote so
+    // flush/persist land those edits instead of reporting success
+    // while they never reach Postgres.
+    this.dirty = !same(this.data, remote);
   }
 
   ready() {
@@ -71,13 +84,22 @@ export class PostgresPersist extends PostgresQuery {
       if (!force) return this.refreshPromise;
       if (!this.refreshForceQueued) {
         this.refreshForceQueued = true;
-        this.refreshPromise = this.refreshPromise.catch(() => {})
+        const chained = this.refreshPromise.catch(() => {})
           .then(() => this.refreshOnce(true))
-          .finally(() => { this.refreshPromise = null; this.refreshForceQueued = false; });
+          .finally(() => {
+            // Identity-guarded: an unguarded finally wiped a newer
+            // chained refresh promise, allowing parallel refreshes.
+            if (this.refreshPromise === chained) this.refreshPromise = null;
+            this.refreshForceQueued = false;
+          });
+        this.refreshPromise = chained;
       }
       return this.refreshPromise;
     }
-    this.refreshPromise = this.refreshOnce(force).finally(() => { this.refreshPromise = null; });
+    const run = this.refreshOnce(force).finally(() => {
+      if (this.refreshPromise === run) this.refreshPromise = null;
+    });
+    this.refreshPromise = run;
     return this.refreshPromise;
   }
   async refreshOnce(force = false) {
@@ -122,6 +144,9 @@ export class PostgresPersist extends PostgresQuery {
     return run.finally(() => { if (this.persistPromise === run) this.persistPromise = null; });
   }
   async persistOnce() {
+    // A verified snapshot may hold degraded edits from another instance
+    // that this cache has not seen; merge before deciding clean.
+    this.syncFallbackIntoCache();
     if (!this.dirty) return;
     if (this.degraded) {
       if (this.now() < this.nextProbeAt) { this.writeFallback(true); return; }
@@ -191,6 +216,9 @@ export class PostgresPersist extends PostgresQuery {
   async flush() {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     await this.chain;
+    // Fallback-only edits (this or another instance, degraded) must be
+    // merged and marked dirty before flush can claim success.
+    this.syncFallbackIntoCache();
     if (this.degraded && this.now() < this.nextProbeAt) { this.writeFallback(true); return; }
     // T2 live bug: workers/supervisor mutate state continuously; a
     // mutation landing during the awaited write re-set dirty with

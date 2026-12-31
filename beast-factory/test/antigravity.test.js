@@ -158,7 +158,7 @@ test("antigravity: HTTP poll/files routes, login required, UI markers", async ()
   // Clean front: no model/lane picker naming the sandbox agent; the card
   // still offers poll/files with the no-extra-request honesty.
   for (const marker of ["data-poll", "data-files", "Sandbox files",
-    "polling automatically, no extra request spent", "Working in the sandbox", "/poll"])
+    "Check sandbox", "Working in the sandbox — this card updates itself", "/poll"])
     assert.ok(ui.includes(marker), `UI marker missing: ${marker}`);
   assert.ok(!ui.includes("Antigravity sandbox agent"), "no lane/model picker clutter");
 });

@@ -23,8 +23,24 @@ import { migrate } from './migrate.js';
 import { loadConfig } from './config.js';
 import { EventBus } from './events.js';
 import { RunExecutor } from './executor.js';
+import { acceptRun } from './accept.js';
 import { ScriptedEngine, type ScriptStep } from './engine/scripted.js';
 import type { Engine } from './engine/types.js';
+import {
+  ConversationNotFoundError,
+  RunAlreadyTerminalError,
+  RunConflictError,
+  createConversation,
+  createRun,
+  emitEvent,
+  finishRun,
+  getRun,
+  listConversations,
+  listMessages,
+  listRuns,
+  readEvents,
+  setRunStatus,
+} from './runs.js';
 
 const SECRET = 'test-session-secret-that-is-definitely-long-enough';
 const PASSWORD = 'runs-access-key-for-tests-1234';
@@ -57,6 +73,7 @@ let base: string;
 let cookie: string;
 let bus: EventBus;
 let executor: RunExecutor;
+let config: ReturnType<typeof loadConfig>;
 let runCounter = 0;
 
 /**
@@ -89,7 +106,7 @@ before(async () => {
   bus = new EventBus();
   executor = new RunExecutor({ db, bus, engine, snapshotIntervalMs: 25 });
 
-  const config = loadConfig({
+  config = loadConfig({
     NODE_ENV: 'test',
     SESSION_SECRET: SECRET,
     ACCESS_KEY: PASSWORD,
@@ -362,7 +379,7 @@ describe('run lifecycle', () => {
     assert.match(run.errorMessage, /exploded/);
 
     const { body } = await api(`/api/conversations/${run.conversationId}/messages`);
-    assert.equal(body.messages[1].content, 'starting', 'partial output must survive a failure');
+    assert.equal(body.messages[1].content, 'starting ', 'partial output is stored verbatim, untrimmed');
   });
 
   test('a cancelled run keeps its partial answer', async () => {
@@ -489,6 +506,27 @@ describe('live stream', () => {
     assert.equal(bus.subscriberCount(id), 0, 'an abandoned channel would leak memory');
   });
 
+  test('listener cap is a clean 503 before SSE headers, not a hung stream', async () => {
+    const { id } = await runToCompletion('capped stream');
+    // Fill the channel to the bus cap (default 100): the route subscribes
+    // before writeHead, so the RangeError is still a JSON response.
+    const unsubscribes = Array.from({ length: 100 }, () => bus.subscribe(id, () => {}));
+    try {
+      const result = await api(`/api/runs/${id}/stream`);
+      assert.equal(result.status, 503);
+      assert.equal(result.body.error, 'too_many_stream_listeners');
+      assert.match(result.headers.get('content-type') ?? '', /application\/json/);
+    } finally {
+      for (const unsubscribe of unsubscribes) unsubscribe();
+    }
+    assert.equal(bus.subscriberCount(id), 0);
+    // Stream works again once listeners drain; durable replay means the
+    // refused connect lost nothing.
+    const { frames, ended } = await readStream(id);
+    assert.equal(ended, true);
+    assert.ok(frames.some((f) => f.event === 'run.completed'));
+  });
+
   test('an unknown run is a 404, not an empty stream', async () => {
     const result = await api('/api/runs/run_does_not_exist');
     assert.equal(result.status, 404);
@@ -503,7 +541,9 @@ describe('daily budget', () => {
   test('runs are refused once the day is spent, and never reach the engine', async () => {
     // Fill today's web bucket the way a real day of missions would.
     await db.query(
-      `INSERT INTO budgets (day, bucket, count) VALUES (CURRENT_DATE, 'web', 100)
+      // Budget days are UTC days (budget.ts), not session-timezone CURRENT_DATE.
+      `INSERT INTO budgets (day, bucket, count)
+       VALUES ((now() AT TIME ZONE 'UTC')::date, 'web', 100)
        ON CONFLICT (day, bucket) DO UPDATE SET count = 100`,
     );
 
@@ -530,16 +570,60 @@ describe('daily budget', () => {
   test('usage is reported per channel', async () => {
     await runToCompletion('count me', 'chat');
     const { body } = await api('/api/budget');
-    const web = body.buckets.find((b: { bucket: string }) => b.bucket === 'web');
-    assert.equal(web.used, 1);
-    assert.equal(web.remaining, 99);
+    const bucket = (name: string) =>
+      body.buckets.find((b: { bucket: string }) => b.bucket === name);
+    assert.equal(bucket('web').used, 1);
+    assert.equal(bucket('web').remaining, 99);
+    assert.equal(bucket('whatsapp').used, 0);
+    assert.equal(bucket('api').used, 0);
+    // The cap is global as well as per channel (H2): one web run also spends
+    // the shared engine bucket, so untouched channels have 99 left, not 100.
+    // (Under the old per-bucket-only cap this read 100 — a 3x daily cap.)
+    assert.equal(bucket('whatsapp').remaining, 99);
+    assert.equal(bucket('api').remaining, 99);
   });
 
   test('whatsapp missions are counted separately from the web', async () => {
-    await runToCompletion('from whatsapp', 'whatsapp');
+    // A genuine WhatsApp mission enters through acceptRun with kind
+    // 'whatsapp' (the relay's path), never through the web route — see the
+    // spoofing test below.
+    const accepted = await acceptRun(
+      { db, executor, config },
+      { prompt: 'from whatsapp', kind: 'whatsapp' },
+    );
+    assert.equal(accepted.ok, true, JSON.stringify(accepted));
+    if (!accepted.ok) return;
+    assert.equal(accepted.bucket, 'whatsapp');
+    assert.equal(accepted.remaining, 99);
+    await waitFor(async () => {
+      const { body } = await api(`/api/runs/${accepted.run.id}`);
+      return ['completed', 'failed', 'cancelled'].includes(body.run.status) ? body.run : null;
+    });
+
     const { body } = await api('/api/budget');
-    assert.equal(body.buckets.find((b: { bucket: string }) => b.bucket === 'whatsapp').used, 1);
-    assert.equal(body.buckets.find((b: { bucket: string }) => b.bucket === 'web').used, 0);
+    const bucket = (name: string) =>
+      body.buckets.find((b: { bucket: string }) => b.bucket === name);
+    // Channel counts stay separate...
+    assert.equal(bucket('whatsapp').used, 1);
+    assert.equal(bucket('web').used, 0);
+    // ...but the global engine bucket was spent too, so web remaining is
+    // bounded by the shared cap even though web itself used nothing.
+    assert.equal(bucket('whatsapp').remaining, 99);
+    assert.equal(bucket('web').remaining, 99);
+  });
+
+  test('a web caller cannot spend the whatsapp bucket by spoofing kind', async () => {
+    // The web route derives kind from the channel and ignores the body's:
+    // kind:'whatsapp' over HTTP is a chat run charged to web. (This is the
+    // behaviour the old "counted separately" test asserted the opposite of,
+    // via runToCompletion('from whatsapp', 'whatsapp') over HTTP.)
+    const { run } = await runToCompletion('spoof attempt', 'whatsapp');
+    assert.equal(run.kind, 'chat');
+    const { body } = await api('/api/budget');
+    const bucket = (name: string) =>
+      body.buckets.find((b: { bucket: string }) => b.bucket === name);
+    assert.equal(bucket('web').used, 1);
+    assert.equal(bucket('whatsapp').used, 0);
   });
 });
 
@@ -566,6 +650,283 @@ describe('input handling', () => {
     for (const path of ['/api/runs', '/api/runs/active', '/api/budget', '/api/conversations']) {
       const res = await fetch(`${base}${path}`);
       assert.equal(res.status, 401, `${path} must not be public`);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// run state guard (repository level)
+// ---------------------------------------------------------------------------
+
+describe('run state guard', () => {
+  async function terminalEvents(runId: string) {
+    const events = await readEvents(db, runId, 0, 5000);
+    return events.filter((e) => ['run.completed', 'run.failed', 'run.cancelled'].includes(e.type));
+  }
+
+  async function assistantMessages(conversationId: string) {
+    const messages = await listMessages(db, conversationId, 500);
+    return messages.filter((m) => m.role === 'assistant');
+  }
+
+  test('double finish with the same outcome is idempotent and stores the answer verbatim', async () => {
+    const run = await createRun(db, { prompt: 'guard double finish', engine: 'scripted' });
+    const answer = '  indented code\n    more code  ';
+    const seq = await finishRun(db, run.id, {
+      status: 'completed',
+      text: answer,
+      tokensIn: 10,
+      tokensOut: 20,
+      interactionId: 'int_1',
+    });
+    const retrySeq = await finishRun(db, run.id, {
+      status: 'completed',
+      text: 'a different, later answer',
+      tokensIn: null,
+      tokensOut: null,
+    });
+
+    assert.equal(retrySeq, seq, 'retry returns the original terminal event seq');
+    assert.equal((await terminalEvents(run.id)).length, 1, 'no duplicate terminal event');
+    const stored = await assistantMessages(run.conversationId as string);
+    assert.equal(stored.length, 1, 'no duplicate assistant message');
+    assert.equal(stored[0].content, answer, 'leading indentation is content, not trimmed away');
+
+    const rows = await db.query<{ tokens_in: number; tokens_out: number; interaction_id: string }>(
+      'SELECT tokens_in, tokens_out, interaction_id FROM runs WHERE id = $1',
+      [run.id],
+    );
+    assert.equal(rows[0].tokens_in, 10, 'retry must not overwrite tokens with null');
+    assert.equal(rows[0].tokens_out, 20);
+    assert.equal(rows[0].interaction_id, 'int_1');
+  });
+
+  test('a finished run cannot be flipped, resurrected, or re-cancelled', async () => {
+    const run = await createRun(db, { prompt: 'guard terminal flip', engine: 'scripted' });
+    await finishRun(db, run.id, { status: 'completed', text: 'done' });
+
+    await assert.rejects(
+      finishRun(db, run.id, { status: 'cancelled', text: 'too late' }),
+      RunAlreadyTerminalError,
+    );
+    assert.equal(await setRunStatus(db, run.id, 'running'), false, 'no resurrection');
+    assert.equal(await setRunStatus(db, run.id, 'cancelled'), false, 'no flip to cancelled');
+    assert.equal(await setRunStatus(db, run.id, 'completed'), false, 'same status is a no-op');
+
+    const after = await getRun(db, run.id);
+    assert.equal(after?.status, 'completed');
+    assert.equal((await terminalEvents(run.id)).length, 1);
+    assert.equal((await assistantMessages(run.conversationId as string)).length, 1);
+  });
+
+  test('cancel via setRunStatus appends one terminal event; finish then stores the partial answer once', async () => {
+    const run = await createRun(db, { prompt: 'guard orphan cancel', engine: 'scripted' });
+    assert.equal(await setRunStatus(db, run.id, 'running'), true);
+    assert.equal(await setRunStatus(db, run.id, 'queued'), false, 'never backwards to queued');
+    assert.equal(await setRunStatus(db, run.id, 'running'), false, 'already running');
+
+    assert.equal(
+      await setRunStatus(db, run.id, 'cancelled', { errorType: 'orphaned' }),
+      true,
+    );
+    assert.equal(await setRunStatus(db, run.id, 'cancelled'), false);
+
+    // The executor settling afterwards with the same outcome must preserve
+    // the partial answer without a second event or message.
+    const seq = await finishRun(db, run.id, { status: 'cancelled', text: 'partial answer' });
+    const retrySeq = await finishRun(db, run.id, { status: 'cancelled', text: 'partial answer' });
+    assert.equal(retrySeq, seq);
+    const events = await terminalEvents(run.id);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, 'run.cancelled');
+    assert.equal(events[0].seq, seq);
+    const stored = await assistantMessages(run.conversationId as string);
+    assert.equal(stored.length, 1);
+    assert.equal(stored[0].content, 'partial answer');
+  });
+
+  test('concurrent complete-vs-cancel: exactly one terminal outcome is recorded', async () => {
+    const run = await createRun(db, { prompt: 'guard race', engine: 'scripted' });
+    const results = await Promise.allSettled([
+      finishRun(db, run.id, { status: 'completed', text: 'finished' }),
+      finishRun(db, run.id, { status: 'cancelled', text: 'stopped' }),
+    ]);
+    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1);
+    const rejected = results.filter((r) => r.status === 'rejected');
+    assert.equal(rejected.length, 1);
+    assert.ok(
+      (rejected[0] as PromiseRejectedResult).reason instanceof RunAlreadyTerminalError,
+    );
+
+    const after = await getRun(db, run.id);
+    const events = await terminalEvents(run.id);
+    assert.equal(events.length, 1, 'one terminal event');
+    assert.equal(events[0].type, `run.${after?.status}`, 'event and status agree');
+    assert.equal((await assistantMessages(run.conversationId as string)).length, 1);
+  });
+
+  test('concurrent status-cancel vs finish-complete also records exactly one outcome', async () => {
+    const run = await createRun(db, { prompt: 'guard race two', engine: 'scripted' });
+    const [cancelled, finished] = await Promise.allSettled([
+      setRunStatus(db, run.id, 'cancelled'),
+      finishRun(db, run.id, { status: 'completed', text: 'finished' }),
+    ]);
+    const after = await getRun(db, run.id);
+    const events = await terminalEvents(run.id);
+    assert.equal(events.length, 1);
+    assert.equal(events[0].type, `run.${after?.status}`);
+    if (after?.status === 'completed') {
+      assert.equal(finished.status, 'fulfilled');
+      assert.equal(cancelled.status === 'fulfilled' && cancelled.value, false);
+    } else {
+      assert.equal(after?.status, 'cancelled');
+      assert.equal(cancelled.status === 'fulfilled' && cancelled.value, true);
+      assert.equal(finished.status, 'rejected');
+    }
+  });
+
+  test('events cannot be appended behind the terminal event or to unknown runs', async () => {
+    const run = await createRun(db, { prompt: 'guard late event', engine: 'scripted' });
+    await emitEvent(db, run.id, 'log', { message: 'before' });
+    await finishRun(db, run.id, { status: 'completed', text: 'done' });
+    const before = (await readEvents(db, run.id)).length;
+    await assert.rejects(emitEvent(db, run.id, 'log', { message: 'late' }), RunAlreadyTerminalError);
+    assert.equal((await readEvents(db, run.id)).length, before, 'late event was not stored');
+    await assert.rejects(emitEvent(db, 'run_missing', 'log', {}), /Run not found/);
+    await assert.rejects(finishRun(db, 'run_missing', { status: 'failed' }), /Run not found/);
+    assert.equal(await setRunStatus(db, 'run_missing', 'cancelled'), false);
+  });
+
+  test('unknown conversation is a typed error and leaves no orphan rows', async () => {
+    const count = async () =>
+      Number(
+        (await db.query<{ n: string }>('SELECT count(*)::text AS n FROM conversations'))[0].n,
+      );
+    const before = await count();
+    await assert.rejects(
+      createRun(db, { prompt: 'guard unknown convo', engine: 'scripted', conversationId: 'cnv_missing' }),
+      ConversationNotFoundError,
+    );
+    assert.equal(await count(), before, 'no orphan conversation');
+    await assert.rejects(listMessages(db, 'cnv_missing'), ConversationNotFoundError);
+  });
+
+  test('a refused second mission leaves no orphan conversation behind', async () => {
+    const first = await createRun(db, { prompt: 'guard holds slot', engine: 'scripted' });
+    const before = Number(
+      (await db.query<{ n: string }>('SELECT count(*)::text AS n FROM conversations'))[0].n,
+    );
+    await assert.rejects(
+      createRun(db, { prompt: 'guard refused', engine: 'scripted' }),
+      RunConflictError,
+    );
+    const after = Number(
+      (await db.query<{ n: string }>('SELECT count(*)::text AS n FROM conversations'))[0].n,
+    );
+    assert.equal(after, before, 'conflict rolls the auto-created conversation back too');
+    await finishRun(db, first.id, { status: 'completed', text: 'done' });
+  });
+
+  test('finishRun survives a deleted conversation and sanitises token counts', async () => {
+    const run = await createRun(db, { prompt: 'guard deleted convo', engine: 'scripted' });
+    await db.query('DELETE FROM conversations WHERE id = $1', [run.conversationId]);
+    const seq = await finishRun(db, run.id, {
+      status: 'completed',
+      text: 'answer with nowhere to go',
+      tokensIn: Number.NaN,
+      tokensOut: -5,
+    });
+    assert.ok(seq > 0);
+    const after = await getRun(db, run.id);
+    assert.equal(after?.status, 'completed');
+    assert.equal(after?.conversationId, null);
+    const rows = await db.query<{ tokens_in: number | null; tokens_out: number | null }>(
+      'SELECT tokens_in, tokens_out FROM runs WHERE id = $1',
+      [run.id],
+    );
+    assert.equal(rows[0].tokens_in, null, 'NaN tokens become unknown, not a DB error');
+    assert.equal(rows[0].tokens_out, null, 'negative tokens become unknown');
+  });
+
+  test('whitespace-only answer stores no message but still closes the run', async () => {
+    const run = await createRun(db, { prompt: 'guard blank answer', engine: 'scripted' });
+    await finishRun(db, run.id, { status: 'failed', text: '   \n  ', errorType: 'engine_error' });
+    assert.equal((await assistantMessages(run.conversationId as string)).length, 0);
+    assert.equal((await getRun(db, run.id))?.status, 'failed');
+  });
+
+  test('listMessages returns the newest messages in reading order, with sane limits', async () => {
+    const conversationId = await createConversation(db, 'guard newest messages');
+    // Same timestamp for all: order must be deterministic, and the limit must
+    // keep the tail of the thread, not its head.
+    for (const suffix of ['e', 'c', 'a', 'd', 'b']) {
+      await db.query(
+        `INSERT INTO messages (id, conversation_id, run_id, role, content, created_at)
+         VALUES ($1, $2, NULL, 'user', $3, '2026-01-01T00:00:00Z')`,
+        [`msg_guard_${suffix}`, conversationId, `message ${suffix}`],
+      );
+    }
+    const newestTwo = await listMessages(db, conversationId, 2);
+    assert.deepEqual(newestTwo.map((m) => m.content), ['message d', 'message e']);
+    assert.equal((await listMessages(db, conversationId, Number.NaN)).length, 5, 'NaN limit = default');
+    assert.equal((await listMessages(db, conversationId, 2.9)).length, 2, 'float limit truncates');
+    assert.equal((await listMessages(db, conversationId, 0)).length, 1, 'limit clamps to at least 1');
+  });
+
+  test('same-timestamp user message sorts before the assistant reply regardless of ids', async () => {
+    const run = await createRun(db, { prompt: 'guard tie break', engine: 'scripted' });
+    await finishRun(db, run.id, { status: 'completed', text: 'reply' });
+    await db.query(
+      `UPDATE messages SET created_at = '2026-01-01T00:00:00Z',
+              id = CASE WHEN role = 'user' THEN 'msg_guard_zzz' ELSE 'msg_guard_aaa' END
+        WHERE conversation_id = $1`,
+      [run.conversationId],
+    );
+    const messages = await listMessages(db, run.conversationId as string);
+    assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant']);
+  });
+
+  test('conversation titles never split a surrogate pair', async () => {
+    const conversationId = await createConversation(db, '😀'.repeat(80));
+    const rows = await db.query<{ title: string }>(
+      'SELECT title FROM conversations WHERE id = $1',
+      [conversationId],
+    );
+    assert.equal(rows[0].title, '😀'.repeat(72));
+    assert.equal([...rows[0].title].length, 72);
+  });
+
+  test('readEvents tolerates malformed payloads and NaN/float cursors', async () => {
+    const run = await createRun(db, { prompt: 'guard malformed events', engine: 'scripted' });
+    await db.query(
+      `INSERT INTO run_events (run_id, seq, type, payload) VALUES
+         ($1, 1, 'log', '"just a string"'::jsonb),
+         ($1, 2, 'log', '[1,2,3]'::jsonb),
+         ($1, 3, 'log', '{"ok":true}'::jsonb)`,
+      [run.id],
+    );
+    const events = await readEvents(db, run.id, Number.NaN, Number.NaN);
+    assert.deepEqual(events.map((e) => e.payload), [{}, {}, { ok: true }]);
+    assert.equal((await readEvents(db, run.id, 1.9, 1.9)).length, 1, 'float cursor/limit truncate');
+    await finishRun(db, run.id, { status: 'completed', text: 'done' });
+  });
+
+  test('list limits tolerate NaN and conversations order by recent activity', async () => {
+    assert.ok((await listRuns(db, Number.NaN)).length > 0);
+    assert.ok((await listConversations(db, Number.NaN)).length > 0);
+
+    const conversationId = await createConversation(db, 'guard recent activity');
+    await db.query(
+      `UPDATE conversations SET updated_at = now() + interval '1 day' WHERE id = $1`,
+      [conversationId],
+    );
+    try {
+      const [first] = await listConversations(db, 1);
+      assert.equal(first.id, conversationId, 'most recently active conversation first');
+    } finally {
+      await db.query('UPDATE conversations SET updated_at = created_at WHERE id = $1', [
+        conversationId,
+      ]);
     }
   });
 });

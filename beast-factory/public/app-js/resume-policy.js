@@ -43,18 +43,43 @@ export function autoResumePriority(m, missions = [], { now = Date.now(), lastRes
     });
     return (resumeDue || recoveryChild) && since >= 15000 ? 2 : null;
   }
-  const claimWait = orch.steps.some((st) => ["pending", "running"].includes(st.status)
-    && st.childMissionId && ["queued", "blocked", "failed"].includes(childOf(st)?.status));
+  // Terminal children never count as a claim-wait: a blocked/failed
+  // child only resumes when provider recovery is eligible and due
+  // (same rule as the blocked-root branch above); otherwise resuming
+  // the root every poll just burns quota against a stable block.
+  const claimWait = orch.steps.some((st) => {
+    if (!["pending", "running"].includes(st.status) || !st.childMissionId) return false;
+    const c = childOf(st);
+    if (c?.status === "queued") return true;
+    return ["blocked", "failed"].includes(c?.status) && c.recoveryEligible
+      && !(c.nextRetryAt && Date.parse(c.nextRetryAt) > now);
+  });
   if (claimWait) return (!orch.nextResumeAt || Date.parse(orch.nextResumeAt) <= now)
     && since >= 15000 ? 2 : null;
   if (resumeDue && since >= 5000) return 2;
+  // A terminal (blocked/failed, not recovery-due) child on an active
+  // step makes the whole root stable: lease expiry on the root must
+  // not resurrect it every poll. Manual Run is the way out.
+  const terminalChild = orch.steps.some((st) => {
+    if (!["pending", "running"].includes(st.status) || !st.childMissionId) return false;
+    const c = childOf(st);
+    return ["blocked", "failed"].includes(c?.status)
+      && !(c.recoveryEligible && !(c.nextRetryAt && Date.parse(c.nextRetryAt) > now));
+  });
+  if (terminalChild) return null;
   const childPollDue = orch.steps.some((st) => st.status === "running" && st.childMissionId
     && childOf(st)?.status === "running" && leaseExpiredAt(childOf(st) || {}, now));
   if (since < (childPollDue ? 5000 : 15000)) return null;
   if (childPollDue) return 3;
-  const childDone = orch.steps.some((st) => st.status === "running" && st.childMissionId
-    && ["verify", "done", "blocked", "failed"].includes(childOf(st)?.status));
+  // verify/done children need the root to advance; blocked/failed are
+  // terminal for auto-resume (recovery-eligible ones are handled by
+  // claimWait above). A future nextResumeAt is a recorded wait: the
+  // childDone path must not jump it and loop every poll.
+  const childDone = !(orch.nextResumeAt && Date.parse(orch.nextResumeAt) > now)
+    && orch.steps.some((st) => st.status === "running" && st.childMissionId
+      && ["verify", "done"].includes(childOf(st)?.status));
   const liveChild = orch.steps.some((st) => st.status === "running" && st.childMissionId
     && childOf(st)?.status === "running" && !leaseExpiredAt(childOf(st) || {}, now));
-  return (leaseExpiredAt(m, now) || childDone || (m.status !== "running" && !liveChild)) ? 3 : null;
+  const waitFuture = orch.nextResumeAt && Date.parse(orch.nextResumeAt) > now;
+  return (!waitFuture && (leaseExpiredAt(m, now) || childDone || (m.status !== "running" && !liveChild))) ? 3 : null;
 }

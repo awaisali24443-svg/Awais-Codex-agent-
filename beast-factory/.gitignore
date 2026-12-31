@@ -1,3 +1,15 @@
 node_modules/
-data/store.json
-.env
+# Secrets: every .env variant (.env, .env.local, .env.production, ...),
+# except the tracked template. A bare `.env` pattern left the variants
+# committable, so one `git add .` could leak BEAST_ACCESS_KEY/tokens.
+.env*
+!.env.example
+# Runtime state: the JSON store and any backup/tmp snapshot of it.
+# The two skills catalogues are tracked source data, not state.
+data/*.json
+!data/skills.json
+!data/skills_registry.json
+data/*.bak
+data/*.tmp*
+*.log
+.DS_Store

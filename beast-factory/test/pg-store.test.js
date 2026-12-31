@@ -106,7 +106,7 @@ test("pg: unreachable DATABASE_URL fails honestly (ready rejects)", async () => 
 function invoke(app, url, { method = "GET", headers = {}, body = null } = {}) {
   return new Promise((resolve) => {
     const req = new EventEmitter();
-    req.url = url; req.method = method; req.headers = headers;
+    req.url = url; req.method = method; req.headers = body ? { "content-type": "application/json", ...headers } : headers;
     const chunks = [];
     const res = { status: null, writableEnded: false,
       writeHead(code) { this.status = code; },

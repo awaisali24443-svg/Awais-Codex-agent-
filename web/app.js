@@ -52,31 +52,72 @@ const el = {
   topbarTitle: $('topbar-title'),
   statusDot: $('status-dot'),
   toast: $('toast'),
+  srStatus: $('sr-status'),
+  menu: $('btn-menu'),
+  closeDrawerBtn: $('btn-close-drawer'),
   note: $('composer-note'),
 };
+
+const APP_TITLE = el.topbarTitle.textContent.trim() || 'Codex';
 
 const state = {
   conversationId: null,
   runId: null,
   source: null,
+  card: null,
+  lastEventId: 0,
   running: false,
+  submitting: false,
   conversations: [],
   budget: null,
   memory: null,
   settings: null,
 };
 
+/* Generation counters are the race defence: every navigation bumps viewGen,
+   every sign-in/out bumps sessionGen, and any await that resumes under a
+   stale generation drops its result instead of drawing into the wrong
+   conversation — or into a signed-out screen. */
+let viewGen = 0;
+let sessionGen = 0;
+let memoryTimer;
+let suppressSecretRestore = false;
+
+const asArray = (value) => (Array.isArray(value) ? value : []);
+const asText = (value) => (typeof value === 'string' ? value : value == null ? '' : String(value));
+const asNumber = (value, fallback = 0) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+};
+
 /* ------------------------------------------------------------------ api -- */
 
 async function api(path, options = {}) {
-  const res = await fetch(path, {
-    credentials: 'same-origin',
-    headers: { 'content-type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
+  const { headers, signal, skipAuthRedirect, timeoutMs = 60_000, ...rest } = options;
+  // A hung request must not hang the UI with it (login spinner forever).
+  const controller = signal ? null : new AbortController();
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let res;
+  try {
+    res = await fetch(path, {
+      ...rest,
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json', ...(headers || {}) },
+      signal: signal || controller.signal,
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError' && !signal) {
+      throw Object.assign(new Error('The server took too long to answer. Try again.'), { status: 0 });
+    }
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 
   if (res.status === 401) {
-    showLogin();
+    // A failed login attempt is not a session expiry: tearing down here would
+    // wipe the typed key before the hint explaining the failure is read.
+    if (!skipAuthRedirect) showLogin();
     /** @type {Error & { status: number, body?: unknown }} */
     const err = Object.assign(new Error('unauthorized'), { status: 401 });
     throw err;
@@ -99,89 +140,184 @@ async function api(path, options = {}) {
 
 /* --------------------------------------------------------------- screens -- */
 
-function showLogin() {
+/* One teardown for sign-out and session expiry alike: nothing from the old
+   session — thread, history, memory, settings, typed secrets, a live stream,
+   a pending panel reload — may survive into the login screen or the next
+   sign-in. */
+function teardownSession() {
+  sessionGen += 1;
+  viewGen += 1;
+  clearTimeout(memoryTimer);
   closeStream();
+  state.conversationId = null;
+  state.runId = null;
+  state.card = null;
+  state.lastEventId = 0;
+  state.running = false;
+  state.submitting = false;
+  state.conversations = [];
+  state.budget = null;
+  state.memory = null;
+  state.settings = null;
+  el.thread.innerHTML = '';
+  el.convos.innerHTML = '';
+  el.budget.innerHTML = '';
+  el.memoryBody.innerHTML = '';
+  el.settingsBody.innerHTML = '';
+  el.memory.hidden = true;
+  el.settings.hidden = true;
+  el.prompt.value = '';
+  el.topbarTitle.textContent = APP_TITLE;
+  el.statusDot.hidden = true;
+  note('');
+  closeDrawer();
+}
+
+function showLogin() {
+  teardownSession();
   el.app.hidden = true;
   el.login.hidden = false;
   el.loginKey.value = '';
-  setTimeout(() => el.loginKey.focus(), 60);
+  setTimeout(() => { if (!el.login.hidden) el.loginKey.focus(); }, 60);
 }
 
 function showApp() {
+  const focusWasInLogin = el.login.contains(document.activeElement);
   el.login.hidden = true;
   el.app.hidden = false;
+  // After sign-in focus would otherwise be dropped to <body> with the hidden
+  // form; on a cold boot (focus on body) nothing is stolen.
+  if (focusWasInLogin) el.prompt.focus();
 }
 
 /** @type {ReturnType<typeof setTimeout> | undefined} */
 let toastTimer;
+/** @type {ReturnType<typeof setTimeout> | undefined} */
+let toastHideTimer;
+let toastShowing = false;
+const toastQueue = [];
+
+/* Polite announcements for milestones only (run started/complete, loaded).
+   Streaming tokens are deliberately not live: a screen reader re-reading
+   every delta would bury the answer it is trying to deliver. */
+function announce(message) {
+  el.srStatus.textContent = '';
+  requestAnimationFrame(() => { el.srStatus.textContent = message; });
+}
 
 function toast(message, ms = 4200) {
-  el.toast.textContent = message;
+  // Queue rather than replace: a second toast used to silently eat the first
+  // (and the first's hide timer could then hide the second early).
+  if (toastShowing) { toastQueue.push([message, ms]); return; }
+  toastShowing = true;
+  clearTimeout(toastHideTimer);
   el.toast.hidden = false;
+  el.toast.textContent = message;
   requestAnimationFrame(() => el.toast.classList.add('show'));
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => {
     el.toast.classList.remove('show');
-    setTimeout(() => { el.toast.hidden = true; }, 220);
+    toastHideTimer = setTimeout(() => {
+      el.toast.hidden = true;
+      toastShowing = false;
+      const next = toastQueue.shift();
+      if (next) toast(next[0], next[1]);
+    }, 220);
   }, ms);
 }
 
 function note(message) {
-  el.note.textContent = message || '';
+  if (!message) { el.note.hidden = true; el.note.textContent = ''; return; }
+  el.note.hidden = false;
+  el.note.textContent = message;
 }
 
 /* ---------------------------------------------------------------- login --- */
 
 el.loginForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const key = el.loginKey.value.trim();
+  if (el.loginSubmit.disabled) return;
+  // Not trimmed: a key that legitimately begins or ends with a space must be
+  // able to match. Only a truly empty field is a no-op.
+  const key = el.loginKey.value;
   if (!key) return;
 
   el.loginSubmit.disabled = true;
   el.loginSubmit.textContent = 'Checking…';
+  el.loginSubmit.setAttribute('aria-busy', 'true');
   el.loginHint.classList.remove('bad');
+  el.loginKey.removeAttribute('aria-invalid');
 
   try {
-    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ key }) });
-    el.loginHint.textContent = 'Saved on this device. You will not be asked again.';
+    await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ key }), skipAuthRedirect: true });
+    el.loginHint.textContent = 'You’re in. This device will stay signed in.';
     // The key is not kept in localStorage on purpose: the httpOnly cookie is
     // the credential, so a script on this page can never read it back out.
     el.loginKey.value = '';
     await enter();
   } catch (err) {
     el.loginHint.classList.add('bad');
+    el.loginKey.setAttribute('aria-invalid', 'true');
     el.loginHint.textContent =
-      err.status === 401 ? 'That key is not right.' : 'Could not reach the server.';
+      err.status === 401 ? 'That key doesn’t match. Check it and try again.' : 'Can’t reach the server. Check your connection and try again.';
+    el.loginKey.focus();
     el.loginKey.select();
   } finally {
     el.loginSubmit.disabled = false;
+    el.loginSubmit.removeAttribute('aria-busy');
     el.loginSubmit.textContent = 'Continue';
   }
 });
 
+el.loginKey.addEventListener('input', () => el.loginKey.removeAttribute('aria-invalid'));
+
 /* ----------------------------------------------------------------- boot -- */
 
-async function enter() {
-  showApp();
-  renderThread([]);
-  await Promise.allSettled([loadConversations(), loadBudget(), loadMemory(), loadSettings()]);
+let entering = false;
 
+async function enter() {
+  if (entering) return;
+  entering = true;
+  const gen = ++sessionGen;
+  const view = ++viewGen;
   try {
-    const { run } = await api('/api/runs/active');
-    if (run) {
-      state.conversationId = run.conversationId;
-      renderAsk(run.prompt);
-      attach(run.id, 0);
+    showApp();
+    renderThread([]);
+    showHero(false);
+    // Panels load alongside the active-run check, not before it: a slow
+    // settings fetch must not delay reattaching to a live run, and a 401 in
+    // any of them tears the session down (gen check below then stops us).
+    const panels = Promise.allSettled([loadConversations(), loadBudget(), loadMemory(), loadSettings()]);
+
+    let run = null;
+    try {
+      ({ run } = await api('/api/runs/active'));
+    } catch { /* not fatal: just means nothing is running */ }
+    if (gen !== sessionGen || view !== viewGen) return;
+
+    if (run?.id) {
+      state.conversationId = run.conversationId ?? null;
+      showHero(false);
+      el.topbarTitle.textContent =
+        state.conversations.find((c) => c.id === state.conversationId)?.title ?? APP_TITLE;
+      renderAsk(asText(run.prompt));
       setRunning(true);
-      toast('A task is already running — showing it live.');
+      attach(run.id, 0, { startedAt: run.startedAt });
+      renderConversations();
+      toast('A task is already running — here it is, live.');
+      void panels;
       return;
     }
-  } catch { /* not fatal: just means nothing is running */ }
 
-  if (state.conversationId) {
-    await openConversation(state.conversationId);
-  } else {
-    showHero(true);
+    await panels;
+    if (gen !== sessionGen || view !== viewGen) return;
+    if (state.conversationId) {
+      await openConversation(state.conversationId);
+    } else {
+      showHero(true);
+    }
+  } finally {
+    entering = false;
   }
 }
 
@@ -193,11 +329,29 @@ function showHero(on) {
 /* ---------------------------------------------------------- conversations -- */
 
 async function loadConversations() {
+  const gen = sessionGen;
   try {
-    const { conversations } = await api('/api/conversations');
-    state.conversations = conversations;
+    const data = await api('/api/conversations');
+    if (gen !== sessionGen) return;
+    // Validate at the boundary: a malformed payload must not poison state so
+    // that a later .find/.length throws somewhere unrelated.
+    state.conversations = asArray(data?.conversations).filter((c) => c && typeof c === 'object' && c.id != null);
     renderConversations();
-  } catch { /* silent */ }
+  } catch (err) {
+    if (gen !== sessionGen || err?.status === 401) return;
+    if (!state.conversations.length) {
+      el.convos.innerHTML = '';
+      const p = document.createElement('p');
+      p.className = 'empty-note';
+      p.innerHTML = '<span class="empty-title">Couldn’t load tasks</span><span class="empty-hint">Check your connection.</span>';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn';
+      retry.textContent = 'Retry';
+      retry.addEventListener('click', () => loadConversations());
+      el.convos.append(p, retry);
+    }
+  }
 }
 
 function renderConversations() {
@@ -205,21 +359,25 @@ function renderConversations() {
   if (!state.conversations.length) {
     const p = document.createElement('p');
     p.className = 'empty-note';
-    p.textContent = 'No tasks yet.';
+    p.innerHTML = '<span class="empty-title">No tasks yet</span><span class="empty-hint">Your conversations will appear here.</span>';
     el.convos.append(p);
     return;
   }
 
   for (const convo of state.conversations) {
     const button = document.createElement('button');
+    button.type = 'button';
     button.className = 'convo' + (convo.id === state.conversationId ? ' on' : '');
+    if (convo.id === state.conversationId) button.setAttribute('aria-current', 'true');
 
     const title = document.createElement('span');
     title.className = 'convo-title';
-    title.textContent = convo.title;
+    title.textContent = asText(convo.title) || 'Untitled task';
 
     const meta = document.createElement('small');
-    meta.textContent = `${relativeTime(convo.updatedAt)} · ${convo.runCount} run${convo.runCount === 1 ? '' : 's'}`;
+    meta.className = 'convo-meta';
+    const runs = asNumber(convo.runCount);
+    meta.textContent = `${relativeTime(convo.updatedAt)} · ${runs} run${runs === 1 ? '' : 's'}`;
 
     button.append(title, meta);
     button.addEventListener('click', () => {
@@ -230,20 +388,80 @@ function renderConversations() {
   }
 }
 
+/* Navigating away from a live run detaches this screen from it — the run
+   itself keeps going on the server, and reopening its conversation (or
+   reloading) reattaches. What must never happen is the old stream drawing
+   into a detached card and posting its notices into the new conversation. */
+function detachRun() {
+  closeStream();
+  state.card = null;
+  state.runId = null;
+  state.lastEventId = 0;
+  if (state.running) setRunning(false);
+}
+
 async function openConversation(id) {
+  const view = ++viewGen;
+  const gen = sessionGen;
+  const stale = () => view !== viewGen || gen !== sessionGen;
+  detachRun();
   state.conversationId = id;
-  el.topbarTitle.textContent = state.conversations.find((c) => c.id === id)?.title ?? 'Codex';
+  el.topbarTitle.textContent = state.conversations.find((c) => c.id === id)?.title ?? APP_TITLE;
   showHero(false);
   renderThread([]);
+  const loading = renderNotice('Loading conversation…', false, 'info');
+  loading.classList.add('is-loading');
+  loading.setAttribute('aria-busy', 'true');
 
   try {
-    const { messages } = await api(`/api/conversations/${id}/messages`);
-    for (const message of messages) {
-      if (message.role === 'user') renderAsk(message.content);
-      else if (message.role === 'assistant') renderAnswer(message.content);
+    const data = await api(`/api/conversations/${encodeURIComponent(id)}/messages`);
+    if (stale()) return;
+    const messages = asArray(data?.messages).filter((m) => m && typeof m === 'object');
+    loading.remove();
+    if (!messages.length) {
+      const empty = renderNotice('Nothing here yet. Send a task below to begin.', false, 'info');
+      empty.classList.add('is-empty');
     }
-  } catch { /* silent */ }
+    // Files belong to a run, and messages carry their runId, so history shows
+    // the same downloads the live card did instead of losing them on navigate.
+    const anchors = new Map();
+    for (const message of messages) {
+      let node = null;
+      if (message.role === 'user') node = renderAsk(asText(message.content));
+      else if (message.role === 'assistant') node = renderAnswer(asText(message.content));
+      if (node && message.runId) {
+        const prior = anchors.get(message.runId);
+        if (!prior || message.role === 'assistant') anchors.set(message.runId, node);
+      }
+    }
+    for (const [runId, anchor] of anchors) {
+      const files = document.createElement('div');
+      files.className = 'files';
+      anchor.after(files);
+      void loadArtifacts({ runId, files });
+    }
+    announce(`${el.topbarTitle.textContent} loaded.`);
 
+    // A run may still be live in this conversation (we detached on the way
+    // out, or it was started from WhatsApp): reattach rather than showing a
+    // dead transcript with Send enabled into a 409.
+    try {
+      const { run } = await api('/api/runs/active');
+      if (stale()) return;
+      if (run?.id && run.conversationId === id && !state.running) {
+        const lastUser = [...messages].reverse().find((m) => m.role === 'user');
+        if (asText(lastUser?.content) !== asText(run.prompt)) renderAsk(asText(run.prompt));
+        setRunning(true);
+        attach(run.id, 0, { startedAt: run.startedAt });
+      }
+    } catch { /* no live run to reattach to */ }
+  } catch (err) {
+    if (stale() || err?.status === 401) return;
+    loading.remove();
+    renderNotice('Couldn’t load this conversation. Check your connection and try again.', true, 'warn');
+  }
+
+  if (stale()) return;
   renderConversations();
   scrollToEnd(true);
 }
@@ -256,8 +474,11 @@ function renderThread(nodes) {
 }
 
 function renderAsk(text) {
+  el.thread.querySelector('.notice.is-empty')?.remove();
   const node = document.createElement('div');
   node.className = 'ask';
+  node.setAttribute('role', 'article');
+  node.setAttribute('aria-label', 'Your task');
   node.textContent = text;
   el.thread.append(node);
   scrollToEnd();
@@ -267,6 +488,8 @@ function renderAsk(text) {
 function renderAnswer(text) {
   const node = document.createElement('div');
   node.className = 'answer';
+  node.setAttribute('role', 'article');
+  node.setAttribute('aria-label', 'Codex reply');
   node.innerHTML = markdown(text);
   el.thread.append(node);
   scrollToEnd();
@@ -276,32 +499,38 @@ function renderAnswer(text) {
 function renderNotice(text, bad = false, icon = 'info') {
   const node = document.createElement('div');
   node.className = 'notice' + (bad ? ' bad' : '');
-  node.innerHTML = `${iconFor(icon)}<span></span>`;
-  node.querySelector('span').textContent = text;
+  node.setAttribute('role', bad ? 'alert' : 'status');
+  node.innerHTML = `${iconFor(icon)}<span class="notice-text"></span>`;
+  node.querySelector('.notice-text').textContent = text;
   el.thread.append(node);
   scrollToEnd();
   return node;
 }
 
 /* A run in progress is drawn as one card: thinking, then steps, then answer. */
-function createRunCard(runId = null) {
+function createRunCard(runId = null, startedAt = null) {
   const card = document.createElement('div');
   card.className = 'run';
+  card.setAttribute('role', 'article');
+  card.setAttribute('aria-label', 'Task run');
+  card.setAttribute('aria-busy', 'true');
 
   const thinking = document.createElement('details');
   thinking.className = 'thinking';
   thinking.open = true;
   thinking.innerHTML = `
     <summary class="thinking-head">
-      <span class="spinner"></span>
-      <span class="label">Thinking</span>
+      <span class="spinner" aria-hidden="true"></span>
+      <span class="label">Thinking…</span>
       <span class="meta"></span>
-      <svg class="thinking-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+      <svg class="thinking-chevron" aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
     </summary>
     <div class="thinking-body"></div>`;
 
   const steps = document.createElement('div');
   steps.className = 'steps';
+  steps.setAttribute('role', 'list');
+  steps.setAttribute('aria-label', 'Task steps');
 
   const answer = document.createElement('div');
   answer.className = 'answer';
@@ -315,7 +544,8 @@ function createRunCard(runId = null) {
   el.thread.append(card);
   scrollToEnd();
 
-  return {
+  const startedMs = startedAt ? new Date(startedAt).getTime() : NaN;
+  const runCard = {
     card,
     files,
     runId,
@@ -332,27 +562,54 @@ function createRunCard(runId = null) {
     answerText: '',
     answerTail: '',
     stepIndex: new Map(),
+    pendingTools: [],
+    finished: false,
+    thinkingUserToggled: false,
+    drawQueued: false,
+    reattachAttempts: 0,
     elapsed: null,
-    startedAt: Date.now(),
+    // Elapsed is measured from when the run started, not from when this
+    // screen happened to attach to it.
+    startedAt: Number.isFinite(startedMs) ? startedMs : Date.now(),
   };
+  thinking.addEventListener('toggle', () => { runCard.thinkingUserToggled = true; });
+  return runCard;
 }
 
 function drawThinking(card) {
   const text = card.thinkingText + card.thinkingTail;
-  card.thinkingBody.textContent = text;
+  card.thinkingBody.textContent = text || 'Working on it…';
+  card.thinkingBody.classList.toggle('is-placeholder', !text);
   card.thinkingMeta.textContent = card.elapsed ?? `${Math.round(text.length / 4)} tok`;
 }
 
 function drawAnswer(card, streaming) {
   const text = card.answerText + card.answerTail;
-  card.answer.innerHTML = markdown(text) + (streaming ? '<span class="caret"></span>' : '');
+  card.answer.innerHTML = markdown(text) + (streaming ? '<span class="caret" aria-hidden="true"></span>' : '');
+}
+
+/* Deltas can arrive far faster than frames. Coalesce redraws to one per
+   frame instead of re-parsing the whole markdown per token (O(n^2), and it
+   destroys any text selection the reader just made). */
+function scheduleDraw(card) {
+  if (card.drawQueued) return;
+  card.drawQueued = true;
+  requestAnimationFrame(() => {
+    card.drawQueued = false;
+    if (card.finished) return;
+    drawThinking(card);
+    drawAnswer(card, true);
+    scrollToEnd();
+  });
 }
 
 function addStep(card, key, { name, detail = '', icon = 'dot', done = false }) {
   let step = card.stepIndex.get(key);
   if (!step) {
     step = document.createElement('div');
-    step.className = 'step';
+    step.className = 'step is-active';
+    step.setAttribute('role', 'listitem');
+    step.setAttribute('aria-current', 'step');
     step.innerHTML = `
       <div class="step-rail"><span class="step-icon">${iconFor(icon)}</span></div>
       <div class="step-body">
@@ -364,12 +621,21 @@ function addStep(card, key, { name, detail = '', icon = 'dot', done = false }) {
   }
 
   step.querySelector('.step-name').textContent = name;
-  if (detail) {
+  if (detail === null) {
+    const detailNode = step.querySelector('.step-detail');
+    detailNode.hidden = true;
+    detailNode.textContent = '';
+  } else if (detail) {
     const detailNode = step.querySelector('.step-detail');
     detailNode.hidden = false;
     detailNode.textContent = detail;
   }
-  if (done) step.querySelector('.step-icon').innerHTML = iconFor('check');
+  if (done) {
+    step.removeAttribute('aria-current');
+    step.classList.remove('is-active');
+    step.classList.add('is-done');
+    step.querySelector('.step-icon').innerHTML = iconFor('check');
+  }
   scrollToEnd();
   return step;
 }
@@ -393,11 +659,11 @@ const ICONS = {
 
 function iconFor(name) {
   const path = ICONS[name] || ICONS.info;
-  return `<svg viewBox="0 0 24 24">${path}</svg>`;
+  return `<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24">${path}</svg>`;
 }
 
 function iconForTool(name = '') {
-  const n = name.toLowerCase();
+  const n = asText(name).toLowerCase();
   if (/command|shell|exec|run|gradle|npm|build/.test(n)) return 'terminal';
   if (/create_file|edit_file|write|file/.test(n)) return 'file';
   if (/read|list|glob|dir|folder/.test(n)) return 'folder';
@@ -410,55 +676,73 @@ function iconForTool(name = '') {
 
 /* ------------------------------------------------------------ event sink -- */
 
-function handleEvent(card, event, data) {
+function handleEvent(card, event, data, eventId = null) {
+  if (card.finished) return; // replayed terminal/tail events are no-ops
+  if (!data || typeof data !== 'object') data = {};
+  // Durable events carry a server sequence id: keying steps by it makes SSE
+  // replay idempotent. children.length keys duplicated the whole timeline
+  // on every reconnect.
+  const key = (kind) => (eventId ? `${kind}:${eventId}` : `${kind}:${card.stepIndex.size}`);
   switch (event) {
     case 'run.started':
       note('');
       break;
 
     case 'log':
-      addStep(card, `log:${card.steps.children.length}`, {
-        name: data.message || 'step',
+      addStep(card, key('log'), {
+        name: asText(data.message) || 'Working…',
         icon: data.level === 'error' ? 'warn' : data.level === 'warn' ? 'warn' : 'info',
         done: true,
       });
       break;
 
-    case 'tool.call':
-      addStep(card, `tool:${data.name}:${card.steps.children.length}`, {
+    case 'tool.call': {
+      const stepKey = key('tool');
+      if (!card.stepIndex.has(stepKey)) card.pendingTools.push(stepKey);
+      addStep(card, stepKey, {
         name: prettyTool(data.name),
         detail: shortJson(data.args),
         icon: iconForTool(data.name),
       });
       break;
+    }
 
     case 'tool.result': {
-      const last = card.steps.querySelector('.step:last-child .step-icon');
-      if (last) last.innerHTML = iconFor('check');
+      // Match the result to the oldest still-pending call, not to whatever
+      // step happens to be last (a log line used to steal the check mark).
+      const stepKey = card.pendingTools.shift();
+      const step = stepKey ? card.stepIndex.get(stepKey) : null;
+      if (step) {
+        step.querySelector('.step-icon').innerHTML = iconFor('check');
+        step.removeAttribute('aria-current');
+        step.classList.remove('is-active');
+        step.classList.add('is-done');
+      }
       break;
     }
 
     case 'thinking.snapshot':
-      card.thinkingText = data.text || '';
+      card.thinkingText = asText(data.text);
       card.thinkingTail = '';
-      drawThinking(card);
+      scheduleDraw(card);
       break;
 
     case 'thinking.delta':
-      card.thinkingTail += data.chunk || '';
-      if (!card.thinking.open) card.thinking.open = true;
-      drawThinking(card);
+      card.thinkingTail += asText(data.chunk);
+      // Never force the panel back open: if the reader collapsed it while
+      // streaming, that choice stands.
+      scheduleDraw(card);
       break;
 
     case 'text.snapshot':
-      card.answerText = data.text || '';
+      card.answerText = asText(data.text);
       card.answerTail = '';
-      drawAnswer(card, false);
+      scheduleDraw(card);
       break;
 
     case 'text.delta':
-      card.answerTail += data.chunk || '';
-      drawAnswer(card, true);
+      card.answerTail += asText(data.chunk);
+      scheduleDraw(card);
       break;
 
     case 'run.environment':
@@ -473,10 +757,10 @@ function handleEvent(card, event, data) {
       break;
 
     case 'artifact':
-      addStep(card, `artifact:${data.id}`, {
-        name: `Built ${data.name || 'a file'}`,
+      addStep(card, data.id ? `artifact:${data.id}` : key('artifact'), {
+        name: `Created ${asText(data.name) || 'a file'}`,
         detail: data.path ? String(data.path) : '',
-        icon: iconForTool(String(data.name || '')),
+        icon: iconForTool(asText(data.name)),
         done: true,
       });
       break;
@@ -484,9 +768,9 @@ function handleEvent(card, event, data) {
     case 'memory.recall':
       // Only worth a line when something was actually remembered, and phrased
       // so it explains why the answer may sound like it knows you.
-      if (data.recalled > 0) {
+      if (asNumber(data.recalled) > 0) {
         addStep(card, 'memory', {
-          name: `Remembered ${data.recalled} thing${data.recalled === 1 ? '' : 's'} about you`,
+          name: `Recalled ${asNumber(data.recalled)} memor${asNumber(data.recalled) === 1 ? 'y' : 'ies'} about you`,
           icon: 'spark',
           done: true,
         });
@@ -508,28 +792,53 @@ function handleEvent(card, event, data) {
 }
 
 function finishCard(card, outcome, data = {}) {
+  if (card.finished) return;
+  card.finished = true;
+  const isCurrent = state.card === card;
+  if (isCurrent) {
+    closeStream();
+    state.runId = null;
+    state.lastEventId = 0;
+  }
   card.spinner.classList.add('done');
   card.spinner.style.animation = 'none';
   card.spinner.setAttribute('class', 'spinner done');
   card.elapsed = `${((Date.now() - card.startedAt) / 1000).toFixed(1)}s`;
-  card.thinkingLabel.textContent = 'Thinking';
+  card.card.classList.add(`is-${outcome}`);
+  card.card.setAttribute('aria-busy', 'false');
+  if (outcome === 'done') announce('Task complete.');
+  card.thinkingLabel.textContent =
+    outcome === 'failed' ? 'Stopped with an error' : outcome === 'cancelled' ? 'Stopped' : 'Done';
   drawThinking(card);
   drawAnswer(card, false);
-
-  if (outcome === 'failed') {
-    const message = humanError(data.errorType, data.errorMessage);
-    renderNotice(message, true, 'warn');
-  } else if (outcome === 'cancelled') {
-    renderNotice('Stopped. Whatever it produced is kept below.', false, 'info');
+  // Collapse thinking once there is an answer to read — unless the reader
+  // has been toggling it themselves.
+  if (outcome === 'done' && !card.thinkingUserToggled && (card.answerText + card.answerTail).trim()) {
+    card.thinking.open = false;
   }
 
+  // Notices belong to the conversation on screen; a detached card finishing
+  // late must not post into whatever replaced it.
+  if (card.card.isConnected) {
+    if (outcome === 'failed') {
+      renderNotice(humanError(data.errorType, data.errorMessage), true, 'warn');
+    } else if (outcome === 'cancelled') {
+      renderNotice('Stopped. Anything already produced is kept below.', false, 'info');
+    }
+  }
+
+  if (!isCurrent) return;
+  note('');
   setRunning(false);
   loadBudget();
   loadConversations();
   loadArtifacts(card);
   // Extraction runs after the run is closed, so give it a moment to land
   // before asking what was learned — otherwise the list is always one behind.
-  setTimeout(loadMemory, 1_200);
+  // Tracked + generation-checked so sign-out cannot be repopulated by it.
+  const gen = sessionGen;
+  clearTimeout(memoryTimer);
+  memoryTimer = setTimeout(() => { if (gen === sessionGen) loadMemory(); }, 1_200);
 }
 
 /* Files the mission produced. Read from the artifact record, so it works the
@@ -537,43 +846,76 @@ function finishCard(card, outcome, data = {}) {
    whose sandbox has expired still appears, with the reason it cannot be
    fetched rather than a silently broken link. */
 async function loadArtifacts(card) {
-  if (!card.runId) return;
+  if (!card.runId || !card.files) return;
+  const gen = sessionGen;
   try {
-    const { artifacts } = await api(`/api/runs/${card.runId}/artifacts`);
+    const data = await api(`/api/runs/${encodeURIComponent(card.runId)}/artifacts`);
+    if (gen !== sessionGen) return;
+    const artifacts = asArray(data?.artifacts).filter((a) => a && typeof a === 'object');
     card.files.innerHTML = '';
+    if (artifacts.length) {
+      const heading = document.createElement('p');
+      heading.className = 'files-title';
+      heading.textContent = artifacts.length === 1 ? '1 file created' : `${artifacts.length} files created`;
+      card.files.append(heading);
+    }
     for (const artifact of artifacts) card.files.append(artifactChip(artifact));
-  } catch { /* the run is what matters; a missing file list is not fatal */ }
+  } catch (err) {
+    if (gen !== sessionGen || err?.status === 401) return;
+    card.files.innerHTML = '<p class="files-note">Files couldn’t be loaded.</p>';
+  }
 }
 
 function artifactChip(artifact) {
+  const name = asText(artifact.name) || 'download';
+  const size = asNumber(artifact.size, NaN);
   const chip = document.createElement('button');
   chip.className = 'file';
   chip.type = 'button';
-  chip.innerHTML = `${iconFor('package')}<span></span>`;
-  const label = artifact.name + (artifact.size ? ` · ${formatBytes(artifact.size)}` : '');
-  chip.querySelector('span').textContent = label;
+  chip.setAttribute('aria-label', `Download ${name}${size > 0 ? ` (${formatBytes(size)})` : ''}`);
+  chip.innerHTML = `${iconFor('package')}<span class="file-name"></span>${size > 0 ? '<span class="file-size"></span>' : ''}`;
+  chip.querySelector('.file-name').textContent = name;
+  if (size > 0) chip.querySelector('.file-size').textContent = formatBytes(size);
 
   chip.addEventListener('click', async () => {
-    chip.classList.add('busy');
+    if (chip.disabled) return;
+    // Only ever fetch same-origin download URLs the API handed us.
+    let target;
     try {
-      const response = await fetch(artifact.downloadUrl, { credentials: 'same-origin' });
+      target = new URL(asText(artifact.downloadUrl), location.origin);
+    } catch { target = null; }
+    if (!target || target.origin !== location.origin) {
+      toast(`Couldn’t download ${name}. Try again.`);
+      return;
+    }
+    chip.disabled = true; // .busy alone is pointer-events only; Enter repeats
+    chip.classList.add('busy');
+    chip.setAttribute('aria-busy', 'true');
+    try {
+      const response = await fetch(target, { credentials: 'same-origin' });
+      if (response.status === 401) { showLogin(); return; }
       if (!response.ok) {
         const body = await response.json().catch(() => null);
-        toast(body?.message || `Could not fetch ${artifact.name}.`);
+        toast(asText(body?.message) || `Couldn’t download ${name}. Try again.`);
         return;
       }
       const blob = await response.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = artifact.name;
+      link.download = name;
+      document.body.append(link);
       link.click();
-      URL.revokeObjectURL(url);
-      toast(`Downloaded ${artifact.name}`);
+      link.remove();
+      // Revoking synchronously can cancel the download in some browsers.
+      setTimeout(() => URL.revokeObjectURL(url), 4_000);
+      toast(`Downloaded ${name}.`);
     } catch {
       toast('Download failed — check your connection.');
     } finally {
+      chip.disabled = false;
       chip.classList.remove('busy');
+      chip.removeAttribute('aria-busy');
     }
   });
 
@@ -581,24 +923,31 @@ function artifactChip(artifact) {
 }
 
 function formatBytes(bytes) {
-  if (!Number.isFinite(bytes)) return '';
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = n;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) { value /= 1024; unit += 1; }
+  return `${unit === 0 ? value : value.toFixed(1)} ${units[unit]}`;
 }
 
 function humanError(type, message) {
   const known = {
-    quota_exceeded: "Today's agent quota is used up. It resets around noon.",
+    quota_exceeded: 'Today’s agent quota is used up. It resets around noon.',
     rate_limited: 'The agent was busy. Try again in a moment.',
-    auth_failed: 'The API key was rejected. Check GEMINI_API_KEY in Render.',
-    agent_unavailable: 'That agent id no longer exists — Google date-stamps them.',
+    auth_failed: 'The API key was rejected. Check it in Settings.',
+    agent_unavailable: 'That agent is no longer available. Try again.',
     idle_timeout: 'The agent went quiet, so the task was closed to free the slot.',
-    budget_exceeded: "You have used today's runs. It resets at midnight UTC.",
+    budget_exceeded: 'You’ve used today’s runs. They reset at midnight UTC.',
     network_error: 'Lost the connection to the agent.',
-    truncated: 'The agent finished without producing an answer.',
+    truncated: 'The agent finished without an answer. Try asking again.',
   };
-  return known[type] || type ? `${known[type] || type}: ${message || ''}`.trim() : message || 'The task failed.';
+  // Raw server messages can carry env var names, hosts and other internals;
+  // the mapped copy above is what the operator needs.
+  if (known[type]) return known[type];
+  void message;
+  return 'The task failed. Please try again.';
 }
 
 function prettyTool(name = '') {
@@ -622,12 +971,16 @@ function closeStream() {
   }
 }
 
-function attach(runId, after = 0) {
+function attach(runId, after = 0, { card: existingCard = null, startedAt = null } = {}) {
   closeStream();
   state.runId = runId;
+  state.lastEventId = asNumber(after);
 
-  const card = createRunCard(runId);
-  const url = `/api/runs/${runId}/stream${after ? `?after=${after}` : ''}`;
+  const card = existingCard || createRunCard(runId, startedAt);
+  card.runId = runId;
+  state.card = card;
+  announce('Task running.');
+  const url = `/api/runs/${encodeURIComponent(runId)}/stream${after ? `?after=${encodeURIComponent(after)}` : ''}`;
   const source = new EventSource(url, { withCredentials: true });
   state.source = source;
 
@@ -639,9 +992,12 @@ function attach(runId, after = 0) {
   ];
   for (const name of durable) {
     source.addEventListener(name, (message) => {
+      if (state.source !== source) return; // a superseded stream stays silent
       let data = {};
       try { data = JSON.parse(message.data); } catch { /* ignore */ }
-      handleEvent(card, name, data);
+      const seq = Number(message.lastEventId);
+      if (Number.isFinite(seq) && seq > 0) state.lastEventId = Math.max(state.lastEventId, seq);
+      handleEvent(card, name, data, message.lastEventId || null);
     });
   }
 
@@ -656,15 +1012,54 @@ function attach(runId, after = 0) {
   source.addEventListener('end', () => {
     source.close();
     if (state.source === source) state.source = null;
+    // 'end' normally follows a terminal event (card.finished). Without one
+    // the UI would sit on "Working…" forever: reconcile with the server.
+    if (!card.finished && state.card === card) void reconcileRun(card);
   });
 
   source.addEventListener('error', () => {
     // EventSource reconnects on its own and replays from Last-Event-ID, so a
-    // blip is invisible. Only say something if the run is known to be over.
-    if (source.readyState === EventSource.CLOSED && state.running) {
-      note('Connection lost — reopen to catch up. The task keeps running.');
+    // blip is invisible. A CLOSED stream (e.g. 401) never reconnects, so
+    // reconcile: session check first, then the run's real state.
+    if (source.readyState === EventSource.CLOSED && state.running && state.card === card) {
+      if (state.source === source) state.source = null;
+      void reconcileRun(card);
     }
   });
+}
+
+/* The stream died without a terminal event. Ask the server what is true:
+   still running -> reattach to the same card from the last durable event;
+   no longer running -> settle the card so Send comes back; signed out ->
+   api()'s 401 handling shows the login screen. Bounded attempts so a server
+   that ends every stream cannot loop us. */
+async function reconcileRun(card) {
+  if (card.finished || state.card !== card) return;
+  const gen = sessionGen;
+  let run = null;
+  try {
+    ({ run } = await api('/api/runs/active'));
+  } catch (err) {
+    if (err?.status === 401 || gen !== sessionGen) return;
+    note('Connection lost. The task keeps running — reopen to catch up.');
+    return;
+  }
+  if (gen !== sessionGen || card.finished || state.card !== card) return;
+  if (run?.id && run.id === card.runId) {
+    if (card.reattachAttempts >= 3) {
+      note('Connection lost. The task keeps running — reopen to catch up.');
+      setRunning(false);
+      return;
+    }
+    card.reattachAttempts += 1;
+    attach(run.id, state.lastEventId, { card });
+    return;
+  }
+  // The run is over but its terminal event never reached us. The transcript
+  // on the server has the answer; reloading this conversation shows it.
+  finishCard(card, 'cancelled');
+  toast('That task finished while the connection was down.');
+  if (state.conversationId) void openConversation(state.conversationId);
 }
 
 /* ------------------------------------------------------------- composer -- */
@@ -672,13 +1067,16 @@ function attach(runId, after = 0) {
 function setRunning(on) {
   state.running = on;
   el.statusDot.hidden = !on;
-  el.topbarTitle.textContent = on ? 'Working…' : (state.conversations.find((c) => c.id === state.conversationId)?.title ?? 'Codex');
-  el.send.disabled = on || !el.prompt.value.trim();
+  el.statusDot.setAttribute('aria-hidden', 'true');
+  el.send.setAttribute('aria-label', on ? 'Task running' : 'Send task');
+  el.send.title = on ? 'Task running' : 'Send task (Enter)';
+  el.topbarTitle.textContent = on ? 'Working…' : (state.conversations.find((c) => c.id === state.conversationId)?.title ?? APP_TITLE);
+  el.send.disabled = on || state.submitting || !el.prompt.value.trim();
 }
 
 el.prompt.addEventListener('input', () => {
   autoGrow();
-  el.send.disabled = state.running || !el.prompt.value.trim();
+  el.send.disabled = state.running || state.submitting || !el.prompt.value.trim();
 });
 
 el.prompt.addEventListener('keydown', (event) => {
@@ -695,9 +1093,16 @@ function autoGrow() {
 
 for (const chip of /** @type {NodeListOf<HTMLButtonElement>} */ (document.querySelectorAll('.chip'))) {
   chip.addEventListener('click', () => {
+    // A suggestion must never eat a draft already typed, nor force-enable
+    // Send while a task is running.
+    if (el.prompt.value.trim()) {
+      toast('Your draft is kept — clear it first to use a suggestion.');
+      el.prompt.focus();
+      return;
+    }
     el.prompt.value = chip.dataset.fill || '';
     autoGrow();
-    el.send.disabled = false;
+    el.send.disabled = state.running || state.submitting || !el.prompt.value.trim();
     el.prompt.focus();
     el.prompt.setSelectionRange(el.prompt.value.length, el.prompt.value.length);
   });
@@ -706,62 +1111,117 @@ for (const chip of /** @type {NodeListOf<HTMLButtonElement>} */ (document.queryS
 el.composer.addEventListener('submit', async (event) => {
   event.preventDefault();
   const prompt = el.prompt.value.trim();
-  if (!prompt || state.running) return;
+  if (!prompt || state.running || state.submitting) return;
 
-  el.prompt.value = '';
-  autoGrow();
+  // The draft stays in the composer until the server accepts the run: on
+  // 429/500/offline it is still there to retry, not lost behind a bubble.
+  state.submitting = true;
   el.send.disabled = true;
   showHero(false);
-  renderAsk(prompt);
+  const askNode = renderAsk(prompt);
   scrollToEnd(true);
+  const gen = sessionGen;
 
   try {
-    const { run, budget } = await api('/api/runs', {
+    const data = await api('/api/runs', {
       method: 'POST',
       body: JSON.stringify({ prompt, conversationId: state.conversationId }),
     });
-    state.conversationId = run.conversationId;
-    if (budget) note(`${budget.remaining} of ${budget.limit} runs left today`);
+    if (gen !== sessionGen) return;
+    const run = data?.run;
+    if (!run?.id) throw new Error('Couldn’t start the task. Please try again.');
+    if (el.prompt.value.trim() === prompt) { el.prompt.value = ''; autoGrow(); }
+    state.conversationId = run.conversationId ?? state.conversationId;
+    const budget = data.budget;
+    if (budget && Number.isFinite(Number(budget.remaining)) && Number.isFinite(Number(budget.limit))) {
+      note(`${asNumber(budget.remaining)} of ${asNumber(budget.limit)} runs left today`);
+    }
     setRunning(true);
-    attach(run.id, 0);
+    attach(run.id, 0, { startedAt: run.startedAt });
     loadConversations();
     loadBudget();
   } catch (err) {
+    if (gen !== sessionGen || err?.status === 401) return;
     // 409 means something is already running. That is a state, not a failure:
-    // attach to it instead of showing an error.
+    // adopt that run — and its conversation — instead of showing an error.
+    // The rejected prompt's bubble goes: the answer below is not its answer.
     if (err.status === 409 && err.body?.activeRunId) {
-      renderNotice('Another task is still running — showing it instead.', false, 'info');
-      state.conversationId = state.conversationId;
+      askNode.remove();
+      let active = null;
+      try { ({ run: active } = await api('/api/runs/active')); } catch { /* attach by id anyway */ }
+      if (gen !== sessionGen) return;
+      if (active?.conversationId && active.conversationId !== state.conversationId) {
+        viewGen += 1;
+        state.conversationId = active.conversationId;
+        renderThread([]);
+        showHero(false);
+        el.topbarTitle.textContent =
+          state.conversations.find((c) => c.id === state.conversationId)?.title ?? APP_TITLE;
+        if (active.prompt) renderAsk(asText(active.prompt));
+      }
+      renderNotice('Another task is still running, so here it is instead.', false, 'info');
       setRunning(true);
-      attach(err.body.activeRunId, 0);
+      attach(err.body.activeRunId, 0, { startedAt: active?.startedAt });
+      loadConversations();
       return;
     }
+    askNode.remove();
     if (err.status === 429) {
       renderNotice(humanError('budget_exceeded', err.body?.message), true, 'warn');
       return;
     }
-    renderNotice(err.message || 'Could not start the task.', true, 'warn');
+    renderNotice(err.message || 'Couldn’t start the task. Please try again.', true, 'warn');
+  } finally {
+    state.submitting = false;
+    el.send.disabled = state.running || !el.prompt.value.trim();
   }
 });
 
 /* --------------------------------------------------------------- budget -- */
 
 async function loadBudget() {
+  const gen = sessionGen;
   try {
-    const { buckets } = await api('/api/budget');
-    const web = buckets.find((b) => b.bucket === 'web') || buckets[0];
-    state.budget = web;
+    const data = await api('/api/budget');
+    if (gen !== sessionGen) return;
+    const buckets = asArray(data?.buckets).filter((b) => b && typeof b === 'object');
+    state.budget = buckets.find((b) => b.bucket === 'web') || buckets[0] || null;
     renderBudget();
-  } catch { /* silent */ }
+  } catch { /* the panel simply stays as it was */ }
 }
 
 function renderBudget() {
+  el.budget.innerHTML = '';
   if (!state.budget) return;
-  const { used, limit, remaining } = state.budget;
-  const pct = Math.min(100, Math.round((used / limit) * 100));
-  el.budget.innerHTML = `
-    <div>${remaining} of ${limit} runs left today</div>
-    <div class="budget-bar"><div class="budget-fill${remaining <= limit * 0.15 ? ' low' : ''}" style="width:${pct}%"></div></div>`;
+  // Coerce + clamp: API values were interpolated into innerHTML/aria attrs
+  // unescaped, and limit=0 produced NaN% widths.
+  const limit = Math.max(0, asNumber(state.budget.limit));
+  const used = Math.min(limit, Math.max(0, asNumber(state.budget.used)));
+  const remaining = Math.max(0, asNumber(state.budget.remaining, limit - used));
+  const pct = limit > 0 ? Math.min(100, Math.max(0, Math.round((used / limit) * 100))) : 0;
+
+  const label = document.createElement('div');
+  label.className = 'budget-label';
+  const labelText = document.createElement('span');
+  labelText.textContent = 'Runs today';
+  const count = document.createElement('span');
+  count.className = 'budget-count';
+  count.textContent = `${remaining} of ${limit} left`;
+  label.append(labelText, count);
+
+  const bar = document.createElement('div');
+  bar.className = 'budget-bar';
+  bar.setAttribute('role', 'progressbar');
+  bar.setAttribute('aria-label', 'Runs used today');
+  bar.setAttribute('aria-valuemin', '0');
+  bar.setAttribute('aria-valuemax', String(limit));
+  bar.setAttribute('aria-valuenow', String(used));
+  bar.setAttribute('aria-valuetext', `${remaining} of ${limit} runs left`);
+  const fill = document.createElement('div');
+  fill.className = 'budget-fill' + (limit > 0 && remaining <= limit * 0.15 ? ' low' : '');
+  fill.style.width = `${pct}%`;
+  bar.append(fill);
+  el.budget.append(label, bar);
 }
 
 /* ----------------------------------------------------------------- memory -- */
@@ -772,24 +1232,25 @@ function renderBudget() {
    when `enter()` called a renderer that did not exist yet. */
 
 async function loadMemory() {
+  const gen = sessionGen;
   try {
-    state.memory = await api('/api/memory');
+    const data = await api('/api/memory');
+    if (gen !== sessionGen) return;
+    state.memory = data && typeof data === 'object' ? data : null;
     renderMemory();
   } catch { /* the app works without the panel */ }
 }
 
 function profileLine(profile) {
-  if (!profile) return '';
+  if (!profile || typeof profile !== 'object') return '';
   const parts = [];
-  if (profile.name) parts.push(profile.name);
-  if (profile.role) parts.push(profile.role);
-  if (profile.environment) parts.push(`on ${profile.environment}`);
-  if (Array.isArray(profile.preferredFrameworks) && profile.preferredFrameworks.length) {
-    parts.push(profile.preferredFrameworks.join(', '));
-  }
-  if (Array.isArray(profile.customDirectives) && profile.customDirectives.length) {
-    parts.push(profile.customDirectives.join('; '));
-  }
+  if (profile.name) parts.push(asText(profile.name));
+  if (profile.role) parts.push(asText(profile.role));
+  if (profile.environment) parts.push(`on ${asText(profile.environment)}`);
+  const frameworks = asArray(profile.preferredFrameworks).map(asText).filter(Boolean);
+  if (frameworks.length) parts.push(frameworks.join(', '));
+  const directives = asArray(profile.customDirectives).map(asText).filter(Boolean);
+  if (directives.length) parts.push(directives.join('; '));
   return parts.join(' · ');
 }
 
@@ -798,7 +1259,7 @@ function renderMemory() {
   if (!data) return;
 
   const profile = profileLine(data.profile);
-  const items = Array.isArray(data.memories) ? data.memories : [];
+  const items = asArray(data.memories).filter((m) => m && typeof m === 'object');
 
   // Nothing learned yet: an empty "Remembered" section teaches the operator
   // nothing, so it stays out of the way until there is something in it.
@@ -812,17 +1273,17 @@ function renderMemory() {
 
   const rows = [];
   if (profile) {
-    rows.push(`<div class="memory-item"><span class="tag">you</span>${escapeHtml(profile)}</div>`);
+    rows.push(`<div class="memory-item"><span class="tag">you</span><span class="memory-text">${escapeHtml(profile)}</span></div>`);
   }
   for (const item of items.slice(0, 6)) {
     rows.push(
-      `<div class="memory-item"><span class="tag">${escapeHtml(item.category)}</span>${escapeHtml(item.content)}</div>`,
+      `<div class="memory-item"><span class="tag">${escapeHtml(asText(item.category))}</span><span class="memory-text">${escapeHtml(asText(item.content))}</span></div>`,
     );
   }
   if (items.length > 6) {
-    rows.push(`<div class="memory-note">…and ${items.length - 6} more</div>`);
+    rows.push(`<div class="memory-note">And ${items.length - 6} more</div>`);
   }
-  rows.push('<button class="memory-forget" id="memory-forget">Forget everything</button>');
+  rows.push('<button type="button" class="memory-forget" id="memory-forget" aria-label="Forget everything remembered about you">Forget everything</button>');
 
   el.memoryBody.innerHTML = rows.join('');
   el.memoryBody.querySelector('#memory-forget')?.addEventListener('click', forgetEverything);
@@ -831,15 +1292,21 @@ function renderMemory() {
 async function forgetEverything() {
   const button = el.memoryBody.querySelector('#memory-forget');
   if (button?.dataset.busy) return;
-  if (button) { button.dataset.busy = '1'; button.textContent = 'Forgetting…'; }
+  if (!window.confirm('Forget everything remembered about you? This cannot be undone.')) return;
+  if (button) { button.dataset.busy = '1'; button.setAttribute('aria-busy', 'true'); button.textContent = 'Forgetting…'; }
+  const gen = sessionGen;
   try {
-    const { removed } = await api('/api/memory/clear', { method: 'POST' });
+    const data = await api('/api/memory/clear', { method: 'POST' });
+    if (gen !== sessionGen) return;
+    const removed = asNumber(data?.removed);
     state.memory = null;
     el.memory.hidden = true;
+    el.memoryBody.innerHTML = '';
+    el.closeDrawerBtn.focus();
     toast(removed ? `Forgot ${removed} thing${removed === 1 ? '' : 's'}.` : 'Nothing was remembered.');
   } catch (err) {
-    toast(err.message || 'Could not clear what was remembered.');
-    if (button) { button.dataset.busy = ''; button.textContent = 'Forget everything'; }
+    toast(err.message || 'Couldn’t clear memory. Please try again.');
+    if (button) { button.dataset.busy = ''; button.removeAttribute('aria-busy'); button.textContent = 'Forget everything'; }
   }
 }
 
@@ -847,11 +1314,11 @@ async function forgetEverything() {
 
 const SECRET_STATE = {
   stored: (secret) => ({
-    text: `saved here · ${secret.fingerprint}`,
+    text: secret.fingerprint ? `saved here · ${secret.fingerprint}` : 'saved here',
     className: 'ok',
   }),
   environment: (secret) => ({
-    text: `from ${secret.envVar} in the environment`,
+    text: secret.envVar ? `from ${secret.envVar} in the environment` : 'from the environment',
     className: 'ok',
   }),
   missing: () => ({ text: 'not set', className: 'bad' }),
@@ -859,8 +1326,11 @@ const SECRET_STATE = {
 };
 
 async function loadSettings() {
+  const gen = sessionGen;
   try {
-    state.settings = await api('/api/settings');
+    const data = await api('/api/settings');
+    if (gen !== sessionGen) return;
+    state.settings = data && typeof data === 'object' ? data : null;
     renderSettings();
   } catch { /* the app works without the panel */ }
 }
@@ -868,34 +1338,53 @@ async function loadSettings() {
 function renderSettings() {
   const data = state.settings;
   if (!data) return;
-  el.settings.hidden = false;
+  // Validate before unhiding: a malformed payload used to leave an empty
+  // visible Settings panel behind.
+  const settings = asArray(data.settings).filter((x) => x && typeof x === 'object' && x.key != null);
+  const secretsList = asArray(data.secrets).filter((x) => x && typeof x === 'object' && x.name != null);
+  const encryption = data.encryption && typeof data.encryption === 'object' ? data.encryption : {};
+  if (!settings.length && !secretsList.length) { el.settings.hidden = true; return; }
 
-  const saved = data.settings.filter((s) => s.source === 'stored').length;
+  // Preserve an in-progress edit across the re-render (a save elsewhere, a
+  // panel reload): focus, typed value and caret all survive.
+  const active = /** @type {any} */ (document.activeElement);
+  const dirtySetting = active?.classList?.contains('setting-input') && active.value !== active.defaultValue
+    ? { key: active.dataset.setting, value: active.value, start: active.selectionStart, end: active.selectionEnd }
+    : null;
+  const openSecret = suppressSecretRestore ? null : /** @type {any} */ (el.settingsBody.querySelector('.secret-input'));
+  const secretDraft = openSecret
+    ? { name: openSecret.dataset.name, value: openSecret.value, focused: active === openSecret }
+    : null;
+  suppressSecretRestore = false;
+
+  el.settings.hidden = false;
+  const saved = settings.filter((x) => x.source === 'stored').length;
   el.settingsTitle.textContent = saved ? `Settings (${saved})` : 'Settings';
 
-  const rows = data.settings.map((setting) => `
+  const rows = settings.map((setting) => `
     <label class="setting-row">
       <span class="setting-label">
         ${escapeHtml(setting.label)}
-        <em>${setting.source === 'stored' ? 'saved here' : `from ${escapeHtml(setting.envVar)}`}</em>
+        <em class="setting-source">${setting.source === 'stored' ? 'Saved here' : setting.envVar ? `From ${escapeHtml(asText(setting.envVar))}` : 'Default'}</em>
       </span>
-      <input class="setting-input" data-setting="${escapeHtml(setting.key)}"
+      <input class="setting-input" data-setting="${escapeHtml(asText(setting.key))}"
+        aria-label="${escapeHtml(asText(setting.label))}" autocomplete="off" spellcheck="false"
         type="${typeof setting.value === 'number' ? 'number' : 'text'}"
-        value="${escapeHtml(String(setting.value))}" />
+        value="${escapeHtml(asText(setting.value))}" />
     </label>`);
 
-  const secrets = data.secrets.map((secret) => {
+  const secrets = secretsList.map((secret) => {
     const state_ = (SECRET_STATE[secret.source] || SECRET_STATE.missing)(secret);
     return `
-      <div class="secret" data-secret="${escapeHtml(secret.name)}">
+      <div class="secret" data-secret="${escapeHtml(asText(secret.name))}">
         <div class="secret-main">
-          <span class="secret-name">${escapeHtml(secret.label)}</span>
-          <span class="secret-state ${state_.className}">${escapeHtml(state_.text)}</span>
+          <span class="secret-name">${escapeHtml(asText(secret.label))}</span>
+          <span class="secret-state ${state_.className}"><span class="secret-dot" aria-hidden="true"></span>${escapeHtml(state_.text)}</span>
         </div>
         <div class="secret-actions">
-          <button class="primary" data-act="set" data-name="${escapeHtml(secret.name)}">Replace</button>
+          <button type="button" class="btn primary" data-act="set" data-name="${escapeHtml(asText(secret.name))}" aria-label="Replace ${escapeHtml(asText(secret.label))}">Replace</button>
           ${secret.source === 'stored'
-            ? `<button class="danger" data-act="remove" data-name="${escapeHtml(secret.name)}">Remove</button>`
+            ? `<button type="button" class="btn danger" data-act="remove" data-name="${escapeHtml(asText(secret.name))}" aria-label="Remove ${escapeHtml(asText(secret.label))}">Remove</button>`
             : ''}
         </div>
       </div>`;
@@ -911,84 +1400,164 @@ function renderSettings() {
     : whatsapp.state === 'running'
       ? `<p class="setting-note"><b>WhatsApp connected</b>${whatsapp.agentId ? ` as ${escapeHtml(whatsapp.agentId)}` : ''}. Text it a task and it answers here too.</p>`
       : whatsapp.state === 'error'
-        ? `<p class="setting-note bad"><b>WhatsApp cannot connect.</b> ${escapeHtml(whatsapp.lastError || 'The platform refused the key.')} Generate a new API key in WhatsApp → Settings → Agents, and replace it here.</p>`
-        : `<p class="setting-note">${escapeHtml(whatsapp.detail || 'WhatsApp is not connected.')}</p>`;
+        ? `<p class="setting-note bad"><b>WhatsApp cannot connect.</b> ${escapeHtml(asText(whatsapp.lastError) || 'The platform refused the key.')} Generate a new API key in WhatsApp → Settings → Agents, and replace it here.</p>`
+        : `<p class="setting-note">${escapeHtml(asText(whatsapp.detail) || 'WhatsApp is not connected.')}</p>`;
 
-  const encryptionNote = data.encryption.available
-    ? `<p class="setting-note">Keys are encrypted with MASTER_KEY before they are stored, and are never sent back to this screen — only a short fingerprint is.</p>`
-    : `<p class="setting-note bad">${escapeHtml(data.encryption.hint || 'Storing secrets is unavailable.')}</p>`;
+  const encryptionNote = encryption.available
+    ? `<p class="setting-note">Keys are encrypted before they are stored, and are never sent back to this screen — only a short fingerprint is.</p>`
+    : `<p class="setting-note bad">${escapeHtml(asText(encryption.hint) || 'Storing secrets is unavailable.')}</p>`;
 
   el.settingsBody.innerHTML = `${rows.join('')}<p class="setting-note">Changes apply immediately — no redeploy.</p>${secrets.join('')}${whatsappNote}${encryptionNote}`;
 
   for (const input of el.settingsBody.querySelectorAll('.setting-input')) {
     input.addEventListener('change', () => saveSetting(input));
   }
-  el.settingsBody.addEventListener('click', onSettingsClick);
+  // NOTE: the delegated click listener is bound once, outside render —
+  // binding it here stacked a copy per render, so one Replace click fired
+  // N times and stacked N secret-save listeners.
+
+  if (dirtySetting) {
+    const input = el.settingsBody.querySelector(`.setting-input[data-setting="${CSS.escape(dirtySetting.key)}"]`);
+    if (input) {
+      input.value = dirtySetting.value;
+      input.focus();
+      try { input.setSelectionRange(dirtySetting.start, dirtySetting.end); } catch { /* number inputs */ }
+    }
+  }
+  if (secretDraft?.name) {
+    const button = el.settingsBody.querySelector(`button[data-act="set"][data-name="${CSS.escape(secretDraft.name)}"]`);
+    if (button) {
+      askSecret(button, secretDraft.name);
+      const input = el.settingsBody.querySelector('.secret-input');
+      if (input) {
+        input.value = secretDraft.value;
+        if (!secretDraft.focused) input.blur();
+      }
+    }
+  }
 }
 
 async function saveSetting(input) {
+  if (input.disabled) return;
   const key = input.dataset.setting;
   const raw = input.value;
+  const lastSaved = input.dataset.saved ?? input.defaultValue;
+  // Clearing a number field is not "save 0".
+  if (input.type === 'number' && raw.trim() === '') {
+    toast('Enter a number, or leave the current value.');
+    input.value = lastSaved;
+    return;
+  }
   const value = input.type === 'number' ? Number(raw) : raw;
+  if (input.type === 'number' && !Number.isFinite(value)) {
+    toast('That value wasn’t accepted.');
+    input.value = lastSaved;
+    return;
+  }
   input.disabled = true;
+  input.setAttribute('aria-busy', 'true');
+  const gen = sessionGen;
   try {
-    const { value: applied } = await api(`/api/settings/${encodeURIComponent(key)}`, {
+    const data = await api(`/api/settings/${encodeURIComponent(key)}`, {
       method: 'PUT',
       body: JSON.stringify({ value }),
     });
-    toast(`${key === 'dailyRunBudget' ? 'Budget' : 'Setting'} saved: ${applied}`);
+    if (gen !== sessionGen) return;
+    const applied = data?.value;
+    input.dataset.saved = asText(applied ?? value);
+    toast(`${key === 'dailyRunBudget' ? 'Budget' : 'Setting'} saved${applied == null ? '' : `: ${applied}`}`);
     // The budget shown at the top of the drawer must agree with the new limit.
     if (key === 'dailyRunBudget') await loadBudget();
     await loadSettings();
   } catch (err) {
-    toast(err.message || 'That value was refused.');
-    input.value = input.defaultValue;
+    if (gen !== sessionGen) return;
+    toast(err.message || 'That value wasn’t accepted.');
+    input.value = lastSaved; // last saved, not the value at first render
   } finally {
     input.disabled = false;
+    input.removeAttribute('aria-busy');
+    // Saving re-renders the panel, which would drop focus to <body>.
+    const activeNow = /** @type {any} */ (document.activeElement);
+    const focusElsewhere = activeNow && activeNow !== document.body
+      && !(activeNow.classList?.contains('setting-input') && activeNow.dataset.setting === key);
+    if (gen === sessionGen && !focusElsewhere) {
+      el.settingsBody.querySelector(`.setting-input[data-setting="${CSS.escape(key)}"]`)?.focus();
+    }
   }
 }
 
 function onSettingsClick(event) {
   const button = event.target.closest('button[data-act]');
-  if (!button) return;
+  if (!button || button.disabled) return;
   const name = button.dataset.name;
-  if (button.dataset.act === 'remove') void removeSecret(name);
+  if (button.dataset.act === 'remove') void removeSecret(name, button);
   if (button.dataset.act === 'set') askSecret(button, name);
+  // Save/Cancel live in the same delegated handler, reading the live input —
+  // askSecret itself binds nothing to the persistent actions container, so
+  // Replace/Cancel cycles cannot stack listeners that replay stale keys.
+  if (button.dataset.act === 'save' || button.dataset.act === 'cancel') {
+    const actions = button.closest('.secret-actions');
+    const input = actions?.querySelector('.secret-input');
+    if (button.dataset.act === 'save') void saveSecret(name, input?.value ?? '', actions);
+    else {
+      suppressSecretRestore = true;
+      void loadSettings().then(() => focusSecretButton(name));
+    }
+  }
 }
+
+// Bound exactly once for the life of the page.
+el.settingsBody.addEventListener('click', onSettingsClick);
 
 /** The value is entered, sent, and forgotten by this screen — it is never shown again. */
 function askSecret(button, name) {
   const row = button.closest('.secret');
-  const actions = row.querySelector('.secret-actions');
+  const actions = row?.querySelector('.secret-actions');
+  if (!actions) return;
   actions.innerHTML = `
-    <input class="secret-input" type="password" autocomplete="off" spellcheck="false"
-      placeholder="paste the key, then Save" data-name="${escapeHtml(name)}" />
-    <button class="primary" data-act="save">Save</button>
-    <button data-act="cancel">Cancel</button>`;
+    <input class="secret-input" type="password" autocomplete="new-password" spellcheck="false"
+      aria-label="New value for ${escapeHtml(asText(name))}" placeholder="Paste the key" data-name="${escapeHtml(asText(name))}" />
+    <button type="button" class="btn primary" data-act="save" data-name="${escapeHtml(asText(name))}">Save</button>
+    <button type="button" class="btn" data-act="cancel" data-name="${escapeHtml(asText(name))}">Cancel</button>`;
   const input = actions.querySelector('.secret-input');
   input.focus();
-  actions.addEventListener('click', (event) => {
-    const act = event.target.closest('button[data-act]')?.dataset.act;
-    if (act === 'save') void saveSecret(name, input.value);
-    if (act === 'cancel') void loadSettings();
-  });
+  // The input is recreated per edit, so its own listener dies with it.
   input.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') void saveSecret(name, input.value);
+    if (event.key === 'Enter') void saveSecret(name, input.value, actions);
+    if (event.key === 'Escape') {
+      event.stopPropagation(); // cancel the edit, do not close the drawer
+      suppressSecretRestore = true;
+      void loadSettings().then(() => focusSecretButton(name));
+    }
   });
 }
 
-async function saveSecret(name, value) {
+function focusSecretButton(name) {
+  el.settingsBody.querySelector(`button[data-act="set"][data-name="${CSS.escape(name)}"]`)?.focus();
+}
+
+async function saveSecret(name, value, actions = null) {
   if (!value || !value.trim()) {
-    toast('Nothing to save.');
+    toast('Paste a key first.');
     return;
   }
+  if (actions?.dataset.busy) return;
+  const controls = actions ? [...actions.querySelectorAll('button, input')] : [];
+  if (actions) {
+    actions.dataset.busy = '1';
+    for (const control of controls) control.disabled = true;
+  }
+  const gen = sessionGen;
   try {
-    const { secret, whatsapp } = await api(`/api/settings/secrets/${encodeURIComponent(name)}`, {
+    const data = await api(`/api/settings/secrets/${encodeURIComponent(name)}`, {
       method: 'PUT',
       body: JSON.stringify({ value }),
     });
+    if (gen !== sessionGen) return;
+    const secret = data?.secret && typeof data.secret === 'object' ? data.secret : {};
+    const whatsapp = data?.whatsapp;
     // The response is metadata; the value is deliberately not echoed anywhere.
-    toast(`${secret.label} saved (${secret.fingerprint}).`);
+    toast(`${asText(secret.label) || 'Key'} saved${secret.fingerprint ? ` (${secret.fingerprint})` : ''}.`);
     // Saving the WhatsApp key connects (or fails to) immediately — say which,
     // rather than leaving the answer to be discovered by texting it.
     if (name === 'whatsapp_token' && whatsapp) {
@@ -997,41 +1566,99 @@ async function saveSecret(name, value) {
           ? 'WhatsApp connected.'
           : whatsapp.state === 'error'
             ? `WhatsApp refused that key: ${whatsapp.lastError || 'check it and try again'}`
-            : whatsapp.detail || 'WhatsApp is not connected.',
+            : asText(whatsapp.detail) || 'WhatsApp is not connected.',
         6_000,
       );
     }
+    suppressSecretRestore = true; // the saved value must not be restored
     await loadSettings();
+    focusSecretButton(name);
   } catch (err) {
-    toast(err.message || 'Could not store that key.');
+    if (gen !== sessionGen) return;
+    toast(err.message || 'Couldn’t store that key. Please try again.');
+    if (actions) {
+      delete actions.dataset.busy;
+      for (const control of controls) control.disabled = false;
+      actions.querySelector('.secret-input')?.focus();
+    }
   }
 }
 
-async function removeSecret(name) {
+async function removeSecret(name, button = null) {
+  if (button?.disabled) return;
+  if (!window.confirm('Remove this saved key? The environment value, if any, applies again.')) return;
+  if (button) button.disabled = true;
+  const gen = sessionGen;
   try {
     await api(`/api/settings/secrets/${encodeURIComponent(name)}`, { method: 'DELETE' });
+    if (gen !== sessionGen) return;
     toast('Removed. The environment value, if any, applies again.');
+    suppressSecretRestore = true;
     await loadSettings();
+    focusSecretButton(name);
   } catch (err) {
-    toast(err.message || 'Could not remove that key.');
+    if (gen !== sessionGen) return;
+    toast(err.message || 'Couldn’t remove that key. Please try again.');
+    if (button) button.disabled = false;
   }
 }
 
 /* --------------------------------------------------------------- drawer -- */
 
+let drawerReturnFocus = null;
+let scrimTimer;
+
 function openDrawer() {
+  if (el.app.hidden) return; // the drawer must never overlay the login screen
+  clearTimeout(scrimTimer); // a pending close must not hide the scrim under us
+  drawerReturnFocus = document.activeElement;
   el.drawer.classList.add('open');
+  el.drawer.removeAttribute('inert');
+  el.drawer.inert = false;
   el.drawer.setAttribute('aria-hidden', 'false');
+  el.menu.setAttribute('aria-expanded', 'true');
   el.scrim.hidden = false;
   requestAnimationFrame(() => el.scrim.classList.add('show'));
+  el.closeDrawerBtn.focus();
 }
 
 function closeDrawer() {
+  const wasOpen = el.drawer.classList.contains('open');
   el.drawer.classList.remove('open');
+  // inert, not just off-screen: a translated drawer is still tabbable, and
+  // focusable content inside aria-hidden is unreachable-yet-focusable.
+  el.drawer.setAttribute('inert', '');
+  el.drawer.inert = true;
   el.drawer.setAttribute('aria-hidden', 'true');
+  el.menu.setAttribute('aria-expanded', 'false');
   el.scrim.classList.remove('show');
-  setTimeout(() => { el.scrim.hidden = true; }, 240);
+  clearTimeout(scrimTimer);
+  scrimTimer = setTimeout(() => {
+    if (!el.drawer.classList.contains('open')) el.scrim.hidden = true;
+  }, 240);
+  if (wasOpen && drawerReturnFocus?.isConnected && !el.app.hidden) {
+    drawerReturnFocus.focus();
+  }
+  drawerReturnFocus = null;
 }
+
+/* Modal drawer keyboard contract: Escape closes, Tab cycles inside. */
+document.addEventListener('keydown', (event) => {
+  if (!el.drawer.classList.contains('open')) return;
+  if (event.key === 'Escape') { event.preventDefault(); closeDrawer(); return; }
+  if (event.key !== 'Tab') return;
+  const focusable = [...el.drawer.querySelectorAll(
+    'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+  )].filter((node) => !node.closest('[hidden]'));
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault(); last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault(); first.focus();
+  }
+});
 
 $('btn-menu').addEventListener('click', openDrawer);
 
@@ -1051,14 +1678,15 @@ $('btn-close-drawer').addEventListener('click', closeDrawer);
 el.scrim.addEventListener('click', closeDrawer);
 
 function newTask() {
+  viewGen += 1;
   closeDrawer();
-  closeStream();
+  detachRun();
   state.conversationId = null;
-  state.runId = null;
+  note('');
   setRunning(false);
   renderThread([]);
   showHero(true);
-  el.topbarTitle.textContent = 'Codex';
+  el.topbarTitle.textContent = APP_TITLE;
   el.prompt.focus();
   renderConversations();
 }
@@ -1066,10 +1694,25 @@ function newTask() {
 $('btn-new').addEventListener('click', newTask);
 $('btn-new-2').addEventListener('click', newTask);
 
-$('btn-signout').addEventListener('click', async () => {
-  try { await api('/api/auth/logout', { method: 'POST' }); } catch { /* ignore */ }
-  closeDrawer();
+$('btn-signout').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  if (button.disabled) return;
+  button.disabled = true;
+  let serverOk = true;
+  try {
+    await api('/api/auth/logout', { method: 'POST', skipAuthRedirect: true });
+  } catch (err) {
+    serverOk = err?.status === 401; // already signed out server-side is fine
+  } finally {
+    button.disabled = false;
+  }
   showLogin();
+  // Local state is wiped either way, but if the server never heard the
+  // logout the cookie may still be valid on reload — say so, don't pretend.
+  if (!serverOk) {
+    el.loginHint.classList.add('bad');
+    el.loginHint.textContent = 'Signed out on this screen, but the server didn’t confirm. Reload to check you are really signed out.';
+  }
 });
 
 /* ---------------------------------------------------------------- scroll -- */
@@ -1080,25 +1723,48 @@ el.stream.addEventListener('scroll', () => {
   pinned = distance < 90;
 }, { passive: true });
 
+let scrollQueued = false;
 function scrollToEnd(force = false) {
   if (!force && !pinned) return;
-  requestAnimationFrame(() => { el.stream.scrollTop = el.stream.scrollHeight; });
+  if (force) pinned = true;
+  if (scrollQueued) return;
+  scrollQueued = true;
+  requestAnimationFrame(() => {
+    scrollQueued = false;
+    // Instant, not the CSS smooth behaviour: an animated scroll lags the
+    // stream, the distance-from-bottom crosses the pin threshold, and
+    // auto-follow silently switches itself off mid-answer.
+    try {
+      el.stream.scrollTo({ top: el.stream.scrollHeight, behavior: 'instant' });
+    } catch {
+      el.stream.scrollTop = el.stream.scrollHeight;
+    }
+  });
 }
 
 /* -------------------------------------------------------------- markdown -- */
 
 function escapeHtml(text) {
-  return String(text)
+  return asText(text)
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function inline(text) {
-  return text
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
+  // Code spans are lifted out first so emphasis/link transforms cannot
+  // mangle their contents (or an href), then put back verbatim.
+  const codeSpans = [];
+  let out = text.replace(/`([^`]+)`/g, (_, code) => {
+    codeSpans.push(code);
+    return '\u0000' + (codeSpans.length - 1) + '\u0000';
+  });
+  out = out
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    // One level of balanced parens in the URL (Wikipedia-style links).
+    .replace(/\[([^\]]+)\]\((https?:(?:[^()\s]|\([^()\s]*\))+)\)/g,
+      '<a class="md-link" href="$2" target="_blank" rel="noopener noreferrer" title="Opens in a new tab">$1</a>');
+  return out.replace(/\u0000(\d+)\u0000/g, (_, i) => '<code>' + codeSpans[Number(i)] + '</code>');
 }
 
 /**
@@ -1115,32 +1781,80 @@ function markdown(source) {
   parts.forEach((part, index) => {
     if (index % 2 === 1) {
       const body = part.replace(/^[a-zA-Z0-9+-]*\n/, '').replace(/\n$/, '');
-      html += `<pre><code>${body}</code></pre>`;
+      html += `<pre class="code-block"><code>${body}</code></pre>`;
       return;
     }
 
-    const blocks = part.split(/\n{2,}/);
-    for (const block of blocks) {
-      const trimmed = block.trim();
-      if (!trimmed) continue;
+    // Line-based blocks: a heading followed by a paragraph, or a list
+    // followed by prose, must not collapse into one giant heading/paragraph.
+    const lines = part.split('\n');
+    let i = 0;
+    const isBlank = (l) => !l.trim();
+    while (i < lines.length) {
+      const line = lines[i];
+      if (isBlank(line)) { i += 1; continue; }
+      const trimmed = line.trim();
 
-      if (/^#{1,3}\s/.test(trimmed)) {
-        const level = trimmed.match(/^#+/)[0].length;
-        html += `<h${level}>${inline(trimmed.replace(/^#+\s*/, ''))}</h${level}>`;
+      const heading = trimmed.match(/^(#{1,3})\s+(.*)$/);
+      if (heading) {
+        const level = heading[1].length;
+        html += `<h${level}>${inline(heading[2])}</h${level}>`;
+        i += 1;
+        continue;
+      }
+      if (/^(-{3,}|\*{3,})$/.test(trimmed)) { html += '<hr class="md-rule" />'; i += 1; continue; }
+
+      if (trimmed.startsWith('&gt;')) {
+        const quote = [];
+        while (i < lines.length && lines[i].trim().startsWith('&gt;')) {
+          quote.push(lines[i].trim().replace(/^&gt;\s?/, ''));
+          i += 1;
+        }
+        html += `<blockquote class="md-quote">${inline(quote.join('\n')).replace(/\n/g, '<br />')}</blockquote>`;
         continue;
       }
 
-      const lines = trimmed.split('\n');
-      if (lines.every((l) => /^\s*[-*+]\s+/.test(l))) {
-        html += `<ul>${lines.map((l) => `<li>${inline(l.replace(/^\s*[-*+]\s+/, ''))}</li>`).join('')}</ul>`;
-        continue;
-      }
-      if (lines.every((l) => /^\s*\d+[.)]\s+/.test(l))) {
-        html += `<ol>${lines.map((l) => `<li>${inline(l.replace(/^\s*\d+[.)]\s+/, ''))}</li>`).join('')}</ol>`;
+      // Pipe table: header row, --- separator row, body rows.
+      if (trimmed.includes('|') && i + 1 < lines.length
+          && /^\s*\|?[\s:|-]+\|?\s*$/.test(lines[i + 1]) && lines[i + 1].includes('-')) {
+        const cells = (row) => row.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+        const head = cells(trimmed);
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length && lines[i].includes('|') && !isBlank(lines[i])) {
+          bodyRows.push(cells(lines[i]));
+          i += 1;
+        }
+        html += '<table class="md-table"><thead><tr>'
+          + head.map((c) => `<th>${inline(c)}</th>`).join('')
+          + '</tr></thead><tbody>'
+          + bodyRows.map((row) => `<tr>${head.map((_, c) => `<td>${inline(row[c] ?? '')}</td>`).join('')}</tr>`).join('')
+          + '</tbody></table>';
         continue;
       }
 
-      html += `<p>${inline(trimmed).replace(/\n/g, '<br />')}</p>`;
+      if (/^\s*[-*+]\s+/.test(line) || /^\s*\d+[.)]\s+/.test(line)) {
+        const ordered = /^\s*\d+[.)]\s+/.test(line);
+        const itemRe = ordered ? /^\s*\d+[.)]\s+/ : /^\s*[-*+]\s+/;
+        const items = [];
+        while (i < lines.length && itemRe.test(lines[i])) {
+          items.push(lines[i].replace(itemRe, ''));
+          i += 1;
+        }
+        const tag = ordered ? 'ol' : 'ul';
+        html += `<${tag}>${items.map((item) => `<li>${inline(item)}</li>`).join('')}</${tag}>`;
+        continue;
+      }
+
+      const para = [];
+      while (i < lines.length && !isBlank(lines[i])
+          && !/^(#{1,3})\s+/.test(lines[i].trim())
+          && !/^\s*[-*+]\s+/.test(lines[i]) && !/^\s*\d+[.)]\s+/.test(lines[i])
+          && !lines[i].trim().startsWith('&gt;')) {
+        para.push(lines[i].trim());
+        i += 1;
+      }
+      if (para.length) html += `<p>${inline(para.join('\n')).replace(/\n/g, '<br />')}</p>`;
     }
   });
 
@@ -1150,6 +1864,9 @@ function markdown(source) {
 function relativeTime(iso) {
   const then = new Date(iso).getTime();
   if (!Number.isFinite(then)) return '';
+  if (then - Date.now() > 60_000) {
+    return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
   const seconds = Math.max(0, Math.round((Date.now() - then) / 1000));
   if (seconds < 60) return 'just now';
   const minutes = Math.round(seconds / 60);
@@ -1170,9 +1887,10 @@ function relativeTime(iso) {
 function registerWorker() {
   if (!('serviceWorker' in navigator)) return;
   if (location.protocol !== 'https:' && location.hostname !== 'localhost') return;
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => { /* not fatal */ });
-  });
+  const register = () => navigator.serviceWorker.register('/sw.js').catch(() => { /* not fatal */ });
+  // 'load' may already have fired by the time this module runs.
+  if (document.readyState === 'complete') register();
+  else window.addEventListener('load', register);
 }
 
 /* ------------------------------------------------------------------ go --- */
@@ -1180,11 +1898,28 @@ function registerWorker() {
 (async function start() {
   registerWorker();
   try {
-    await api('/api/auth/session');
+    await api('/api/auth/session', { skipAuthRedirect: true });
     await enter();
-  } catch {
+  } catch (err) {
     showLogin();
+    // Offline/500 at boot is not "wrong key": say which it is.
+    if (err?.status !== 401) {
+      el.loginHint.classList.add('bad');
+      el.loginHint.textContent = 'Can’t reach the server. Check your connection and reload.';
+    }
   }
 })();
 
 window.addEventListener('pagehide', closeStream);
+
+/* bfcache restore / phone waking up: pagehide closed the stream, so a run
+   that was live must reattach to the same card instead of sitting on
+   "Working…" with Send disabled forever. */
+function reattachIfNeeded() {
+  if (el.app.hidden || !state.running || state.source || !state.card || state.card.finished) return;
+  attach(state.card.runId, state.lastEventId, { card: state.card });
+}
+window.addEventListener('pageshow', (event) => { if (event.persisted) reattachIfNeeded(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') reattachIfNeeded();
+});

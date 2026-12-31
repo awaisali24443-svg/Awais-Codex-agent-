@@ -187,10 +187,9 @@ describe('crypto: AES-256-GCM', () => {
   });
 
   test('masking keeps a hint and hides the rest', () => {
+    // No prefix/suffix/length hint at all (bugverify-01 M23).
     assert.equal(maskSecret('short'), '****');
-    const masked = maskSecret('abcdefghijklmnop');
-    assert.equal(masked.includes('ijkl'), false);
-    assert.match(masked, /^abcd.*16 chars\)$/);
+    assert.equal(maskSecret('abcdefghijklmnop'), '****');
   });
 });
 
@@ -275,12 +274,16 @@ describe('secrets store', () => {
 
     assert.deepEqual(loaded.unreadable, ['gemini_api_key']);
     assert.equal(loaded.loaded, 0);
-    assert.equal(rotated.source('gemini_api_key'), 'unreadable');
+    // Effective source: the environment value is serving, so the credential
+    // is not 'unreadable' — the stored copy being unreadable is its own flag.
+    assert.equal(rotated.source('gemini_api_key'), 'environment');
     assert.equal(rotated.get('gemini_api_key'), 'env-fallback');
 
     const meta = rotated.describe('gemini_api_key');
-    assert.equal(meta.source, 'unreadable');
+    assert.equal(meta.source, 'environment');
+    assert.equal(meta.storedUnreadable, true);
     assert.equal(meta.fingerprint, fingerprintOf('env-fallback'));
+    assert.ok(meta.updatedAt, 'the unreadable stored row still reports when it was written');
 
     await withKey.remove('gemini_api_key');
   });
@@ -319,6 +322,100 @@ describe('secrets store', () => {
     assert.equal(JSON.stringify(meta).includes(FAKE_GEMINI_KEY), false);
 
     await secrets.remove('gemini_api_key');
+  });
+
+  test('unreadable with no environment cover reports source unreadable', async () => {
+    const withKey = createStores(db, makeConfig()).secrets;
+    await withKey.set('gemini_api_key', 'written-under-the-old-key');
+
+    const rotated = createStores(db, makeConfig({ masterKey: OTHER_KEY })).secrets;
+    await rotated.load();
+    assert.equal(rotated.source('gemini_api_key'), 'unreadable');
+    const meta = rotated.describe('gemini_api_key');
+    assert.equal(meta.storedUnreadable, true);
+    assert.equal(meta.fingerprint, null, 'no effective value, so no fingerprint to misattribute');
+
+    await withKey.remove('gemini_api_key');
+  });
+
+  test('load without a master key still reports stored rows as unreadable', async () => {
+    const withKey = createStores(db, makeConfig()).secrets;
+    await withKey.set('whatsapp_token', 'wa-token-value');
+
+    const noKey = createStores(db, makeConfig({ masterKey: '' })).secrets;
+    const loaded = await noKey.load();
+    assert.equal(loaded.loaded, 0);
+    assert.deepEqual(loaded.unreadable, ['whatsapp_token']);
+    assert.equal(noKey.source('whatsapp_token'), 'unreadable');
+    assert.equal(noKey.describe('whatsapp_token').storedUnreadable, true);
+
+    await withKey.remove('whatsapp_token');
+  });
+
+  test('unknown stored rows are reported, never cached or served', async () => {
+    const sealed = sealSecret(MASTER_KEY, 'github_pat', 'ghp_something');
+    await db.query(
+      'INSERT INTO secrets (name, ciphertext, iv, tag) VALUES ($1, $2, $3, $4)',
+      ['github_pat', sealed.ciphertext, sealed.iv, sealed.tag],
+    );
+    try {
+      const { secrets } = createStores(db, makeConfig());
+      const loaded = await secrets.load();
+      assert.equal(loaded.loaded, 0);
+      assert.deepEqual(loaded.unknown, ['github_pat']);
+      assert.deepEqual(loaded.unreadable, []);
+      assert.equal(secrets.source('gemini_api_key'), 'missing');
+    } finally {
+      await db.query('DELETE FROM secrets WHERE name = $1', ['github_pat']);
+    }
+  });
+
+  test('reload drops cache and updatedAt for rows deleted externally', async () => {
+    const { secrets } = createStores(db, makeConfig());
+    await secrets.set('gemini_api_key', FAKE_GEMINI_KEY);
+    assert.ok(secrets.describe('gemini_api_key').updatedAt);
+
+    await db.query('DELETE FROM secrets WHERE name = $1', ['gemini_api_key']);
+    const loaded = await secrets.load();
+    assert.equal(loaded.loaded, 0);
+    assert.equal(secrets.source('gemini_api_key'), 'missing');
+    assert.equal(secrets.describe('gemini_api_key').updatedAt, null);
+    assert.equal(secrets.describe('gemini_api_key').storedUnreadable, false);
+  });
+
+  test('refuses secrets with internal newlines or control characters', async () => {
+    const { secrets } = createStores(db, makeConfig());
+    await assert.rejects(() => secrets.set('gemini_api_key', 'line-one\nline-two'), SecretValueError);
+    await assert.rejects(() => secrets.set('gemini_api_key', 'has\ttab'), SecretValueError);
+    await assert.rejects(() => secrets.set('gemini_api_key', 'bell\u0007'), SecretValueError);
+    assert.equal(secrets.source('gemini_api_key'), 'missing', 'refused values must not be cached');
+    const rows = await db.query('SELECT name FROM secrets WHERE name = $1', ['gemini_api_key']);
+    assert.equal(rows.length, 0);
+  });
+
+  test('concurrent set/remove apply in call order, not DB-completion order', async () => {
+    // Fake DB whose first write is slow: without serialization the later
+    // remove would apply first and the slow set would resurrect the secret
+    // in cache while the database holds no row.
+    let calls = 0;
+    const fakeDb = {
+      dialect: 'pglite',
+      query: async () => {
+        calls += 1;
+        if (calls === 1) await new Promise((r) => setTimeout(r, 40));
+        return [{ updated_at: new Date(), name: 'gemini_api_key' }];
+      },
+      exec: async () => undefined,
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(fakeDb),
+      close: async () => undefined,
+    } as unknown as Db;
+    const { secrets } = createStores(fakeDb, makeConfig());
+
+    const setting = secrets.set('gemini_api_key', 'first-value');
+    const removing = secrets.remove('gemini_api_key');
+    await Promise.all([setting, removing]);
+    assert.equal(secrets.source('gemini_api_key'), 'missing');
+    assert.equal(secrets.get('gemini_api_key'), '');
   });
 });
 
@@ -412,6 +509,69 @@ describe('settings store', () => {
 
     await db.query(`DELETE FROM settings WHERE key = 'fromASelectedFuture'`);
     await db.query(`DELETE FROM settings WHERE key = 'dailyRunBudget'`);
+  });
+
+  test('refuses non-integer budget forms instead of truncating/coercing them', async () => {
+    const { settings } = createStores(db, makeConfig());
+    for (const bad of [1.9, '1e3', '0x10', '1.0', true, null, '', [25], { value: 25 }]) {
+      await assert.rejects(
+        () => settings.set('dailyRunBudget', bad),
+        SettingValueError,
+        `expected ${JSON.stringify(bad)} to be refused`,
+      );
+    }
+    await settings.set('dailyRunBudget', ' 25 ');
+    assert.equal(settings.get('dailyRunBudget'), 25);
+    await settings.clear('dailyRunBudget');
+  });
+
+  test('reload resets config to defaults when an override was deleted externally', async () => {
+    const config = makeConfig({ dailyRunBudget: 50 });
+    const { settings } = createStores(db, config);
+    await settings.set('dailyRunBudget', 7);
+    assert.equal(config.dailyRunBudget, 7);
+
+    await db.query('DELETE FROM settings WHERE key = $1', ['dailyRunBudget']);
+    await settings.load();
+    assert.equal(config.dailyRunBudget, 50, 'a deleted override must stop applying');
+    assert.equal(settings.source('dailyRunBudget'), 'environment');
+  });
+
+  test('reload resets config when a stored override became invalid', async () => {
+    const config = makeConfig({ dailyRunBudget: 50 });
+    const { settings } = createStores(db, config);
+    await settings.set('dailyRunBudget', 7);
+
+    await db.query(`UPDATE settings SET value = '0'::jsonb WHERE key = 'dailyRunBudget'`);
+    const loaded = await settings.load();
+    assert.equal(loaded.applied, 0);
+    assert.equal(config.dailyRunBudget, 50);
+    assert.equal(settings.source('dailyRunBudget'), 'environment');
+
+    await db.query('DELETE FROM settings WHERE key = $1', ['dailyRunBudget']);
+  });
+
+  test('concurrent set/clear apply in call order, not DB-completion order', async () => {
+    let calls = 0;
+    const fakeDb = {
+      dialect: 'pglite',
+      query: async () => {
+        calls += 1;
+        if (calls === 1) await new Promise((r) => setTimeout(r, 40));
+        return [];
+      },
+      exec: async () => undefined,
+      transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(fakeDb),
+      close: async () => undefined,
+    } as unknown as Db;
+    const config = makeConfig({ dailyRunBudget: 50 });
+    const { settings } = createStores(fakeDb, config);
+
+    const setting = settings.set('dailyRunBudget', 7);
+    const clearing = settings.clear('dailyRunBudget');
+    await Promise.all([setting, clearing]);
+    assert.equal(config.dailyRunBudget, 50, 'the later clear must win');
+    assert.equal(settings.source('dailyRunBudget'), 'environment');
   });
 });
 
@@ -537,7 +697,8 @@ describe('settings routes', () => {
   test('the stored key reaches the engine — /readyz says so without a restart', async () => {
     const res = await fetch(`${base}/readyz`);
     const body = (await res.json()) as { checks: Record<string, string> };
-    assert.match(body.checks.engine, /key present \(stored\)/);
+    // Public /readyz is generic now (bugverify-01 M2): no key source leaked.
+    assert.equal(body.checks.engine, 'ok');
   });
 
   test('deleting the stored key falls back to the environment again', async () => {
@@ -557,7 +718,7 @@ describe('settings routes', () => {
 
     const ready = await fetch(`${base}/readyz`);
     const readyBody = (await ready.json()) as { checks: Record<string, string> };
-    assert.equal(readyBody.checks.engine, 'no key configured');
+    assert.equal(readyBody.checks.engine, 'error');
   });
 
   test('unknown credential names are refused rather than stored', async () => {

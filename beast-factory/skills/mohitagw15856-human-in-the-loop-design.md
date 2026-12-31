@@ -1,10 +1,15 @@
 ---
-name: human-in-the-loop-design
-description: "Design the human approval surface for an agent system — which actions gate, how approvals batch without becoming rubber stamps, and what the audit trail must hold. Use when asked to add human oversight to an agent, design approval workflows for AI actions, decide what an agent may do autonomously, or fix approval fatigue in an existing loop. Produces an action-tier policy, approval UX spec, escalation rules, and audit-trail requirements. For specifying the whole agent use agent-spec; for the per-skill execution gates see the Execution-block pattern in SKILLSPEC §5."
+name: mohitagw15856-human-in-the-loop-design
+description: Design the human approval surface for an agent system — which actions gate, how approvals batch without becoming rubber stamps, and what the audit trail must hold. Use when asked to add human oversight to an agent, design approval workflows for AI actions, decide what an agent may do autonomously, or fix approval fatigue in an existing loop. Produces an action-tier policy, approval UX spec, escalation rules, and audit-trail requirements.
+license: unknown
 metadata:
   permissions:
     tools: []
     approval: never
+  status: deprecated
+  superseded_by: cobusgreyling-human-in-the-loop
+  license_note: No license/provenance in source file; verify before redistribution.
+  permissions_note: metadata.permissions is declarative only; no loader enforces it.
 ---
 
 # Human-in-the-Loop Design Skill

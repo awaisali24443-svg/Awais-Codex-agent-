@@ -1,17 +1,23 @@
 ---
-name: skill-router
-description: "自动帮你在已安装的 200+ 技能中找到最合适的一个。说一句话，它替你挑 skill——写论文、查 GitHub、读文献、做 PPT，自动匹配。支持多技能串联/并行编排，找不到还能自动搜索 skills.sh 安装。所有路由行为带 [skill-router] 审计前缀。"
+name: liber1917-skill-router
+description: 自动帮你在已安装的 200+ 技能中找到最合适的一个。说一句话，它替你挑 skill——写论文、查 GitHub、读文献、做 PPT，自动匹配。支持多技能串联/并行编排，找不到时给出候选供用户审查，绝不自动安装。所有路由行为带 [skill-router] 审计前缀。
+license: unknown
 triggers:
-  - route
-  - 路由
-  - 不知道用什么技能
-  - 有什么skill
-  - which skill
-  - skill推荐
-  - skill routing
-  - 自动匹配技能
-  - 帮我找skill
-  - 推荐skill
+- route
+- 路由
+- 不知道用什么技能
+- 有什么skill
+- which skill
+- skill推荐
+- skill routing
+- 自动匹配技能
+- 帮我找skill
+- 推荐skill
+metadata:
+  status: deprecated
+  superseded_by: sickn33-orchestrate
+  license_note: No license/provenance in source file; verify before redistribution.
+  usage: never auto-install third-party skills; present candidates for provenance review only.
 ---
 
 # Skill Router — LIFECYCLE (MUST FOLLOW)
@@ -20,7 +26,7 @@ triggers:
 
 **HUMAN-IN-THE-LOOP: Every routing decision requires user confirmation.**
 skill-router does NOT auto-execute anything. It proposes, user disposes.
-At every decision point — load a skill, run a pipeline, install from network —
+At every decision point — load a skill, run a pipeline, consider a network candidate —
 skill-router presents the plan and waits for explicit user approval.
 
 ```
@@ -32,7 +38,7 @@ User: "帮我写论文"
   → User: 满意 / 不满意（重新路由）
 ```
 
-**Every output line from this skill MUST be prefixed with `[skill-router]`.**
+**Every routing output line from this skill MUST be prefixed with `[skill-router]`** (plain chat that exits at the ENTRY GUARD is not routing output and takes no prefix).
 This makes the audit trail grep-able across sessions.
 `grep '\[skill-router\]'` in any transcript to see what fired.
 
@@ -76,7 +82,7 @@ Check these locations **in order**:
 
 | Priority | Level | Paths |
 |----------|-------|-------|
-| **1st** | **Project** | `.claude/skills/*/SKILL.md`, `.workbuddy/skills/*/SKILL.md`, `.opencode/skills/*/SKILL.md`, `.gemini/skills/*/SKILL.md`, `.codex/skills/*/SKILL.md`, `.openclaw/skills/*/SKILL.md`, `.cursor/skills/*/SKILL.md`, `.agents/skills/*/SKILL.md` |
+| **1st** | **Project** | `skills/*.md` (flat layout), `.claude/skills/*/SKILL.md`, `.workbuddy/skills/*/SKILL.md`, `.opencode/skills/*/SKILL.md`, `.gemini/skills/*/SKILL.md`, `.codex/skills/*/SKILL.md`, `.openclaw/skills/*/SKILL.md`, `.cursor/skills/*/SKILL.md`, `.agents/skills/*/SKILL.md` |
 | **2nd** | **User** | `~/.claude/skills/*/SKILL.md`, `~/.workbuddy/skills/*/SKILL.md`, `~/.config/opencode/skills/*/SKILL.md`, `~/.gemini/skills/*/SKILL.md`, `~/.codex/skills/*/SKILL.md`, `~/.openclaw/skills/*/SKILL.md`, `~/.agents/skills/*/SKILL.md` |
 
 **Rules**:
@@ -95,7 +101,7 @@ and **triggers**.
 
 | Level | Condition | Action |
 |-------|-----------|--------|
-| **High (≥0.85)** | Exact trigger match or unambiguous semantic match | Load immediately. **Do NOT ask.** |
+| **High (≥0.85)** | Exact trigger match or unambiguous semantic match | Propose it and ask once (LOAD GUARD). Never load unconfirmed. |
 | **Medium (0.5–0.85)** | Semantic match, not exact | Show ≥2 options with scores. Let user pick. |
 | **Low (<0.5)** | Multiple partial matches | Show all. Ask clarifying questions. |
 | **No match** | Nothing relevant | Go to network fallback. |
@@ -142,16 +148,20 @@ If error during loading: call VERIFY HOOK → failure path.
 
 ---
 
-## 5. NETWORK FALLBACK
+## 5. NETWORK FALLBACK — CANDIDATES ONLY, NEVER AUTO-INSTALL
 
 If no installed skill matches:
 
-1. `npx skills find "<describe need in 5-10 English words>"`
-2. Present up to 3 options with name + description + install command.
-3. User confirms → `npx skills add <owner/repo@skill> -g -y`
-4. After install, skill is immediately available.
-
-If `npx` not available → suggest skills.sh or GitHub.
+1. Search a public index (e.g. skills.sh or GitHub) for candidates.
+2. Present up to 3 options with name, description, **source owner/repo,
+   version or commit, and license** — enough for the user to judge provenance.
+3. **Stop there.** Do not install anything, globally or otherwise, and do
+   not run install commands on the user's behalf. Installing third-party
+   skills is the user's decision after they review the source/diff; if they
+   ask for help, pin an exact version/commit, install project-locally (never
+   global auto-yes), and re-scan (Section 2) afterwards.
+4. If no trustworthy candidate exists, say so and offer to do the task
+   without a skill.
 
 ---
 
@@ -226,7 +236,7 @@ Every route step **MUST** prefix with `[skill-router]`. Example:
 ```
 [skill-router] Match: no match found
 [skill-router] Fallback: searching skills.sh...
-[skill-router] Found "thesis-writer" (write academic papers). Install?
+[skill-router] Found candidate "thesis-writer" (write academic papers, source: <owner/repo@version>). Review it? I will not install it for you.
 ```
 
 **Multi-skill format**:
@@ -261,7 +271,9 @@ Present user with a concise choice **in 1 round**:
 | **Parallel (A ∥ B)** | User wants independent results merged | Load both → run independently → merge → VERIFY |
 
 **Execution rules**:
-1. Execute ONE skill at a time (no parallel API calls)
+1. Execute ONE skill at a time by default. Parallel/compose execution only
+   when the user explicitly confirms it, the scopes are independent and
+   non-overlapping, and the host actually supports it.
 2. Pass context explicitly: "A 的输出是：{output}. 现在用 B 处理。"
 3. After all skills run → VERIFY HOOK with combined output
 4. If user picks "单独执行" → fall back to normal single-skill load
@@ -296,6 +308,6 @@ No data leaves your machine. Opt in?"
 | 5 | Did I prefix every output with `[skill-router]`? | ☐ |
 | 6 | Did I ask user satisfaction after skill execution? | ☐ |
 | 7 | Did I run BOUNDARY GUARD before re-routing or staying silent? | ☐ |
-| 8 | Did I get user confirmation before any external action (install/network)? | ☐ |
+| 8 | Did I avoid installing anything and get confirmation before any external action? | ☐ |
 
 **If any box is unchecked, you skipped a step. Fix it.**

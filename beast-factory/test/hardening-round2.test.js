@@ -106,7 +106,7 @@ test("round2-4: desktop layout markers — clean centred nav, wide main, no side
   const desktop = css.slice(css.lastIndexOf("@media(min-width:860px)"));
   // Clean front (2026-12-28): no 300px specialist sidebar to clear; main
   // is a centred 980px column and the 3-item nav is a sticky pill.
-  assert.match(desktop, /#main\{max-width:980px;padding:12px 28px 48px\}/);
+  assert.match(desktop, /#main\{max-width:980px;padding:24px 28px 56px\}/);
   assert.match(desktop, /#mobileNav\{position:sticky/);
   assert.ok(!css.includes("#factoryList") && !css.includes("#sidebar"), "specialist sidebar gone");
   assert.ok(!css.includes("margin-left:300px") && !css.includes("padding-bottom:296px"));

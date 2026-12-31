@@ -91,7 +91,7 @@ test("F7 footer: button focus never defers; note only on real fresh data", () =>
   assert.match(poll, /addEventListener\("focusout"/,
     "leaving the edited card refreshes promptly, warning clears");
   const load = read("public/app-js/load.js");
-  assert.match(load, /__notModified[\s\S]{0,400}renderDeferredForFocus \? "⚠ New data waiting[\s\S]{0,200}: ""\)/,
+  assert.match(load, /__notModified[\s\S]{0,400}renderDeferredForFocus \? "New updates are ready[\s\S]{0,200}: ""\)/,
     "healthy 304 clears the warning unless a render is really deferred");
 });
 

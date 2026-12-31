@@ -1,6 +1,11 @@
 ---
-name: task-decomposition
+name: duyet-task-decomposition
 description: Rules for splitting a large task into independent units that separate workers can do in parallel. Use when planning a multi-part feature or refactor before assigning work.
+license: unknown
+metadata:
+  status: deprecated
+  superseded_by: addyosmani-planning-and-task-breakdown
+  license_note: No license/provenance in source file; verify before redistribution.
 ---
 
 # Task decomposition

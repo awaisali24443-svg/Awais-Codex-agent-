@@ -1,14 +1,57 @@
 // Mission report/create/run-next routes (split from src/server.js).
+import { createHash } from "node:crypto";
 import { evalChecklist, finalReportMarkdown, runTrace } from "../../modules/evals/backend.js";
-import { isLeaseExpired, isPlanningMission, isStalePlanning, recoveryEligible } from "../../modules/missions/backend.js";
+import { isLeaseExpired, isPlanningMission, isStalePlanning, missionDedupeScope, recoveryEligible } from "../../modules/missions/backend.js";
 import { validateModelChoice } from "../../modules/models/backend.js";
 import { orchestrationView, runOrchestration } from "../../modules/orchestration/backend.js";
-import { claimIdempotency, completeIdempotency, confirmIdempotency, failIdempotency } from "../../modules/reliability/backend.js";
+import { claimIdempotency, completeIdempotency, confirmIdempotency, failIdempotency, withIdempotencyHeartbeat } from "../../modules/reliability/backend.js";
 import { redactSecrets } from "../../modules/security/backend.js";
 import { redactDbError } from "../../modules/storage/backend.js";
 import { runMission, runNext } from "../../modules/workers/backend.js";
-import { factoryBySlug } from "../config.js";
+import { factoryBySlug, isProductionEnv } from "../config.js";
 import { isServerless } from "./http-helpers.js";
+
+// Mass-assignment boundary (bugfix3-02 / H2): the ONLY fields an HTTP
+// caller may set on a new mission. Internal linkage (parentMissionId,
+// rootMissionId, serviceRequestId, teamDepth, teamService) and every
+// server-owned field (id, status, lease, plan, submission, budget,
+// counters, ...) are set by the engine/orchestrator/team-bus only —
+// spreading the raw body into createMission let a caller forge them.
+// Returns { input } or { error } (400). Exported for tests.
+const MISSION_KINDS = ["task", "change-request", "regression", "team-service"];
+function optionalMissionId(value, name) {
+  if (value == null) return { value: null };
+  if (typeof value !== "string" || value.trim().length > 200) return { error: `bad ${name}` };
+  return { value: value.trim() || null };
+}
+export function missionCreateInput(b = {}) {
+  if (!b || typeof b !== "object" || Array.isArray(b)) return { error: "request body must be a JSON object" };
+  if (b.plan != null && typeof b.plan !== "boolean") return { error: "plan must be true or false" };
+  const factory = b.factory == null || b.factory === "" ? "main-office"
+    : typeof b.factory === "string" ? b.factory.trim() : "";
+  if (!factoryBySlug(factory))
+    return { error: `unknown factory: ${redactSecrets(String(b.factory ?? "").slice(0, 80))}` };
+  if (typeof b.title !== "string" || !b.title.trim()) return { error: "title is required" };
+  if (typeof b.objective !== "string" || !b.objective.trim()) return { error: "objective is required" };
+  if (b.title.trim().length > 200) return { error: "title too long (max 200 characters)" };
+  if (b.objective.trim().length > 4000) return { error: "objective too long (max 4000 characters)" };
+  if (b.context != null && typeof b.context !== "string") return { error: "context must be text" };
+  if (typeof b.context === "string" && b.context.length > 20000) return { error: "context too long (max 20000 characters)" };
+  const kind = b.kind ?? "task";
+  if (!MISSION_KINDS.includes(kind)) return { error: `unknown mission kind: ${redactSecrets(String(kind).slice(0, 80))}` };
+  const clientId = optionalMissionId(b.clientId, "clientId");
+  if (clientId.error) return clientId;
+  const projectId = optionalMissionId(b.projectId, "projectId");
+  if (projectId.error) return projectId;
+  const idempotencyKey = optionalMissionId(b.idempotencyKey, "idempotencyKey");
+  if (idempotencyKey.error) return idempotencyKey;
+  let modelId;
+  try { modelId = validateModelChoice(b.modelId ?? null); } // allowlist, before any spend
+  catch (e) { return { error: redactSecrets(String(e?.message || e)) }; }
+  return { input: { factory, title: b.title, objective: b.objective, context: b.context || "",
+    kind, clientId: clientId.value, projectId: projectId.value,
+    idempotencyKey: idempotencyKey.value, modelId } };
+}
 
 export async function handleMissionRoutes(ctx, req, res, url, path) {
   const { store, env, fetchImpl, engine, broadcast, publicMission, publicEvidence, planningInFlight, MAX_PLANNING_ATTEMPTS, planMission, supervisorTick, secHeaders, reqCtx, json, body } = ctx;
@@ -28,13 +71,18 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
   }
   if (path === "/api/missions" && req.method === "POST") {
     const b = await body(req);
+    // Validate + allowlist BEFORE either create path (bugfix3-02):
+    // only missionCreateInput fields ever reach createMission.
+    const parsed = missionCreateInput(b);
+    if (parsed.error) return json(res, 400, { error: parsed.error });
+    const input = parsed.input;
     // Hydrogen planner (2026-12-28): EVERY user task (no projectId,
     // plan !== false) is planned BEFORE its mission is created.
     // Project/pipeline missions and explicit plan:false keep the old
     // direct path. Deduplicated tasks return the existing mission +
     // its plan with NO new planner call.
-    if (b.plan === false || b.projectId) {
-      const r = engine.createMission(b);
+    if (b.plan === false || input.projectId) {
+      const r = engine.createMission(input);
       // Cross-instance dedupe gate before the supervisor can run a
       // freshly created mission: a losing duplicate is superseded
       // and the survivor returned (null = degraded storage;
@@ -45,28 +93,46 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
       broadcast("mission", publicMission(mission));
       return json(res, deduplicated ? 200 : 201, { ...r, deduplicated, mission: publicMission(mission) });
     }
-    // Validate BEFORE spending a planner call (createMission re-checks).
-    const requestedFactory = b.factory || "main-office";
-    if (!factoryBySlug(requestedFactory)) return json(res, 400, { error: `unknown factory: ${redactSecrets(String(b.factory ?? ""))}` });
-    if (typeof b.title !== "string" || !b.title.trim()) return json(res, 400, { error: "title is required" });
-    if (typeof b.objective !== "string" || !b.objective.trim()) return json(res, 400, { error: "objective is required" });
-    if (b.title.trim().length > 200) return json(res, 400, { error: "title too long (max 200 characters)" });
-    if (b.objective.trim().length > 4000) return json(res, 400, { error: "objective too long (max 4000 characters)" });
-    if (b.context != null && typeof b.context !== "string") return json(res, 400, { error: "context must be text" });
-    if (typeof b.context === "string" && b.context.length > 20000) return json(res, 400, { error: "context too long (max 20000 characters)" });
-    if (b.kind != null && !["task", "change-request", "regression", "team-service"].includes(b.kind))
-      return json(res, 400, { error: `unknown mission kind: ${b.kind}` });
-    if (b.idempotencyKey != null && (typeof b.idempotencyKey !== "string" || b.idempotencyKey.length > 200))
-      return json(res, 400, { error: "bad idempotencyKey" });
-    validateModelChoice(b.modelId ?? null); // allowlist, before any spend
+    const requestedFactory = input.factory;
     // Dedupe key is anchored to the REQUESTED factory (the mission's
     // factory becomes the plan's lead owner), so a resubmission finds
-    // the existing mission before any planner call is made.
-    const dedupeKey = b.idempotencyKey ||
-      `${requestedFactory}:${b.title.trim().toLowerCase()}:${b.objective.trim().toLowerCase()}:${b.clientId || "personal"}`;
-    const dupCands = store.all("missions", (m) => m.idempotencyKey === dedupeKey);
-    const dup = dupCands.find((m) => ["queued", "running", "verify"].includes(m.status)) || dupCands[dupCands.length - 1];
-    if (dup && (b.idempotencyKey || ["queued", "running", "verify"].includes(dup.status))) {
+    // the existing mission before any planner call is made. Derived
+    // keys normalize internal whitespace too (L9), and long
+    // title+objective pairs are hashed: the raw derived key exceeded
+    // createMission's 200-char idempotencyKey cap and 400'd long tasks
+    // submitted without an explicit key. The legacy (pre-normalization)
+    // key is still matched so in-flight duplicates survive the upgrade.
+    const norm = (s) => s.trim().replace(/\s+/g, " ").toLowerCase();
+    const derivedKey = `${requestedFactory}:${norm(input.title)}:${norm(input.objective)}:${input.clientId || "personal"}`;
+    const legacyKey = `${requestedFactory}:${input.title.trim().toLowerCase()}:${input.objective.trim().toLowerCase()}:${input.clientId || "personal"}`;
+    const dedupeKey = input.idempotencyKey || (derivedKey.length > 160
+      ? `derived:${createHash("sha256").update(derivedKey).digest("hex")}` : derivedKey);
+    // Tenant-scoped like createMission/confirmMissionDedupe (bugfix4-03
+    // residual): an explicit key is only unique inside one scope
+    // (project > client > personal; this planner path has no projectId,
+    // so client/personal). Matching the raw key globally returned —
+    // and leaked — another client's mission for a colliding explicit
+    // key, and a derived `:retry:` chain from another scope could be
+    // adopted as this submission's duplicate.
+    const dedupeScope = missionDedupeScope(input);
+    const dupCands = store.all("missions", (m) => missionDedupeScope(m) === dedupeScope
+      && (m.idempotencyKey === dedupeKey
+        || m.idempotencyKey === legacyKey
+        || (!input.idempotencyKey && typeof m.idempotencyKey === "string"
+          && m.idempotencyKey.startsWith(`${dedupeKey}:retry:`))))
+      .sort((a, c) => String(a.createdAt || "").localeCompare(String(c.createdAt || ""))
+        || String(a.id).localeCompare(String(c.id)));
+    const activeDup = dupCands.find((m) => ["queued", "running", "verify"].includes(m.status));
+    const dup = activeDup || dupCands[dupCands.length - 1];
+    // Explicit keys dedupe forever (true idempotency: a retry of the
+    // same submission returns its mission, even terminal). A DERIVED
+    // key only dedupes while active — resubmitting the same task after
+    // it finished creates a fresh mission under a deterministic
+    // `:retry:<terminalId>` key (concurrent resubmits converge on it;
+    // the next cycle chains off the new terminal mission). Previously
+    // the derived key was passed as explicit, so the dead mission was
+    // returned forever and the task could never be re-run (L9).
+    if (dup && (input.idempotencyKey || activeDup)) {
       // Killed planning resume (P0-4): same-key retry of a STALE
       // planning mission replans it instead of returning the dead
       // planning card forever. Fresh planning returns as-is (the
@@ -84,8 +150,9 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
     // card existed only after up to 55s of planning, so a client
     // timeout / killed function left NO card, NO error, nothing.
     // Now the queued card is durable first; planning updates it.
-    const created = engine.createMission({ ...b, factory: requestedFactory,
-      context: b.context || "", idempotencyKey: dedupeKey });
+    const createKey = input.idempotencyKey || (dup ? `${dedupeKey}:retry:${dup.id}` : dedupeKey);
+    const created = engine.createMission({ ...input, factory: requestedFactory,
+      context: input.context || "", idempotencyKey: createKey });
     if (created.deduplicated) {
       const existing = created.mission;
       if (existing.status === "queued" && isStalePlanning(existing) && !planningInFlight.has(existing.id)) {
@@ -124,21 +191,46 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
     // Railway/long-lived: ack the durable card immediately and let the
     // server supervisor plan+run. Holding POST through planning caused
     // the false 65s "submission failed" card while work continued.
-    const asyncSubmit = reqCtx.getStore()?.submitQueueOnly
-      || (!isServerless(env) && (env.BEAST_ASYNC_SUBMIT === "1"
-      || env.RAILWAY_ENVIRONMENT || env.RAILWAY_PROJECT_ID || env.NODE_ENV === "production"));
+    // M1 (bugfix3-02): only async-ack when a supervisor can actually
+    // run — startSupervisor is a no-op on serverless and with
+    // BEAST_SUPERVISOR=off, so acking 202 there stranded the mission in
+    // "planning" behind a success response (the fire-and-forget tick
+    // may freeze with the serverless function, and with the supervisor
+    // off nothing ever picks the card up). In those deployments fall
+    // through and plan inline, exactly like the non-async path.
+    const supervisorAvailable = !isServerless(env) && env.BEAST_SUPERVISOR !== "off";
+    const asyncSubmit = supervisorAvailable && (reqCtx.getStore()?.submitQueueOnly
+      || env.BEAST_ASYNC_SUBMIT === "1"
+      || isProductionEnv(env)); // any hosted/prod deploy acks async (canonical check, was Railway/NODE_ENV only)
     if (asyncSubmit) {
-      supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(e.message)));
+      supervisorTick().catch((e) => console.error("supervisor tick failed:", redactSecrets(String(e?.message || e))));
       return json(res, 202, { mission: publicMission(mission), deduplicated: false, plan: null,
         accepted: true, detail: reqCtx.getStore()?.submitQueueOnly ? "Task accepted and queued — live work is at capacity, stale work was archived, and the supervisor will plan/run this without a Retry tap." : "Task saved. Server supervisor is planning and running it; no open tab or Retry tap is needed." });
     }
-    const planned = await planMission(mission, { requestedFactory, objective: b.objective, context: b.context || "" });
+    const planned = await planMission(mission, { requestedFactory, objective: input.objective, context: input.context || "" });
     if (planned.storageWait) return json(res, 202, { mission: publicMission(planned.mission), deduplicated: false, accepted: true, reason: "storage_wait", plan: null,
       detail: "Task saved in fallback storage. Postgres is temporarily unavailable, so Hydrogen planning pauses before quota spend and resumes automatically." });
     return json(res, 201, { mission: publicMission(planned.mission), deduplicated: false, plan: planned.plan });
   }
   if (path === "/api/run-next" && req.method === "POST") {
-    const b = await body(req);
+    const raw = await body(req);
+    // Allowlist + validate (bugfix3-02): a non-string missionId used to
+    // be silently ignored, turning "run THAT mission" into a generic
+    // run of some other queued mission. Reject instead of guessing.
+    const runMissionId = optionalMissionId(raw.missionId, "missionId");
+    if (runMissionId.error) return json(res, 400, { error: runMissionId.error });
+    const runProjectId = optionalMissionId(raw.projectId, "projectId");
+    if (runProjectId.error) return json(res, 400, { error: runProjectId.error });
+    const runIdemKey = optionalMissionId(raw.idempotencyKey, "idempotencyKey");
+    if (runIdemKey.error) return json(res, 400, { error: runIdemKey.error });
+    if (raw.manual != null && typeof raw.manual !== "boolean")
+      return json(res, 400, { error: "manual must be true or false" });
+    const runFactory = raw.factory == null || raw.factory === "" ? null
+      : typeof raw.factory === "string" ? raw.factory.trim() : "";
+    if (runFactory !== null && !factoryBySlug(runFactory))
+      return json(res, 400, { error: `unknown factory: ${redactSecrets(String(raw.factory ?? "").slice(0, 80))}` });
+    const b = { missionId: runMissionId.value, projectId: runProjectId.value,
+      factory: runFactory, manual: raw.manual === true, idempotencyKey: runIdemKey.value };
     if (store.degraded) {
       const target = typeof b.missionId === "string" ? store.get("missions", b.missionId) : null;
       return json(res, 202, { ok: true, accepted: true, reason: "storage_wait",
@@ -210,7 +302,8 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
     if (orchTarget && !orchTarget.projectId && orchTarget.plan?.steps?.length >= 3
       && orchTarget.orchestration?.state !== "done"
       && ["queued", "running", "blocked"].includes(orchTarget.status)) {
-      const r = await runOrchestration(engine, orchTarget.id, { runMission, env, fetchImpl, manualResume: b.manual === true });
+      const r = await withIdempotencyHeartbeat(store, idem, () =>
+        runOrchestration(engine, orchTarget.id, { runMission, env, fetchImpl, manualResume: b.manual === true }));
       broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: orchTarget.id });
       const out = { ok: r.ok, reason: r.reason || null, detail: r.detail || null,
         state: r.state || null, done: r.done ?? null, total: r.total ?? null,
@@ -220,9 +313,9 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
       return json(res, 200, out);
     }
     // missionId = run THAT queued mission (409 if not queued, via runNext).
-    const r = await runNext(engine, { factory: b.factory || null,
+    const r = await withIdempotencyHeartbeat(store, idem, () => runNext(engine, { factory: b.factory || null,
       projectId: typeof b.projectId === "string" ? b.projectId : null,
-      missionId: typeof b.missionId === "string" && b.missionId ? b.missionId : null, env, fetchImpl });
+      missionId: typeof b.missionId === "string" && b.missionId ? b.missionId : null, env, fetchImpl }));
     broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: r.mission?.id || null });
     const detail = r.detail || (r.reason === "queue_empty"
       ? "No queued mission to run — add a task first. Nothing was started and no quota was spent."

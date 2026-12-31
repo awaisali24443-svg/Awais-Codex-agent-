@@ -74,7 +74,7 @@ export function previewPerRun(orch, registryArtifacts=[]) {
   for (const cp of orch?.checkpoints||[]) for (const h of cp.artifactHashes||[]) {
     const reg=[...byHash.values()].find(a=>(a.sha256||"").startsWith(h.hash)||hashOf(a.content||"")===h.hash);
     out.push({ afterStep:cp.afterStep, at:cp.at, name:h.name, hash:h.hash,
-      previewPath:reg?`/preview/${reg.id}`:null,
+      previewPath:reg?`/preview/${encodeURIComponent(reg.id)}`:null,
       note:reg?"shareable preview of this run version":"inline result preview only — no saved artifact, no public URL claimed" });
   }
   return out;

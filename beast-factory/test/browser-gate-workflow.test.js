@@ -16,10 +16,19 @@ import { fileURLToPath } from "node:url";
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
-const workflow = readFileSync(
+// GitHub only runs workflows from the REPO ROOT .github/workflows/ — the
+// copy under beast-factory/.github/ is inert. Validate the root file (the
+// one CI actually executes), and pin the inner duplicate to it so the two
+// cannot drift apart silently (bug hunt 5, M13).
+const rootWorkflowRaw = readFileSync(
+  join(root, "..", ".github/workflows/browser-gate.yml"),
+  "utf8",
+);
+const innerWorkflowRaw = readFileSync(
   join(root, ".github/workflows/browser-gate.yml"),
   "utf8",
-)
+);
+const workflow = rootWorkflowRaw
   .split("\n")
   .filter((line) => !line.trimStart().startsWith("#"))
   .join("\n");
@@ -41,9 +50,19 @@ test("lockfile in sync: every package.json dep is locked (npm ci EUSAGE guard)",
   }
 });
 
+test("browser-gate workflow: inner duplicate matches the repo-root workflow GitHub runs", () => {
+  assert.equal(
+    innerWorkflowRaw,
+    rootWorkflowRaw,
+    "beast-factory/.github/workflows/browser-gate.yml must stay identical to the repo-root copy (or be deleted)",
+  );
+});
+
 test("browser-gate workflow: npm ci runs before npm test, no --no-save install", () => {
-  const ci = workflow.indexOf("npm ci");
-  const testStep = workflow.indexOf("npm test");
+  // Anchor to actual `run:` steps so a comment/echo mentioning the
+  // commands in order cannot satisfy the ordering check.
+  const ci = workflow.search(/^\s*run:\s*npm ci\b/m);
+  const testStep = workflow.search(/^\s*run:\s*npm test\b/m);
   assert.ok(ci >= 0, "workflow must have an npm ci install step");
   assert.ok(testStep > ci, "npm ci must come before npm test");
   assert.ok(
