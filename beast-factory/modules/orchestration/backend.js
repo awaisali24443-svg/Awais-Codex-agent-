@@ -24,3 +24,4 @@ export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   rollbackToCheckpoint, traceSummary, memoryTiers, scoreGolden } from "./gaps.js";
 
 export { screenshotQaLoop, critiquePrompt, parseCritique, MAX_FIX_ITERATIONS } from "./screenshot-qa.js";
+export { a11yPerfGate, contrastRatio } from "./a11y-perf-gate.js";

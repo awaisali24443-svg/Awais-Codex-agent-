@@ -14,6 +14,14 @@ import { paletteForCategory, formatPaletteGuidance } from "./palettes.js";
 import { formatFundamentalsGuidance } from "./fundamentals.js";
 import { formatStockGuidance } from "./stock.js";
 import { motionProfileFor, formatMotionGuidance } from "./motion.js";
+import { wantsDashboard, formatDashboardGuidance } from "./dashboard.js";
+import { copyForCategory, formatCopyGuidance } from "./copy.js";
+import { wantsEcommerce, formatEcommerceGuidance } from "./ecommerce.js";
+import { typographyForCategory, detectScript, formatTypographyGuidance } from "./typography.js";
+import { wantsForms, FORM_CATEGORIES, formatFormsGuidance } from "./forms.js";
+import { wantsMenu, wantsPricingTiers, formatPricingMenuGuidance } from "./pricing-menu.js";
+import { SCHEMA_TYPES, formatSeoGuidance } from "./seo.js";
+import { wantsGallery, formatGalleryGuidance } from "./gallery.js";
 
 // Ordered: first match wins, specific before generic.
 const RULES = [
@@ -57,14 +65,20 @@ export function selectDesign(objective = "", clientBusiness = "") {
   const sections = refs.find((r) => r.sections)?.sections || FALLBACK_SECTIONS[category] || "hero,features,about,faq,contact";
   const recipe = recipeForCategory(category); const objectiveText = String(objective);
   const brief = `${clientBusiness} ${objective}`;
-  const showcase = wantsShowcase(brief);
-  const heroObject = wantsHeroObject(brief), lightStream = wantsLightStream(brief);
-  // Performance guard: showcase stage stands alone; a hero/light-stream
-  // page gets at most 1 effect; other premium/creative pages max 2.
-  const effects = showcase ? [] : pickEffects(brief, heroObject || lightStream ? 1 : 2);
+  const dashboard = category === "dashboard-crud" || wantsDashboard(brief);
+  const showcase = !dashboard && wantsShowcase(brief);
+  const heroObject = !dashboard && wantsHeroObject(brief), lightStream = !dashboard && wantsLightStream(brief);
+  // Performance guard: dashboard/showcase stand alone (calm, dense);
+  // a hero/light-stream page gets at most 1 effect; others max 2.
+  const effects = dashboard || showcase ? [] : pickEffects(brief, heroObject || lightStream ? 1 : 2);
   const palette = paletteForCategory(category, brief);
+  const ecommerce = category === "ecommerce" || wantsEcommerce(brief);
+  const forms = !dashboard && (FORM_CATEGORIES.includes(category) || wantsForms(brief));
+  const pricingMenu = !dashboard && (wantsMenu(brief, category) || wantsPricingTiers(brief, category));
+  const gallery = !dashboard && wantsGallery(brief, category);
   const motion = motionProfileFor(category, brief);
-  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, brief, lightStream, heroObject, showcase, effects, palette, motion, catalogTotal: CATALOG_TOTAL };
+  const typography = { pairing: typographyForCategory(category), script: detectScript(brief) };
+  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, brief, dashboard, lightStream, heroObject, showcase, effects, palette, motion, copy: copyForCategory(category), ecommerce, forms, gallery, pricingMenu, typography, seo: { schemaType: category in SCHEMA_TYPES ? SCHEMA_TYPES[category] : "LocalBusiness" }, catalogTotal: CATALOG_TOTAL };
 }
 export function formatDesignGuidance(sel) {
   if (!sel) return "";
@@ -79,11 +93,19 @@ export function formatDesignGuidance(sel) {
     formatStockGuidance(sel.category),
     formatFundamentalsGuidance(),
     formatMotionGuidance(sel.category, sel.brief || sel.objective),
+    formatCopyGuidance(sel.category),
+    formatTypographyGuidance(sel.category, sel.brief || sel.objective),
+    formatSeoGuidance(sel.category),
     formatRecipe(sel.recipe, sel.objective || sel.category),
     componentRecipe(sel),
-    sel.showcase ? formatShowcaseGuidance()
+    sel.dashboard ? formatDashboardGuidance()
+      : sel.showcase ? formatShowcaseGuidance()
       : sel.heroObject && !/\b(dark|agency|neon|light[- ]?stream)\b/i.test(sel.objective) ? formatHeroObjectGuidance(sel.objective)
       : sel.lightStream ? formatLightStreamGuidance() : "",
+    sel.ecommerce ? formatEcommerceGuidance() : "",
+    sel.forms ? formatFormsGuidance(sel.category) : "",
+    sel.pricingMenu ? formatPricingMenuGuidance(sel.category) : "",
+    sel.gallery ? formatGalleryGuidance() : "",
     sel.effects?.length ? formatEffectsGuidance(sel.brief || sel.objective, sel.effects.length) : "",
   ].filter(Boolean).join("\n");
 }
