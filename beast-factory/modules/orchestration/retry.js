@@ -30,17 +30,21 @@ export function budgetCheck(orch, { nowMs = Date.now } = {}) {
 // calls topped up past current spend, repairs topped up. Progress guard:
 // extensions with zero step progress are capped, so a truly stuck team
 // still blocks visibly instead of burning quota forever.
-export function extendBudgetOnResume(orch, { nowMs = Date.now, reason = "resume", countNoProgress = true } = {}) {
+export function extendBudgetOnResume(orch, { nowMs = Date.now, reason = "resume", countNoProgress = true, manual = false } = {}) {
   orch.budget = orch.budget || {};
   const done = (orch.steps || []).filter((s) => s.status === "done").length;
   const prev = orch.budgetExt || { count: 0, lastDone: -1, noProgress: 0 };
   const progressed = done > prev.lastDone;
-  // Waiting (storage/claim/provider) is not looping work: supervisor
-  // passes countNoProgress=false so waits never burn this guard (T2).
-  const noProgress = progressed ? 0 : countNoProgress ? prev.noProgress + 1 : prev.noProgress;
-  if (noProgress > 3)
+  // Phase0: budget extended 4x with zero progress. Now: waiting
+  // (storage/claim/provider) NEVER extends — waits need a probe/backoff,
+  // not a bigger budget. Work resumes extend only on step progress, the
+  // first extension, or an explicit manual Run (owner decision).
+  if (!countNoProgress && !manual && !progressed)
+    return { ok: true, extended: false, reason: "wait_no_extension", budget: orch.budget };
+  const noProgress = progressed || manual ? 0 : prev.noProgress + 1;
+  if (!progressed && !manual && prev.count >= 1)
     return { ok: false, reason: "no_progress_budget",
-      detail: `Budget extended ${prev.count} time(s) with no step progress (${done}/${(orch.steps || []).length} done) — stopped instead of looping. Fix the cause, then Run again.` };
+      detail: `Budget already extended ${prev.count} time(s) with no step progress (${done}/${(orch.steps || []).length} done) — stopped instead of looping. Fix the cause, then tap Run to extend manually.` };
   // Migrate legacy calendar elapsed into activeMs (capped at old budget)
   // so idle hours between windows never count against the team.
   if (orch.activeMs === undefined)

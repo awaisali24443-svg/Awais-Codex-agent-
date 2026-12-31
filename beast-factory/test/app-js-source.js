@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 
 export const APP_JS_MODULES = [
-  "state.js", "nav.js", "api.js", "missions.js", "poll.js", "composer.js",
+  "state.js", "nav.js", "api.js", "missions.js", "resume-policy.js", "poll.js", "composer.js",
   "load.js", "settings.js", "preview.js", "render.js", "voice.js",
   "projects.js", "chrome.js", "main.js",
 ];

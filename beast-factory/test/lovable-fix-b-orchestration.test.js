@@ -283,7 +283,7 @@ function blockedResearchRoot() {
 test("e4: blocked retry resumes existing object, caps/history/checkpoints/leases preserved", async () => {
   const { store, engine, root } = blockedResearchRoot();
   const calls = [];
-  const r = await runOrchestration(engine, root.id, { runMission: okRunner(calls), env: {} });
+  const r = await runOrchestration(engine, root.id, { runMission: okRunner(calls), env: {}, manualResume: true }); // owner Run tap
   assert.equal(r.ok, true, r.detail);
   assert.equal(r.state, "done");
   assert.deepEqual(calls, ["Step 2: Verify research"], "done step never reruns");
@@ -312,7 +312,7 @@ test("e4: blocked retry with preserved attempts fails fast, repair cap not reset
     eng.blockMission(claimed.id, "still broken");
     return { ok: false, reason: "blocked", detail: "still broken" };
   };
-  const r = await runOrchestration(engine, root.id, { runMission: failing, env: {} });
+  const r = await runOrchestration(engine, root.id, { runMission: failing, env: {}, manualResume: true }); // owner Run tap
   assert.equal(r.state, "blocked", JSON.stringify(r));
   assert.deepEqual(calls, ["Step 2: Verify research"], "one more attempt only, not a fresh repair budget");
   const orch = store.get("missions", root.id).orchestration;

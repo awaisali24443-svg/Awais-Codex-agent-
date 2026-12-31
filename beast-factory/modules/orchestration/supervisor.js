@@ -77,7 +77,7 @@ export async function runOrchestration(engine, rootId, opts = {}) {
     } catch {}
   }
 }
-async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 52000, nowMs = Date.now, supervisorOwner = "main-office:orchestrator" } = {}) {
+async function runOrchestrationInner(engine, rootId, { runMission, env = process.env, fetchImpl, deadlineMs = 52000, nowMs = Date.now, supervisorOwner = "main-office:orchestrator", manualResume = false } = {}) {
   const store = engine.store;
   let root = store.get("missions", rootId);
   if (!root) { const e = new Error("mission not found"); e.statusCode = 404; throw e; }
@@ -202,7 +202,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       // 30min wall from original start -> instant re-block loop at 2/5).
       // Counters above are preserved; only the budget ceiling tops up,
       // bounded by the no-progress guard in extendBudgetOnResume.
-      const ext = extendBudgetOnResume(orch, { nowMs, reason: "blocked_resume" });
+      const ext = extendBudgetOnResume(orch, { nowMs, reason: "blocked_resume", manual: manualResume });
       orch.budgetExtension = ext.ok ? ext : null;
       orch.noProgressBlock = ext.ok ? null : ext.detail;
     }
@@ -231,7 +231,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     } catch {}
   };
     if (store.degraded) {
-      const delayMs = Math.max(5000, Math.min(300000, (store.nextProbeAt || Date.now() + 15000) - Date.now()));
+      const delayMs = Math.max(5000, Math.min(60000, (store.nextProbeAt || Date.now() + 15000) - Date.now()));
       pauseLease("storage_wait", delayMs);
       return { ok: true, state: "running", reason: "storage_wait",
         detail: "Postgres is temporarily unavailable — orchestration paused before claiming a child or spending quota; server supervisor retries after the storage probe.",
@@ -312,7 +312,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   // (long Code sandbox / idle gap): extend once, recorded, never loop.
   if (orch.state === "running" && !budgetCheck(orch, { nowMs }).ok) {
     const waitResume = ["storage_wait", "claim_wait", "provider_wait", "file_lease_wait"].includes(orch.nextResumeReason);
-    const ext = extendBudgetOnResume(orch, { nowMs, reason: "window_resume", countNoProgress: !waitResume });
+    const ext = extendBudgetOnResume(orch, { nowMs, reason: "window_resume", countNoProgress: !waitResume, manual: manualResume });
     if (ext.ok) { orch.budgetExtension = ext; save();
       appendMissionEvent(store, rootId, "orchestration_budget_extended",
         { resumeCount: ext.resumeCount, maxWallMs: orch.budget.maxWallMs, maxModelCalls: orch.budget.maxModelCalls }); }
@@ -414,7 +414,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       // Visible nextResumeAt/backoff prevents busy auto-resume loops and
       // Postgres write-conflict storms; no manual Reclaim is needed.
       const waitReason = waiting.reason || "claim_wait";
-      const delayMs = waiting.delayMs ?? (waitReason === "provider_wait" ? 60000 : waitReason === "storage_wait" ? Math.max(5000, Math.min(300000, (store.nextProbeAt || Date.now() + 15000) - Date.now())) : 15000);
+      const delayMs = waiting.delayMs ?? (waitReason === "provider_wait" ? 60000 : waitReason === "storage_wait" ? Math.max(5000, Math.min(60000, (store.nextProbeAt || Date.now() + 15000) - Date.now())) : 15000);
       orch.state = "running"; orch.providerWaits = (orch.providerWaits || 0) + (waitReason === "provider_wait" ? 1 : 0);
       save(); pauseLease(waitReason, delayMs);
       return { ok: true, state: "running", reason: waitReason,

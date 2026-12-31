@@ -13,10 +13,15 @@ import { cap } from "./shared.js";
 // text of objective sections. Empty dynamic section = blocker -> repair.
 const SECTION_RULES=[
   {key:"menu",obj:/\b(menu|prices?|rates?)\b/i,sel:/menu|items|price[-_ ]?list|pricing|rates/i,
-   ok:(t)=>((t.match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi)||[]).length>=3),
-   need:"at least 3 rendered menu items with Rs prices"},
+   // Supplied-facts: require min(3, prices supplied in brief); demanding
+   // 3 when brief gave 2 forced inventing a price (Phase0 template page).
+   ok:(t,el,objective="")=>{const supplied=(String(objective).match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi)||[]).length;
+     const rendered=(t.match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi)||[]).length;
+     return t.trim().length>=20 && rendered>=Math.min(3,supplied);},
+   need:"rendered menu items with the Rs prices supplied in the brief (up to 3)"},
   {key:"hours",obj:/\b(hours|timings?|opening)\b/i,sel:/hours|timing|opening|schedule/i,
-   ok:(t)=>/\d{1,2}(:\d{2})?\s*(am|pm|baje)/i.test(t)||/\b(open|close[sd]?|subah|sham|raat)\b[^<]{0,40}\d/i.test(t),
+   ok:(t,el,objective="")=>/\d{1,2}(:\d{2})?\s*(am|pm|baje)/i.test(t)||/\b(open|close[sd]?|subah|sham|raat)\b[^<]{0,40}\d/i.test(t)
+     || (!/\d{1,2}(:\d{2})?\s*(am|pm|baje)/i.test(objective) && t.trim().length>=20), // no times supplied: populated honest line passes, never invent hours
    need:"rendered opening hours with times"},
   {key:"location",obj:/\b(location|address|map)\b/i,sel:/location|address|map|visit/i,
    ok:(t)=>t.trim().length>=15,need:"rendered location/address text"},
@@ -178,7 +183,7 @@ export function renderedDomGate(artifacts=[],objective=""){
       const best=scored[0];
       sections.push({artifact:name,section:rule.key,renderedChars:best.text.length,
         container:best.el.id?`#${best.el.id}`:best.el.className||best.el.tagName});
-      if(wanted&&!rule.ok(best.text,best.el))
+      if(wanted&&!rule.ok(best.text,best.el,objective))
         findings.push({severity:"blocker",check:"objective-content",
           detail:`${name}: ${rule.key} section renders empty/incomplete (${best.text.length} chars${scriptError?`, script error: ${scriptError}`:""}) — needs ${rule.need}; data in a JS array that never reaches the DOM does not count`});
       else if(!wanted&&best.text.length<10)

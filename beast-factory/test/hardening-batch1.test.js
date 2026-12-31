@@ -379,7 +379,7 @@ test("hardening7/8: 429-short delayed fallback; PerDay rotates model, never same
     assert.equal(m.autoRecovery.cause, "429-perday");
     assert.notEqual(m.autoRecovery.toModelId, "helium");
   }
-  { // 503 delayed fallback sleeps 2-5s (injected, recorded)
+  { // 503 switch to a different model sleeps 0.5-1.5s (Phase0 fast switch)
     const store = new Store(null); const engine = new Engine(store);
     engine.createMission({ factory: "architect", title: "S", objective: "x", modelId: "helium" });
     const delays = [];
@@ -387,7 +387,7 @@ test("hardening7/8: 429-short delayed fallback; PerDay rotates model, never same
     const r = await runNext(engine, { factory: "architect", env, fetchImpl,
       sleepImpl: async (ms) => delays.push(ms), random: () => 0.5 });
     assert.equal(r.ok, true);
-    assert.equal(delays.length, 1); assert.ok(delays[0] >= 2000 && delays[0] <= 5000, `delay ${delays[0]}`);
+    assert.equal(delays.length, 1); assert.ok(delays[0] >= 500 && delays[0] <= 1500, `delay ${delays[0]}`);
   }
 });
 

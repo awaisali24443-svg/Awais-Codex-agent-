@@ -42,11 +42,11 @@ export class PostgresFallback extends Store {
       this.degradedKind = kind; this.degradedFailures++;
       return true;
     }
-    if (!this.degraded) this.probeBackoffMs = kind === "quota" ? this.probeMs : Math.min(15000, this.probeMs);
+    if (!this.degraded) this.probeBackoffMs = kind === "quota" ? Math.min(15000, this.probeMs) : Math.min(5000, this.probeMs); // Phase0: probe fast, pause never reads as forever
     this.degraded = true; this.degradedKind = kind; this.degradedFailures++;
     this.degradedReason = redactDbError(err, this.databaseUrl);
     this.nextProbeAt = t + this.probeBackoffMs;
-    this.probeBackoffMs = Math.min(this.probeBackoffMs * 2, kind === "quota" ? 600000 : 300000);
+    this.probeBackoffMs = Math.min(this.probeBackoffMs * 2, 60000); // cap 60s both kinds (was 600s/300s)
     this.loadFallback();
     this.writeFallback(true); // preserve cache to disk before instance dies
     return true;

@@ -10,6 +10,8 @@ import { circuitState, recordProviderOutcome, appendMissionEvent } from "../reli
 import { sleep, callGemini, liveThinkingWriter, ANTIGRAVITY_INPUT_CHAR_CAP, compactPack, mockEvidence, classifyProviderError, isAutoRecoverableError } from "./provider-call.js";
 import { blockModelError, finishEvidence } from "./evidence-finish.js";
 import { pollAntigravityMission } from "./poll.js";
+import { primaryTimeoutMs, fallbackTimeoutMs, switchDelayMs, chainEligible, isPageMission } from "./provider-chain.js";
+import { templateFallbackEvidence } from "./template-fallback.js";
 
 // ---- run one mission end to end -------------------------------------------
 export async function runMission(engine, mission, { workerId = null, env = process.env, fetchImpl = fetch, simulateCrashAfterCheckpoint = false, pollWindowMs, pollIntervalMs, sleepImpl = sleep, random = Math.random, now = Date.now } = {}) {
@@ -191,7 +193,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
       return await pollAntigravityMission(engine, mission.id, { workerId, leaseToken: fence.token, env, fetchImpl, pollWindowMs, pollIntervalMs, pack, firstInteraction: interaction });
     }
     let text;
-    try { text = await callGemini({ apiKey: key, model, pack, fetchImpl, timeoutMs: Math.max(5000, Math.min(serverless ? 45000 : 120000, deadline - Date.now() - 8000)), onThought: liveThinkingWriter(engine, mission.id, model) }); }
+    try { text = await callGemini({ apiKey: key, model, pack, fetchImpl, timeoutMs: primaryTimeoutMs({ deadline, serverless }), onThought: liveThinkingWriter(engine, mission.id, model) }); }
     catch (e) { return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error: e, what: "model", env, deadline, sleepImpl, random, now }); }
     let evidence = parseEvidence(text);
     if (!evidence && extractHtmlBody(text)) // real body, broken wrapper: salvage, don't burn a repair round
@@ -202,7 +204,23 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   } finally { clearInterval(beat); }
 }
 
-async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error, what, env = process.env, deadline = Date.now() + 55000, sleepImpl = sleep, random = Math.random, now = Date.now }) {
+// Chain exhausted on a page mission: deliver the deterministic WAIS
+// template page (preview/publish work) instead of a dead block.
+// Non-page work still blocks honestly. Phase0: 5/5 blocked, no page.
+function templateOrBlock(engine, mission, { workerId, pack, key, error, what, tried = [], now = Date.now, random = Math.random }) {
+  const fresh = engine.store.get("missions", mission.id) || mission;
+  if (isPageMission(fresh) && classifyProviderError(error)) {
+    const evidence = templateFallbackEvidence(fresh, {
+      cause: `${what} ${classifyProviderError(error).kind}`, modelsTried: tried });
+    const r = finishEvidence(engine, fresh, { workerId, leaseToken: mission.lease?.token || null,
+      requestNumber: fresh.requestCount || null, pack, evidence, rawText: null, key, mock: false });
+    return { ...r, templateFallback: true };
+  }
+  return blockModelError(engine, mission, error, what, { now, random });
+}
+
+async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl, selected, error, what, env = process.env, deadline = Date.now() + 55000, sleepImpl = sleep, random = Math.random, now = Date.now, attemptsThisRun = 1, tried = null }) {
+  tried = tried || [selected.modelId];
   const store = engine.store;
   const fence = { workerId, token: mission.lease?.token || null }; // snapshot token, never the store's current owner token
   const kind = isAutoRecoverableError(error);
@@ -211,13 +229,14 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   // at attempt/request 3. Each fallback is a different model and still
   // passes reserveQuota/model-RPD/cost caps; no unbounded retry.
   if (!kind || (fresh.requestCount || 0) >= PROVIDER_RETRY_CAP
-      || ((fresh.requestCount || 0) >= 2 && !["429", "429-short", "429-perday", "input-limit", "503", "timeout"].includes(kind))) // 503/timeout rotate through the bounded ladder too (Security 503 froze chai)
-    return blockModelError(engine, mission, error, what, { now, random });
-  if (deadline - Date.now() < 15000) return blockModelError(engine, mission, error, what, { now, random }); // visible blocked+backoff; auto-recovery eligibility remains
+      || ((fresh.requestCount || 0) >= 2 && !["429", "429-short", "429-perday", "input-limit", "503", "timeout", "timed out"].includes(kind))) // 503/timeout rotate through the bounded ladder too (Security 503 froze chai)
+    return templateOrBlock(engine, mission, { workerId, pack, key, error, what, tried, now, random });
+  if (deadline - Date.now() < 15000) return templateOrBlock(engine, mission, { workerId, pack, key, error, what, tried, now, random }); // no time for another model: page now, not a block
   const fbFirst = autoRecoveryFallback(selected, env);
-  const fallback = (fbFirst && engine.quotaRoomFor(fbFirst)) ? fbFirst
-    : rotationCandidates(selected, env).find((c) => engine.quotaRoomFor(c)) || fbFirst;
-  if (!fallback) return blockModelError(engine, mission, error, what, { now, random });
+  const fallback = (fbFirst && !tried.includes(fbFirst.modelId) && engine.quotaRoomFor(fbFirst)) ? fbFirst
+    : rotationCandidates(selected, env).find((c) => !tried.includes(c.modelId) && engine.quotaRoomFor(c))
+    || (fbFirst && !tried.includes(fbFirst.modelId) ? fbFirst : null);
+  if (!fallback) return templateOrBlock(engine, mission, { workerId, pack, key, error, what, tried, now, random });
   // Delayed fallback (Google: exponential backoff + jitter, transient
   // only): on 503 sleep 2-5s+jitter before the fallback call when the
   // deadline still leaves >=15s; 429-short sleeps its retryDelay (capped
@@ -226,7 +245,7 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   // not an extra request.
   const pf = classifyProviderError(error);
   let delayMs = 0;
-  if (kind === "503") delayMs = 2000 + Math.floor(random() * 3000);
+  if (kind === "503") delayMs = switchDelayMs(random); // different model: switch fast
   else if (kind === "429-short") delayMs = Math.min(Math.max((pf?.retryDelaySec || 2) * 1000, 1000), 10000);
   else if (kind === "429") delayMs = Math.min(Math.max((pf?.retryDelaySec || 5) * 1000, 1000), 10000);
   const cappedDelay = Math.min(delayMs, Math.max(0, deadline - Date.now() - 15000));
@@ -265,12 +284,29 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   if (store.degraded || !engine.leaseFenceOk(mission.id, fence))
     return { ok: false, reason: store.degraded ? "storage_wait" : "claim_lost", detail: "claim/storage not durable before the fallback call — no fallback call made", mission: store.get("missions", mission.id), autoRecovery };
   let text;
-  try { text = await callGemini({ apiKey: key, model: fallback.apiModel, pack, fetchImpl, timeoutMs: deadline - Date.now() - 5000, onThought: liveThinkingWriter(engine, mission.id, fallback.apiModel) }); }
+  try { text = await callGemini({ apiKey: key, model: fallback.apiModel, pack, fetchImpl, timeoutMs: fallbackTimeoutMs({ deadline }), onThought: liveThinkingWriter(engine, mission.id, fallback.apiModel) }); }
   catch (e2) {
+    const kind2 = isAutoRecoverableError(e2);
+    const fresh2 = store.get("missions", mission.id);
+    // Chain: 503/timeout switches to the NEXT model in the same window
+    // (max 3 models/run, tried excluded, cap + deadline bounded) —
+    // Phase0 blocked after one fallback while 6 models sat unused.
+    if (kind2 && chainEligible({ kind: kind2, attemptsThisRun: attemptsThisRun + 1,
+          requestCount: fresh2.requestCount || 0, cap: PROVIDER_RETRY_CAP })
+        && deadline - Date.now() > 20000) {
+      return maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImpl,
+        selected: fallback, error: e2, what, env, deadline, sleepImpl, random, now,
+        attemptsThisRun: attemptsThisRun + 1, tried: [...tried, fallback.modelId] });
+    }
     if (classifyProviderError(e2)) recordProviderOutcome(store, fallback.modelId, false, now()); // breaker sees fallback failure
     engine.spendQuota(mission, "confirmed", { ...fence, requestNumber: reserve.requestNumber, entryId: reserve.entry.id });
     const detail2 = e2.name === "TimeoutError" || e2.name === "AbortError" ? "fallback request timed out" : e2.message;
-    engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery on ${fallback.name} also failed: ${detail2} (2 requests spent on provider failure — provider-recovery requeue rotates to the next model; bounded ladder cap ${PROVIDER_RETRY_CAP})`,
+    if (isPageMission(fresh2) && classifyProviderError(e2)) {
+      const r = templateOrBlock(engine, mission, { workerId, pack, key, error: e2, what,
+        tried: [...tried, fallback.modelId], now, random });
+      return { ...r, autoRecovery };
+    }
+    engine.blockMission(mission.id, `${what} request failed: ${error.message} — auto-recovery on ${fallback.name} also failed: ${detail2} (${fresh2.requestCount || 2} requests spent on provider failure — provider-recovery requeue rotates to the next model; bounded ladder cap ${PROVIDER_RETRY_CAP})`,
       { providerFailure: classifyProviderError(e2), now: now(), random, ...fence });
     return { ok: false, reason: "model_error", detail: detail2, autoRecovery };
   }

@@ -6,3 +6,5 @@ export { ANTIGRAVITY_AGENT_ID, summarizeSteps, interactionOutputText, interactio
 export { callGemini, liveThinkingWriter, ANTIGRAVITY_INPUT_CHAR_CAP, compactPack, mockEvidence, classifyProviderError, isAutoRecoverableError } from "./provider-call.js";
 export { SANDBOX_NO_PROGRESS_MS, SANDBOX_MAX_AGE_MS, sandboxStale, pollAntigravityMission } from "./poll.js";
 export { runMission, runNext } from "./run.js";
+export { primaryTimeoutMs, fallbackTimeoutMs, switchDelayMs, chainEligible, isPageMission } from "./provider-chain.js";
+export { templateFallbackPage, templateFallbackEvidence, extractSuppliedFacts } from "./template-fallback.js";

@@ -34,7 +34,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "
 
 test("batch2-1/2: Run-by-id, requeue auto-run, retry ladder card behaviour", () => {
   for (const m of ["data-run=", "runMissionById", "requeueAndRun",
-    'body: JSON.stringify({ missionId: id })', "await runMissionById(r.mission.id)",
+    'body: JSON.stringify({ missionId: id, manual: true })', "await runMissionById(r.mission.id)",
     "missionRetryLine", "missionActs", "waiting: provider retry at"])
     assert.ok(js.includes(m), `js marker ${m}`);
   assert.ok(!js.includes('body: JSON.stringify({ factory: current }) }); await load(); toast(rr.ok'),

@@ -28,8 +28,17 @@ export function createSupervisor(ctx) {
     }
     if (mission.plan?.steps?.length >= 3 && !mission.projectId
       && mission.orchestration?.state !== "done"
-      && ["queued", "running", "blocked"].includes(mission.status))
+      && ["queued", "running", "blocked"].includes(mission.status)) {
+      // Blocked is stable (Phase0): server auto-resume only for due waits
+      // (gate repair / nextResumeAt reached); terminal blocks wait for
+      // the owner's manual Run instead of looping every tick.
+      const orch = mission.orchestration;
+      const gateRepairDue = orch?.steps?.some((st) => st.gateRepair && ["pending", "running"].includes(st.status));
+      const waitDue = orch?.nextResumeAt && Date.parse(orch.nextResumeAt) <= Date.now();
+      if ((mission.status === "blocked" || orch?.state === "blocked") && !gateRepairDue && !waitDue)
+        return { ok: true, reason: "blocked_stable", mission };
       return runOrchestration(engine, mission.id, { runMission, env, fetchImpl, deadlineMs: isServerless(env) ? 52000 : 240000 });
+    }
     if (["blocked", "failed"].includes(mission.status) && recoveryEligible(mission))
       mission = engine.requeueMission(mission.id, {});
     if (mission.status === "queued" || isLeaseExpired(mission))

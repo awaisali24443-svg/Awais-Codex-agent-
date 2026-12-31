@@ -84,18 +84,18 @@ test("auto-recovery: Antigravity create 503 -> Helium completes", async () => {
   assert.equal(m.status, "verify"); assert.equal(m.requestCount, 2); assert.equal(m.antigravity, null);
 });
 
-test("auto-recovery: fallback also 503 -> blocked; one manual provider-recovery requeue remains (2026-12-27)", async () => {
+test("auto-recovery: chain 503x3 -> blocked after 3 models; manual provider-recovery requeue remains (Phase0 chain)", async () => {
   const { store, engine } = fresh();
   const { mission } = engine.createMission({ factory: "architect", title: "Spec", objective: "design", modelId: "helium" });
-  const { fetchImpl, calls } = fakeGemini({ "gemini-helium": 503, "gemini-3.5-flash-lite": 503 });
+  const { fetchImpl, calls } = fakeGemini({ "gemini-helium": 503, "gemini-3.5-flash-lite": 503, "gemini-4-hydrogen": 503 });
   const r = await runNext(engine, { factory: "architect", env, fetchImpl, sleepImpl: async () => {} });
-  assert.equal(r.ok, false); assert.equal(calls.length, 2);
+  assert.equal(r.ok, false); assert.equal(calls.length, 3, "chain tried 3 models in one window");
   const m = store.get("missions", mission.id);
-  assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 2);
+  assert.equal(m.status, "blocked"); assert.equal(m.requestCount, 3);
   assert.match(m.blockedReason, /auto-recovery on .* also failed/);
   // Both requests died on provider 503 with no output: the one recorded
   // provider-recovery requeue (Flash Lite) is allowed; no fourth after it.
-  const rq = engine.requeueMission(m.id, { modelId: "flash-lite-3-5" });
+  const rq = engine.requeueMission(m.id, { modelId: "flash-lite-3-5", now: Date.parse(m.nextRetryAt || 0) + 1 }); // after recorded backoff
   assert.equal(rq.status, "queued"); assert.ok(rq.providerRecovery?.approvedAt);
 });
 

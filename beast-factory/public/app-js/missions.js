@@ -23,7 +23,7 @@ const statusBadgeClass = (s) => s === "done" ? "ok" : ["blocked", "failed"].incl
 // names the actual mission that ran.
 async function runMissionById(id) {
   const before = state?.missions.find((x) => x.id === id);
-  const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: id }) });
+  const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: id, manual: true }) });
   await load();
   const title = r.mission?.title || before?.title || "Task";
   const orchState = r.state || r.orchestration?.state || r.mission?.orchestration?.state;

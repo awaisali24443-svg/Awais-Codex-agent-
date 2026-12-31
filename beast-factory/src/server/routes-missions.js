@@ -210,7 +210,7 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
     if (orchTarget && !orchTarget.projectId && orchTarget.plan?.steps?.length >= 3
       && orchTarget.orchestration?.state !== "done"
       && ["queued", "running", "blocked"].includes(orchTarget.status)) {
-      const r = await runOrchestration(engine, orchTarget.id, { runMission, env, fetchImpl });
+      const r = await runOrchestration(engine, orchTarget.id, { runMission, env, fetchImpl, manualResume: b.manual === true });
       broadcast("run", { ok: r.ok, reason: r.reason || null, missionId: orchTarget.id });
       const out = { ok: r.ok, reason: r.reason || null, detail: r.detail || null,
         state: r.state || null, done: r.done ?? null, total: r.total ?? null,

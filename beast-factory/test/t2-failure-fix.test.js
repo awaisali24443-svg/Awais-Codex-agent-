@@ -71,9 +71,13 @@ test("flush: real DB error surfaces cause + diagnostics, never generic", async (
 
 test("budget: wait-resumes do not burn no-progress guard; work resumes do", () => {
   const orch = { modelCalls: 25, repairs: 0, budget: { maxModelCalls: 25, maxWallMs: 1000, maxRepairs: 12 },
-    steps: [{ status: "done" }, { status: "done" }, { status: "done" }, { status: "pending" }] };
-  for (let i = 0; i < 8; i++)
-    assert.equal(extendBudgetOnResume(orch, { countNoProgress: false, reason: "window_resume" }).ok, true);
+    steps: [{ status: "done" }, { status: "done" }, { status: "done" }, { status: "pending" }] , budgetExt: { count: 1, lastDone: 3, noProgress: 0 } };
+  const wallBefore = orch.budget.maxWallMs;
+  for (let i = 0; i < 8; i++) {
+    const w = extendBudgetOnResume(orch, { countNoProgress: false, reason: "window_resume" });
+    assert.equal(w.ok, true); assert.equal(w.extended, false, "Phase0: waits never extend budget");
+  }
+  assert.equal(orch.budget.maxWallMs, wallBefore);
   let r;
   for (let i = 0; i < 6; i++) r = extendBudgetOnResume(orch, {});
   assert.equal(r.ok, false);

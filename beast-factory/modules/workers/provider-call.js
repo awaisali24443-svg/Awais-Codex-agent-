@@ -6,12 +6,13 @@ import { mockPage } from "./mock-page.js";
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- model call ------------------------------------------------------------
-export async function callGemini({ apiKey, model, pack, fetchImpl = fetch, timeoutMs = 45000, onThought = null }) {
+export async function callGemini({ apiKey, model, pack, fetchImpl = fetch, timeoutMs = 45000, idleMs = 15000, onThought = null }) {
   const prompt = buildPrompt(pack);
   // Streaming + HIGH thinking for Helium/Hydrogen (owner order: never
   // lower thinking; show thought summaries live instead). Idle timeout
-  // resets per chunk inside streamGemini.
-  const { text, usage } = await streamGemini({ apiKey, model, prompt, fetchImpl,
+  // resets per chunk inside streamGemini; 15s silence = dead model,
+  // switch fast instead of burning the whole window (Phase0).
+  const { text, usage } = await streamGemini({ apiKey, model, prompt, fetchImpl, idleMs,
     timeoutMs: Math.max(1000, Math.min(120000, timeoutMs)), onThought,
     generationConfig: { responseMimeType: "application/json" } }); // no responseSchema: catalogue support varies, a 400 burns the one request
   if (usage) callGemini.lastUsage = { promptTokens: usage.promptTokenCount || null, outputTokens: usage.candidatesTokenCount || null, totalTokens: usage.totalTokenCount || null };

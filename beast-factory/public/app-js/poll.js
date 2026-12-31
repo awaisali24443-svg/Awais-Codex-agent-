@@ -3,6 +3,7 @@ import { state } from "./state.js";
 import { api, toast } from "./api.js";
 import { load, setRenderDeferredForFocus } from "./load.js";
 import { leaseExpired } from "./missions.js";
+import { autoResumePriority } from "./resume-policy.js";
 import { noteRec } from "./voice.js";
 
 // State polling cadence: fast only while something is running/verify.
@@ -34,47 +35,10 @@ const orchResumeAt = new Map();
 function maybeAutoResume() {
   if (!state || window.__orchResuming || state.server?.storageDegraded) return false; // server supervisor probes/retries; tab must not hammer storage
   const now = Date.now();
-  const priority = (m) => {
-    if (m.parentMissionId) return null;
-    // Stale planning first, freshest first: killed planner auto-replans
-    // and runs with zero manual taps; old stuck roots cannot starve it.
-    if (m.status === "queued" && m.submission?.state === "planning" && !m.plan
-        && now - Date.parse(m.submission?.at || 0) >= 65000
-        && now - (orchResumeAt.get(m.id) || 0) >= 15000) return 0;
-    if (!m.orchestration?.steps?.length) {
-      if (m.status === "queued" && m.plan?.steps?.length && m.submission?.state !== "planning"
-          && now - (orchResumeAt.get(m.id) || 0) >= 15000) return 1;
-      // Gemini 503/provider block auto-recovers when backoff is due.
-      if (["blocked", "failed"].includes(m.status) && m.recoveryEligible
-          && !(m.nextRetryAt && Date.parse(m.nextRetryAt) > now)
-          && now - (orchResumeAt.get(m.id) || 0) >= 15000) return 2;
-      return null;
-    }
-    if (!["running", "blocked", "done"].includes(m.orchestration.state)) return null;
-    if (!["running", "blocked", "queued"].includes(m.status)) return null;
-    const allDone = m.orchestration.steps.every((st) => st.status === "done");
-    if (allDone || m.orchestration.state === "done")
-      return now - (orchResumeAt.get(m.id) || 0) >= 5000 ? 2 : null;
-    const claimWait = m.orchestration.steps.some((st) => ["pending", "running"].includes(st.status)
-      && st.childMissionId
-      && ["queued", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
-    if (claimWait) return (!m.orchestration.nextResumeAt || Date.parse(m.orchestration.nextResumeAt) <= now)
-      && now - (orchResumeAt.get(m.id) || 0) >= 15000 ? 2 : null;
-    const resumeDue = m.orchestration.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) <= now;
-    if (resumeDue && now - (orchResumeAt.get(m.id) || 0) >= 5000) return 2;
-    const childPollDue = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
-      && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
-      && leaseExpired(state.missions.find((x) => x.id === st.childMissionId) || {}));
-    if (now - (orchResumeAt.get(m.id) || 0) < (childPollDue ? 5000 : 15000)) return null;
-    if (childPollDue) return 3;
-    const childDone = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
-      && ["verify", "done", "blocked", "failed"].includes(state.missions.find((x) => x.id === st.childMissionId)?.status));
-    const liveChild = m.orchestration.steps.some((st) => st.status === "running" && st.childMissionId
-      && state.missions.find((x) => x.id === st.childMissionId)?.status === "running"
-      && !leaseExpired(state.missions.find((x) => x.id === st.childMissionId) || {}));
-    return (leaseExpired(m) || childDone || (m.status !== "running" && !liveChild)
-      || (m.orchestration.state === "blocked" && !liveChild && leaseExpired(m))) ? 3 : null;
-  };
+  // Blocked is stable (Phase0): policy auto-resumes only due waits,
+  // never terminal blocks. Manual Run is the way out of those.
+  const priority = (m) => autoResumePriority(m, state.missions,
+    { now, lastResumeAt: orchResumeAt.get(m.id) || 0 });
   const stuckRoot = state.missions
     .map((m) => ({ m, p: priority(m) })).filter((x) => x.p !== null)
     .sort((a, b) => a.p - b.p

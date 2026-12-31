@@ -64,10 +64,14 @@ test("core: provider failure/timeout surfaces on card, never silent", async () =
   const fetchImpl = async () => { const e = new Error("aborted"); e.name = "TimeoutError"; throw e; };
   const r = await runMission(engine, claimed, { env: { GEMINI_API_KEY: "test-key-123456" }, fetchImpl,
     sleepImpl: async () => {}, random: () => 0 });
-  assert.equal(r.ok, false);
+  // Phase0: all models timed out on a page mission -> deterministic
+  // template page delivered (verify), failure surfaced in evidence,
+  // never silent and never a dead block.
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.equal(r.templateFallback, true);
   const m = store.get("missions", mission.id);
-  assert.equal(m.status, "blocked");
-  assert.match(m.blockedReason, /timed out|failed/i, "exact reason on the card");
+  assert.equal(m.status, "verify");
+  assert.match(m.evidence.summary, /models unavailable|timed out/i, "exact reason on the card");
 });
 
 test("core: build done with summary-only artifact is blocked, not verify", async () => {

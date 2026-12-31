@@ -41,7 +41,7 @@ const slopPage = { name: "index.html", owner: "code", content:
    <section><h2>What customers say</h2><blockquote>"Amazing!" — John Doe</blockquote></section>
    <img src="shop.jpg"><a href="#">Order</a><a href="#nowhere">Menu</a></body></html>` };
 test("anti-slop linter blocks purple gradient, glass-blob, emoji, fake review, dead links, alt, h1, tel/hours/bar", () => {
-  const r = antiSlopGate([slopPage], "coffee shop landing page website");
+  const r = antiSlopGate([slopPage], "coffee shop landing page website, call 0300 1234567, open 8am to 10pm daily"); // supplied phone/hours omitted = blocker (Phase0 supplied-facts rule)
   assert.equal(r.ok, false);
   const checks = r.findings.filter((f) => f.severity === "blocker").map((f) => f.check);
   for (const c of ["slop:purple-gradient", "slop:glass-blob", "slop:emoji-cards", "slop:fake-testimonial",

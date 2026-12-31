@@ -161,7 +161,7 @@ test("gate blocker dispatches bounded repair step instead of dead-end block", as
 });
 
 test("UI auto-resume covers all-done, orch-done and claim-wait roots", () => {
-  assert.match(app, /allDone \|\| m\.orchestration\.state === "done"/);
+  assert.match(app, /allDone \|\| orch\.state === "done"/);
   assert.match(app, /claimWait/);
   assert.match(app, /nextResumeAt/);
   assert.match(app, /Auto-resume failed/);

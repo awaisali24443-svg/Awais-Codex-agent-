@@ -60,10 +60,19 @@ export function antiSlopGate(artifacts = [], objective = "") {
       add("warning", "img-alt", "empty alt on a content image — describe it");
   }
   if (isLocal) {
+    // Supplied-facts rule (Phase0): tel/hours are blockers only when the
+    // brief SUPPLIED them and the page omitted them. When not supplied,
+    // blocking forced inventing a fake phone/hours — warning instead.
+    const suppliedPhone = /(?:\+?92|0)3\d{2}[\s-]?\d{7}\b|\+?\d[\d\s-]{9,14}\d/.test(objective);
+    const suppliedHours = /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(objective);
     if (!/href\s*=\s*["']tel:/i.test(body))
-      add("blocker", "tel-link", "local business page with no tel: tap-to-call link — phone is the #1 conversion action");
+      add(suppliedPhone ? "blocker" : "warning", "tel-link", suppliedPhone
+        ? "brief supplied a phone but page has no tel: tap-to-call link — phone is the #1 conversion action"
+        : "no phone in brief and no tel: link — supply the real number, never invent one");
     if (!/\b\d{1,2}\s*(?::\d{2})?\s*(?:am|pm)\b/i.test(text) && !/opening hours|open daily|24\/7/i.test(text))
-      add("blocker", "hours", "no opening hours on a local page — hours + address above the fold area");
+      add(suppliedHours ? "blocker" : "warning", "hours", suppliedHours
+        ? "brief supplied opening hours but page shows none — hours + address above the fold area"
+        : "no hours in brief and none on page — supply real hours, never invent them");
     if (!/w-actionbar/.test(body))
       add("blocker", "action-bar", "no mobile sticky action bar (w-actionbar: Call / Directions / WhatsApp) — required on local pages");
     else if (!/w-actionbar[\s\S]{0,600}tel:/i.test(body))

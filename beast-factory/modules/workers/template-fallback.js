@@ -1,0 +1,125 @@
+// Deterministic template fallback page (Phase0 FAIL fix, 2026-12-31).
+// When every model in the provider chain is down (503/timeout), a
+// page mission still delivers a real styled page built from the WAIS
+// component CSS + vertical recipe — preview and publish work on it,
+// and the user can edit/regenerate when models return. Honesty rules:
+// supplied facts only (phone/hours/prices extracted verbatim from the
+// brief), nothing invented, fallback labelled in page + evidence.
+import { componentCss } from "../templates/components.js";
+import { selectDesign, detectCategory } from "../templates/select.js";
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// Verbatim fact extraction from the brief. Returns nulls when absent —
+// absent facts are omitted/generic, never invented.
+export function extractSuppliedFacts(text = "") {
+  const t = String(text);
+  const phone = t.match(/(?:\+?92|0)3\d{2}[\s-]?\d{7}\b|\+?\d[\d\s-]{9,14}\d/)?.[0]?.trim() || null;
+  const hours = t.match(/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*(?:-|–|to)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i)?.[0]
+    || t.match(/\bopen(?:ing hours)?[^.\n]{0,40}\b(?:daily|24\/7|seven days)\b/i)?.[0] || null;
+  const items = [];
+  for (const m of t.matchAll(/([A-Za-z][A-Za-z &'-]{2,40}?)\s*(?:Rs\.?|PKR|\$)?\s*(\d{2,6})\b/g)) {
+    const name = m[1].trim().replace(/^(menu|items?|prices?|and|with)\s+/i, "");
+    if (name.length >= 3 && !/^(open|hours|call|phone)$/i.test(name)
+        && items.length < 8 && !items.some((i) => i.name.toLowerCase() === name.toLowerCase()))
+      items.push({ name, price: m[2] });
+  }
+  const location = t.match(/\b(?:in|at|near|located at)\s+([A-Z][A-Za-z ]{2,40}?)(?:[.,\n]|$)/)?.[1]?.trim() || null;
+  return { phone, hours, items, location };
+}
+
+export function businessName(mission = {}) {
+  const title = String(mission.title || "").replace(/^step\s*\d+\s*:\s*/i, "").trim();
+  const obj = String(mission.objective || "");
+  const forMatch = obj.match(/\bfor\s+([A-Z][\w&' ]{2,40}?)(?:\s+(?:website|landing|page|site|menu|dashboard)\b|[.,\n]|$)/);
+  const name = (forMatch?.[1] || title || "Our Business").trim();
+  return name.length > 48 ? name.slice(0, 48).trim() : name;
+}
+
+const CATEGORY_SERVICES = {
+  "restaurant-cafe": ["Fresh menu, made to order", "Takeaway and family seating", "Honest prices, no surprises"],
+  bakery: ["Fresh baked every morning", "Custom cakes on order", "Takeaway counter"],
+  clinic: ["Appointments without the wait", "Clear fees before treatment", "Follow-up care included"],
+  salon: ["Walk-ins welcome", "Clean tools, every client", "Bridal and party bookings"],
+  fitness: ["Coached sessions", "Plans for every level", "First visit tour free"],
+  ecommerce: ["Quality checked before dispatch", "Cash on delivery available", "Easy returns"],
+  "dashboard-crud": ["Orders at a glance", "Add, edit and track records", "Totals that always add up"],
+};
+const genericServices = (cat) => CATEGORY_SERVICES[cat]
+  || ["Quality work, done properly", "Clear pricing before we start", "Friendly, reliable service"];
+
+export function templateFallbackPage(mission = {}) {
+  const brief = `${mission.title || ""} ${mission.objective || ""} ${mission.context || ""}`;
+  const facts = extractSuppliedFacts(brief);
+  const name = businessName(mission);
+  const sel = selectDesign(brief);
+  const category = detectCategory(brief);
+  const css = componentCss(sel.tokens);
+  const tel = facts.phone ? facts.phone.replace(/[\s-]/g, "") : null;
+  const wa = tel ? tel.replace(/^\+/, "").replace(/^0/, "92") : null;
+  const menuRows = facts.items.length
+    ? facts.items.map((i) => `<li><span>${esc(i.name)}</span><span class="dots"></span><b>Rs ${esc(i.price)}</b></li>`).join("")
+    : genericServices(category).map((s) => `<li><span>${esc(s)}</span><span class="dots"></span><b>Ask us</b></li>`).join("");
+  const services = genericServices(category).map((s) =>
+    `<article class="w-card"><h3 class="w-h3">${esc(s.split(",")[0])}</h3><p>${esc(s)} — visit us or send a message and we will confirm the details.</p></article>`).join("");
+  const callBtn = tel ? `<a class="w-btn" href="tel:${esc(tel)}">Call ${esc(facts.phone)}</a> ` : "";
+  const waBtn = wa ? `<a class="w-btn" href="https://wa.me/${esc(wa)}">WhatsApp us</a>` : `<a class="w-btn" href="#contact">Send a message</a>`;
+  const hoursLine = facts.hours
+    ? `Opening hours: ${esc(facts.hours)}.`
+    : "Opening hours: message us to confirm today's hours before you visit.";
+  const locationLine = facts.location
+    ? `Find us in ${esc(facts.location)} — walk-ins welcome.`
+    : "Visit us in store — walk-ins welcome, or message us first and we will guide you.";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8">`
+    + `<title>${esc(name)}</title><meta name="viewport" content="width=device-width, initial-scale=1">`
+    + `<meta name="description" content="${esc(name)} — menu, services, hours and contact."><style>${css}</style></head>`
+    + `<body id="top"><header class="w-nav"><div class="w-wrap w-nav-in">`
+    + `<a class="w-logo" href="#top">${esc(name)}</a>`
+    + `<nav><ul class="w-links"><li><a href="#menu">Menu</a></li><li><a href="#services">Services</a></li>`
+    + `<li><a href="#hours">Hours</a></li><li><a href="#contact">Contact</a></li></ul></nav></div></header>`
+    + `<main><section class="w-hero"><div class="w-wrap"><p class="w-eyebrow">${esc(name)}</p>`
+    + `<h1 class="w-h1">${esc(name)} — fresh, honest, ready when you are</h1>`
+    + `<p class="w-lead">${esc(hoursLine)} ${esc(locationLine)}</p>`
+    + `<p>${callBtn}${waBtn}</p></div></section>`
+    + `<section class="w-section" id="menu"><div class="w-wrap"><h2 class="w-h2">Menu &amp; prices</h2>`
+    + `<ul class="w-menu">${menuRows}</ul></div></section>`
+    + `<section class="w-section w-section--alt" id="services"><div class="w-wrap"><h2 class="w-h2">What we offer</h2>`
+    + `<div class="w-grid">${services}</div></div></section>`
+    + `<section class="w-section" id="hours"><div class="w-wrap"><h2 class="w-h2">Opening hours</h2>`
+    + `<p>${esc(hoursLine)}</p><p>${esc(locationLine)}</p></div></section>`
+    + `<section class="w-section w-section--alt" id="contact"><div class="w-wrap"><h2 class="w-h2">Contact &amp; booking</h2>`
+    + (tel ? `<p>Call <a href="tel:${esc(tel)}">${esc(facts.phone)}</a> or message us on WhatsApp.</p>` : `<p>Send the form and we will reply with timings and availability.</p>`)
+    + `<form id="w-contact-form"><p><label for="w-name">Your name</label><br><input id="w-name" name="name" required></p>`
+    + `<p><label for="w-phone">Phone</label><br><input id="w-phone" name="phone" type="tel" required></p>`
+    + `<p><label for="w-msg">Message</label><br><textarea id="w-msg" name="message" rows="3"></textarea></p>`
+    + `<p><button class="w-btn" type="submit">Send request</button></p>`
+    + `<p id="w-form-status" role="status"></p></form></div></section></main>`
+    + `<footer class="w-footer"><div class="w-wrap">${esc(name)} — ${esc(hoursLine)}`
+    + `<br><small>Built with the WAIS template while AI models were unavailable — edit or regenerate anytime.</small></div></footer>`
+    + `<nav class="w-actionbar" aria-label="Quick actions">`
+    + (tel ? `<a class="w-ab-call" href="tel:${esc(tel)}">Call</a>` : `<a class="w-ab-call" href="#contact">Contact</a>`)
+    + `<a href="#menu">Menu</a>`
+    + (wa ? `<a href="https://wa.me/${esc(wa)}">WhatsApp</a>` : `<a href="#hours">Hours</a>`)
+    + `</nav><script>document.getElementById("w-contact-form").addEventListener("submit",function(e){e.preventDefault();`
+    + `document.getElementById("w-form-status").textContent="Request noted — we will confirm shortly. This is not a confirmed booking yet.";});</script>`
+    + `</body></html>`;
+}
+
+export function templateFallbackEvidence(mission = {}, { cause = "provider unavailable", modelsTried = [] } = {}) {
+  const facts = extractSuppliedFacts(`${mission.title || ""} ${mission.objective || ""} ${mission.context || ""}`);
+  const missing = [!facts.phone && "phone/WhatsApp", !facts.hours && "opening hours",
+    !facts.items.length && "menu/services with prices"].filter(Boolean);
+  return {
+    status: "done", templateFallback: true,
+    summary: `AI models unavailable (${cause}${modelsTried.length ? `; tried ${modelsTried.join(", ")}` : ""}) — delivered a deterministic WAIS template page instead of blocking. Preview and publish work now; edit or regenerate when models return.`,
+    artifacts: [{ name: "index.html", summary: "WAIS template fallback page (models unavailable)",
+      content: templateFallbackPage(mission) }],
+    evidence: ["template page built from WAIS component CSS + vertical recipe, zero model calls",
+      `supplied facts used verbatim: ${[facts.phone && "phone", facts.hours && "hours", facts.items.length && `${facts.items.length} priced items`].filter(Boolean).join(", ") || "none in brief"}`],
+    risks: ["Template fallback, not a model-designed page — quality is the WAIS baseline, regenerate for the full design.",
+      ...(missing.length ? [`Missing intake data (not invented): ${missing.join(", ")}.`] : [])],
+    next: "Publish as-is, or regenerate/edit when models are back.",
+    skills_applied: [],
+  };
+}

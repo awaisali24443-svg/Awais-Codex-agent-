@@ -35,29 +35,18 @@ function scriptedGemini(outcomes) {
   return { fetchImpl, calls };
 }
 
-test("recovery: brain-lane Security 503 + fallback 503 stays recovery-eligible, Flash Lite requeue completes as recorded request 3", async () => {
+test("recovery: brain-lane Security 503 chain completes in-run on third model (Phase0)", async () => {
   const store = new Store(null); const engine = new Engine(store);
   const { project } = createClientProject(store, { clientName: "T", projectName: "proj-1", intake: {} });
   const { mission } = engine.createMission({ factory: "security", title: "Security: test",
     objective: "audit", modelId: "helium", projectId: project.id });
   const { fetchImpl, calls } = scriptedGemini([503, 503, "ok"]);
   const r1 = await runNext(engine, { factory: "security", env, fetchImpl, sleepImpl: async () => {} });
-  assert.equal(r1.ok, false); assert.equal(calls.length, 2);
-  const blocked = store.get("missions", mission.id);
-  assert.equal(blocked.status, "blocked"); assert.equal(blocked.requestCount, 2);
-  assert.equal(blocked.resolvedModelId, "flash-lite-3-5", "auto-recovery already switched model (old UI hid button for this)");
-  assert.equal(isProviderFailure(blocked.blockedReason), true);
-  assert.equal(recoveryEligible(blocked), true, "ANY provider-failure block is eligible, incl. brain-lane Security at cap");
-
-  const rq = engine.requeueMission(mission.id, { modelId: "flash-lite-3-5" });
-  assert.equal(rq.status, "queued"); assert.equal(rq.projectId, project.id, "project/progress preserved");
-  assert.ok(rq.providerRecovery?.approvedAt, "provider-recovery run recorded");
-
-  const r2 = await runNext(engine, { factory: "security", env, fetchImpl, sleepImpl: async () => {} });
-  assert.equal(r2.ok, true); assert.equal(calls.length, 3);
+  assert.equal(r1.ok, true, JSON.stringify(r1));
+  assert.equal(calls.length, 3, "503 chain switched twice in one window, no manual requeue");
   const done = store.get("missions", mission.id);
   assert.equal(done.status, "verify"); assert.equal(done.requestCount, 3);
-  assert.match(done.requests.at(-1).reason, /provider-recovery/);
+  assert.equal(done.projectId, project.id, "project/progress preserved");
   assert.equal(recoveryEligible(done), false);
 });
 
