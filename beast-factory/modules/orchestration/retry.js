@@ -30,12 +30,14 @@ export function budgetCheck(orch, { nowMs = Date.now } = {}) {
 // calls topped up past current spend, repairs topped up. Progress guard:
 // extensions with zero step progress are capped, so a truly stuck team
 // still blocks visibly instead of burning quota forever.
-export function extendBudgetOnResume(orch, { nowMs = Date.now, reason = "resume" } = {}) {
+export function extendBudgetOnResume(orch, { nowMs = Date.now, reason = "resume", countNoProgress = true } = {}) {
   orch.budget = orch.budget || {};
   const done = (orch.steps || []).filter((s) => s.status === "done").length;
   const prev = orch.budgetExt || { count: 0, lastDone: -1, noProgress: 0 };
   const progressed = done > prev.lastDone;
-  const noProgress = progressed ? 0 : prev.noProgress + 1;
+  // Waiting (storage/claim/provider) is not looping work: supervisor
+  // passes countNoProgress=false so waits never burn this guard (T2).
+  const noProgress = progressed ? 0 : countNoProgress ? prev.noProgress + 1 : prev.noProgress;
   if (noProgress > 3)
     return { ok: false, reason: "no_progress_budget",
       detail: `Budget extended ${prev.count} time(s) with no step progress (${done}/${(orch.steps || []).length} done) — stopped instead of looping. Fix the cause, then Run again.` };

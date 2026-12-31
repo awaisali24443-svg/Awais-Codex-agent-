@@ -250,7 +250,8 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   // Running team resumed in a new window with budget already spent
   // (long Code sandbox / idle gap): extend once, recorded, never loop.
   if (orch.state === "running" && !budgetCheck(orch, { nowMs }).ok) {
-    const ext = extendBudgetOnResume(orch, { nowMs, reason: "window_resume" });
+    const waitResume = ["storage_wait", "claim_wait", "provider_wait", "file_lease_wait"].includes(orch.nextResumeReason);
+    const ext = extendBudgetOnResume(orch, { nowMs, reason: "window_resume", countNoProgress: !waitResume });
     if (ext.ok) { orch.budgetExtension = ext; save();
       appendMissionEvent(store, rootId, "orchestration_budget_extended",
         { resumeCount: ext.resumeCount, maxWallMs: orch.budget.maxWallMs, maxModelCalls: orch.budget.maxModelCalls }); }

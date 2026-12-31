@@ -130,6 +130,7 @@ export class PostgresPersist extends PostgresQuery {
     }
     if (this.version === null) await this.ready();
     if (this.degraded) { this.writeFallback(true); return; }
+    let landedRounds = 0;
     for (let attempt = 0; ; attempt++) {
       const snapshot = clone(this.data);
       let rows;
@@ -159,6 +160,11 @@ export class PostgresPersist extends PostgresQuery {
         this.lastError = null;
         this.dirty = !same(this.data, snapshot); // mutated while writing?
         if (!this.dirty) return;
+        // Bound snapshot rounds: a slow external write + heartbeat
+        // mutations otherwise loop whole-document UPDATEs forever,
+        // blocking the persist chain (T2 storage storm). Remaining
+        // edits stay dirty; coalesce/flush persists them next round.
+        if (++landedRounds >= 3) { this.save(); return; }
         continue;
       }
       // Version conflict: another instance wrote first. Reload + merge +
@@ -186,11 +192,23 @@ export class PostgresPersist extends PostgresQuery {
     if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null; }
     await this.chain;
     if (this.degraded && this.now() < this.nextProbeAt) { this.writeFallback(true); return; }
-    if (this.dirty || this.lastError) {
-      await this.persist().catch((e) => { this.lastError = e; });
+    // T2 live bug: workers/supervisor mutate state continuously; a
+    // mutation landing during the awaited write re-set dirty with
+    // lastError=null and flush threw generic "Postgres write did not
+    // land" although the write DID land -> storage_wait pauses and
+    // budget-extension burn. Re-persist bounded rounds; throw only on
+    // a real persist error, with its redacted cause + diagnostics.
+    for (let round = 0; round < 5 && (this.dirty || this.lastError); round++) {
+      try { await this.persist(); this.lastError = null; this.lastPersistAt = this.now(); }
+      catch (e) { this.lastError = e; break; }
+      if (this.degraded) { this.writeFallback(true); return; }
     }
     if (this.degraded) { this.writeFallback(true); return; }
-    if (this.dirty) throw this.lastError || new Error("Postgres write did not land");
+    if (this.dirty || this.lastError) {
+      const cause = this.lastError ? redactDbError(this.lastError, this.databaseUrl) : "state kept changing during flush";
+      throw new Error(`Postgres write failed: ${cause} (version=${this.version}, conflicts=${this.conflictCount || 0}, stateBytes=${this.stateBytes()})`);
+    }
     this.lastError = null;
   }
+  stateBytes() { try { return JSON.stringify(this.data).length; } catch { return -1; } }
 }

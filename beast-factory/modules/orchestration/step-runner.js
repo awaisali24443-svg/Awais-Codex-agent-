@@ -101,7 +101,7 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
         event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
         save(); return { waiting: true, reason: "storage_wait", detail: step.error };
       }
-      const claimed = engine.claimMission(child.id, `main-office:orch-${step.n}`, step.gateRepair ? { ignoreParallelCap: true } : {}); // gate-fix child is the fresh root's only remaining work: old leases/cap must not starve it (dental/kiryana 20m freeze)
+      const claimed = engine.claimMission(child.id, `main-office:orch-${step.n}`, (step.gateRepair || step.gate || ["qa", "security"].includes(step.owner)) ? { ignoreParallelCap: true } : {}); // gate-fix/QA verification child: old leases/cap must not starve it (dental/kiryana 20m freeze; T2 QA pending >10min)
       if (!claimed) {
         step.status = "pending"; step.resumeChildId = child.id;
         if (!reusingChild) step.attempts = Math.max(0, step.attempts - 1); // attempt not spent

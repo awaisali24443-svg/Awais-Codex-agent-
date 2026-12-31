@@ -13,7 +13,11 @@ export class PostgresFallback extends Store {
       degradedKind: this.degraded ? this.degradedKind : null,
       failures: this.degradedFailures,
       reason: this.degraded ? this.degradedReason : null,
-      nextProbeAt: this.degraded ? new Date(this.nextProbeAt).toISOString() : null };
+      nextProbeAt: this.degraded ? new Date(this.nextProbeAt).toISOString() : null,
+      version: this.version ?? null, conflictCount: this.conflictCount || 0,
+      stateBytes: typeof this.stateBytes === "function" ? this.stateBytes() : null,
+      lastPersistAt: this.lastPersistAt ? new Date(this.lastPersistAt).toISOString() : null,
+      lastError: this.lastError ? redactDbError(this.lastError, this.databaseUrl) : null };
   }
 
   canDegrade(err = null) {

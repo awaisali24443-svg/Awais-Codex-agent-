@@ -30,6 +30,13 @@ export function fullQaGate(artifacts=[], objective="") {
       || ["qa","security"].includes(a.owner));
     exec.findings.push({severity:reportCopy?"blocker":"warning",check:"duplicate-artifact-content",
       detail:`${names.join(", ")} are byte-identical — ${reportCopy?"a QA/security report that copies the page is not QA evidence":"duplicate deliverable under different names"}`}); }
+  // CDN-dependent artifact (T2 Noor Coffee): Tailwind CDN script +
+  // Google Fonts rendered unstyled in the sandboxed preview and
+  // offline. Deliverable must be self-contained: inline CSS/JS.
+  for(const a of current){ if(!/\.html?$/i.test(a.name||"")) continue;
+    const ext=[...String(a.content).matchAll(/<(?:script|link)\b[^>]*(?:src|href)\s*=\s*["']((?:https?:)?\/\/[^"']+)["']/gi)].map(m=>m[1]);
+    if(ext.length) exec.findings.push({severity:"blocker",check:"cdn-dependent-artifact",
+      detail:`${a.name} loads external ${ext.slice(0,3).join(", ")} — preview/offline rendering breaks; inline all CSS/JS in a <style>/<script> block, no CDN/Tailwind/Google Fonts`}); }
   // Shrink guard: same-name later body <50% of largest = overwrite/report
   // masquerading as deliverable; build objective needs a real page.
   const byName={}; for(const a of artifacts){ if(a?.content)(byName[a.name]=byName[a.name]||[]).push(a); }

@@ -404,15 +404,17 @@ test("clean-front skill-loader hook: loadedSkills in evidence pack, max 2, guida
 });
 
 // ---- preview modal -------------------------------------------------------------
-test("clean-front preview: sandboxed iframe (no scripts/same-origin), download, shareable preview link", () => {
+test("clean-front preview: sandboxed iframe (scripts+popups, no same-origin), download, shareable preview link", () => {
   assert.ok(html.includes('id="previewModal"') && html.includes('id="previewFrame"'));
-  assert.match(html, /<iframe id="previewFrame"[^>]*sandbox=""/,
-    "iframe sandbox is empty: no allow-scripts, no allow-same-origin");
-  assert.ok(!/sandbox="[^"]*allow-/.test(html), "no sandbox allowances anywhere");
+  // T2: sandbox="" blocked Tailwind/inline JS (unstyled preview) and
+  // hash anchors broke srcdoc. allow-scripts+popups WITHOUT
+  // allow-same-origin: artifact runs, cannot reach parent/storage.
+  assert.match(html, /<iframe id="previewFrame"[^>]*sandbox="allow-scripts allow-popups"/);
+  assert.ok(!/allow-same-origin/.test(html), "never allow-same-origin");
   for (const m of ['id="previewTitle"', 'id="previewDownload"', 'id="previewClose"',
     "Shareable link", 'id="previewVersion"', 'id="previewMobile"', 'id="previewDeploy"'])
     assert.ok(html.includes(m), `preview: ${m}`);
-  for (const m of ["openPreview", "closePreview", "frame.srcdoc = body",
+  for (const m of ["openPreview", "closePreview", "frame.srcdoc = previewSrcdoc(body)",
     'frame.removeAttribute("src")', 'removeAttribute("srcdoc")',
     "downloadArtifact", "data-art-preview", "data-art-download",
     "data-art-preview-inline", "/download", "isHtmlArtifact", "evidence-line",

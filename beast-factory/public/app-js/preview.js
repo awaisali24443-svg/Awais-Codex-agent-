@@ -1,6 +1,7 @@
 // WAIS Studio — result artifacts + preview modal (generation-token race guard).
 import { $, esc, safeUrl, state } from "./state.js";
 import { act, api, toast } from "./api.js";
+import { previewSrcdoc } from "./preview-srcdoc.js";
 
 // Result artifacts: registry records (state.artifacts, body via
 // /api/artifacts/:id/download) plus evidence artifact strings. HTML
@@ -109,7 +110,7 @@ async function openPreview(name, body, id = null, gen = ++previewGen) {
   const frame = $("#previewFrame"), pre = $("#previewText");
   if (isHtmlArtifact(name, body)) {
     pre.classList.add("hidden"); frame.classList.remove("hidden");
-    frame.removeAttribute("src"); frame.srcdoc = body; // sandbox="" in markup: no scripts, no same-origin
+    frame.removeAttribute("src"); frame.srcdoc = previewSrcdoc(body); // sandbox allow-scripts+popups, no same-origin; anchor guard keeps hash links in-frame (T2)
   } else {
     frame.classList.add("hidden"); frame.removeAttribute("srcdoc"); pre.classList.remove("hidden");
     pre.textContent = body;

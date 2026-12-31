@@ -186,9 +186,10 @@ function makePreview() {
     "return { openPreview, closePreview, claim: () => ++previewGen,",
     "  get artifact() { return previewArtifact; } };",
   ].join("\n");
-  const pv = new Function("$", "api", "document", "location", "isHtmlArtifact", code)(
+  const pv = new Function("$", "api", "document", "location", "isHtmlArtifact", "previewSrcdoc", code)(
     $, api, document, { origin: "https://studio.example" },
-    (name, body) => /\.html?$/i.test(name || "") || /^\s*</.test(body || ""));
+    (name, body) => /\.html?$/i.test(name || "") || /^\s*</.test(body || ""),
+    (body) => body); // anchor-guard wrap tested in t2-failure-fix.test.js
   return { els, pending, pv };
 }
 const artifactReply = (id, size, deployments = []) => ({ artifact: {

@@ -14,7 +14,7 @@ export async function handlePreviewRoutes(ctx, req, res, url, path) {
     const isHtml = /\.html?$/i.test(a.name) || /<html[\s>]/i.test(a.content.slice(0, 2000));
     res.writeHead(200, { "content-type": isHtml ? "text/html; charset=utf-8" : "text/plain; charset=utf-8",
       "cache-control": "no-store",
-      "content-security-policy": "sandbox allow-scripts; default-src 'none'; style-src 'unsafe-inline'; img-src data: https:; font-src data: https:",
+      "content-security-policy": "sandbox allow-scripts allow-popups; default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src data: https:; font-src data: https:; connect-src https:",
       "x-content-type-options": "nosniff",
       "x-wais-artifact-version": String(a.version || 1),
       "x-wais-stable-path": stablePath(a), "x-wais-version-path": versionPath(a) });
