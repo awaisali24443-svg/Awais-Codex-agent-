@@ -310,7 +310,7 @@ async function maybeAutoRecover(engine, mission, { workerId, pack, key, fetchImp
   // at attempt/request 3. Each fallback is a different model and still
   // passes reserveQuota/model-RPD/cost caps; no unbounded retry.
   if (!kind || (fresh.requestCount || 0) >= PROVIDER_RETRY_CAP
-      || ((fresh.requestCount || 0) >= 2 && !["429", "429-short", "429-perday", "input-limit"].includes(kind)))
+      || ((fresh.requestCount || 0) >= 2 && !["429", "429-short", "429-perday", "input-limit", "503", "timeout"].includes(kind))) // 503/timeout rotate through the bounded ladder too (Security 503 froze chai)
     return blockModelError(engine, mission, error, what, { now, random });
   if (deadline - Date.now() < 15000) return blockModelError(engine, mission, error, what, { now, random }); // visible blocked+backoff; auto-recovery eligibility remains
   const fbFirst = autoRecoveryFallback(selected, env);
