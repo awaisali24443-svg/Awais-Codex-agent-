@@ -7,6 +7,7 @@ import { Engine, runningWorkCount } from "../modules/missions/backend.js";
 import { archiveStaleRoots, selectSupervisorCandidate, isStaleSandbox } from "../modules/supervisor/backend.js";
 import { runOrchestration } from "../modules/orchestration/backend.js";
 import { createApp } from "../src/server.js";
+import { compliantShell } from "./compliant-page.js";
 
 const appJs = readAppJs();
 const serverJs = ["../src/server/supervisor.js", "../src/server/routes-missions.js", "../src/server/boot.js"].map((f) => readFileSync(new URL(f, import.meta.url), "utf8")).join("\n");
@@ -65,7 +66,8 @@ test("orchestration: stale sandbox child is reused/polled, no orphan child", asy
   const runMission = async (eng, claimed) => {
     polledId ||= claimed.id;
     eng.completeToVerify(claimed.id, claimed.lease.owner,
-      { status: "done", summary: "ok", artifacts: [{ name: "index.html", content: `<!doctype html><html lang="en"><head><title>Chai</title><meta name="viewport" content="width=device-width"><meta name="description" content="chai"></head><body><h1>Chai Dhaba</h1>${"<p>Fresh chai menu item Rs 100 with paratha and friendly service.</p>".repeat(80)}</body></html>` }], evidence: ["proof"], risks: [], next: "none", skills_applied: [] },
+      { status: "done", summary: "ok", artifacts: [{ name: "index.html", content: compliantShell({ title: "Chai Dhaba", objective: "chai dhaba landing page",
+        sections: `<section id="menu"><h2>Menu</h2><ul><li>Doodh Patti Rs 80</li><li>Paratha Rs 60</li><li>Anda Rs 50</li></ul></section>` }) }], evidence: ["proof"], risks: [], next: "none", skills_applied: [] },
       claimed.lease.token);
     return { ok: true };
   };

@@ -194,8 +194,19 @@ test("P1 planner: rate-limited, ledger row before call, breaker outcomes, no ret
   const plan = await planTask({ objective: "Build a landing page", factories: ["main-office", "code", "qa"],
     onAttempt: (m, ok) => attempts.push([m, ok]),
     callModel: async () => { n++; if (n === 1) throw new Error("Gemini API 503: high demand"); return planJson; } });
-  assert.equal(plan.planner.used, "helium");
-  assert.deepEqual(attempts, [["hydrogen", false], ["helium", true]]);
+  // Intentional speed change (fast-path slice, modules/planner/fast-path.js
+  // + plan-task.js): a simple one-page build skips Helium (12s timeout
+  // window + quota) — Hydrogen -> Flash-Lite, deterministic tailored
+  // one-page plan behind it. Complex objectives keep the full ladder
+  // (asserted below), so this is a scoped fast path, not a lost fallback.
+  assert.equal(plan.planner.used, "flash-lite-3-5");
+  assert.deepEqual(attempts, [["hydrogen", false], ["flash-lite-3-5", true]]);
+  const attempts2 = []; let n2 = 0;
+  const plan2 = await planTask({ objective: "Build a shop app with payment auth", factories: ["main-office", "code", "qa"],
+    onAttempt: (m, ok) => attempts2.push([m, ok]),
+    callModel: async () => { n2++; if (n2 === 1) throw new Error("Gemini API 503: high demand"); return planJson; } });
+  assert.equal(plan2.planner.used, "helium", "complex objective keeps Helium fallback");
+  assert.deepEqual(attempts2, [["hydrogen", false], ["helium", true]]);
 });
 
 test("P1 settings merge per sub-key; deployments merge as collection", () => {

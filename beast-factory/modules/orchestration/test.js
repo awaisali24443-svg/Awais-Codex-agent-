@@ -67,7 +67,7 @@ test("e2e mock: big build task dispatched to agents, qa cross-check, evidence ag
   // artifacts are strings+refs — objects rendered "[object Object]".
   assert.ok(after.evidence.artifacts.every((a) => typeof a === "string"));
   assert.ok(store.all("artifacts", (a) => a.missionId === root.id)
-    .some((a) => a.name === "index.html" && a.content?.includes("<h1>")));
+    .some((a) => a.name === "index.html" && /<h1[\s>]/.test(a.content || "")));
   const events = store.all("missionEvents", (e) => e.missionId === root.id);
   assert.ok(events.some((e) => e.type === "orchestration_done"));
   assert.ok(events.some((e) => e.type === "orchestration_step_dispatched"));

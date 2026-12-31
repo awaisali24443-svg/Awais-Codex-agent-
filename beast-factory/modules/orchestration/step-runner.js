@@ -218,8 +218,20 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
       }
       step.status = "pending";
       const retryAt = after.nextRetryAt ? Date.parse(after.nextRetryAt) : NaN;
+      // Honour the provider's own retryDelaySec even when blockMission
+      // stamped no nextRetryAt (early requestCount): retrying a 429 /
+      // input-limit before its window just re-hits quota and burns the
+      // bounded providerAttempts cap. The faster schedule is ONLY for
+      // transient 503/timeout rotation; quota kinds keep the Phase0
+      // 5s/15s/45s/90s visible backoff inside the 20m window.
+      const hintSec = Number(after.providerFailure?.retryDelaySec);
+      const hintMs = Number.isFinite(hintSec) && hintSec > 0
+        ? Math.min(90000, Math.max(5000, hintSec * 1000)) : NaN;
+      const schedule = ["503", "timeout"].includes(providerKind)
+        ? [3000, 8000, 20000, 45000] : [5000, 15000, 45000, 90000];
       const delayMs = Number.isFinite(retryAt) ? Math.min(90000, Math.max(5000, retryAt - nowMs()))
-        : [3000, 8000, 20000, 45000][Math.min(step.providerAttempts - 1, 3)]; // transient 503/timeout: rotate sooner; explicit nextRetryAt (429) still honoured above
+        : Number.isFinite(hintMs) ? hintMs
+        : schedule[Math.min(step.providerAttempts - 1, 3)];
       recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "provider_wait", detail: step.error });
       event("orchestration_step_provider_wait", { step: step.n, owner: step.owner, providerAttempts: step.providerAttempts, delayMs, error: cap(step.error, 300) });
       save();

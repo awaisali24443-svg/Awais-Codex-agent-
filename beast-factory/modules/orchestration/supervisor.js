@@ -243,6 +243,66 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     else if (m?.status === "queued") { try { engine.transition(m, "blocked", { blockedReason: reason, lease: null }); } catch {} }
     root = store.get("missions", rootId);
   };
+  // Partial-evidence snapshot: a pause (approval, gate repair, block)
+  // must not leave root.evidence null while finished steps already
+  // produced artifacts — evidence.orchestration readers crash on null
+  // and the root card shows no artifact rows. Same shape as the
+  // finalize evidence, honestly marked partial with the pause state.
+  // Refs point at the CHILD registry rows that already hold the bodies
+  // (preview includes child/ref rows); registering a pre-repair body
+  // under the root would pollute its version history with a superseded
+  // defective version — root registration stays a finalize act, and
+  // finalize overwrites this snapshot with the done evidence.
+  const snapshotEvidence = (detail) => {
+    try {
+      const cur = store.get("missions", rootId);
+      if (!cur || ["verify", "done"].includes(cur.status)) return;
+      const allBodies = orch.steps.flatMap((s) => s.artifactBodies || []);
+      const primary = selectPrimaryArtifact(allBodies);
+      const artifacts = [];
+      const seenBody = new Set();
+      for (const a of [primary, ...allBodies].filter(Boolean)) {
+        const key = artifactSha256(a.content || "");
+        if (a.content && seenBody.has(key) && !isReportArtifactName(a.name)) continue;
+        if (a.content) seenBody.add(key);
+        artifacts.push(a !== primary && primary && a.name === primary.name
+          ? { ...a, name: a.name.replace(/(\.[^.]+)$/, `-step${a.step || "x"}$1`) } : a);
+      }
+      if (!orch.executableQa && artifacts.length)
+        orch.executableQa = fullQaGate(allBodies, cur.objective);
+      const doneSteps = orch.steps.filter((s) => s.status === "done");
+      const evidence = {
+        status: orch.state, partial: true, mock: orch.steps.some((s) => s.mock),
+        summary: `Orchestration ${orch.state}: ${doneSteps.length}/${orch.steps.length} steps done. ${cap(detail, 500)}`,
+        artifacts: artifacts.length ? artifacts : orch.steps.flatMap((s) => s.artifacts || []),
+        evidence: doneSteps.map((s) => `step ${s.n} ${s.owner} done (attempts ${s.attempts}, skills: ${(s.loadedSkills || []).join(", ") || "none"})`),
+        risks: [], next: cap(detail, 500),
+        skills_applied: [...new Set(orch.skillsLoaded || [])].map((id) => ({ skill: id, how: "loaded by Skill Loader for an orchestrated step" })),
+        primaryArtifact: primary ? { name: primary.name, bytes: Buffer.byteLength(primary.content || ""), owner: primary.owner || null, step: primary.step || null } : null,
+        orchestration: { steps: orch.steps.length, modelCalls: orch.modelCalls, repairs: orch.repairs,
+          effort: orch.effort, trace: traceSummary(orch), executableQa: orch.executableQa || null,
+          golden: scoreGoldenV2(orch, { artifacts }), browserQa: orch.browserQa || null,
+          costUsd: orch.costUsd ?? costLedgerForTask(store, cur).estCostUsd,
+          previewPerRun: previewPerRun(orch) },
+      };
+      const registry = store.all("artifacts", (a) => a.missionId === rootId
+        || orch.steps.some((x) => x.childMissionId === a.missionId));
+      const refs = [], names = [];
+      for (const a of artifacts) {
+        const sha = a.content ? artifactSha256(a.content) : null;
+        const rec = sha ? registry.find((r) => r.sha256 === sha && r.content) : null;
+        if (rec) {
+          refs.push({ id: rec.id, name: a.name, summary: a.summary || "", sha256: rec.sha256, bytes: rec.bytes, version: rec.version });
+          names.push(`${a.name} — ${a.summary || evidence.summary}`.slice(0, 400)
+            + ` (sha256:${rec.sha256.slice(0, 16)}…, ${rec.bytes} bytes, artifact:${rec.id})`);
+        } else names.push(a.name);
+      }
+      evidence.artifacts = names.length ? names : evidence.artifacts;
+      evidence.artifactRefs = refs;
+      evidence.orchestration.previewPerRun = previewPerRun(orch, registry);
+      root = store.update("missions", rootId, { evidence });
+    } catch { /* snapshot is best-effort; the pause itself still reports */ }
+  };
   if (orch.noProgressBlock) {
     orch.state = "blocked"; save(); blockRoot(orch.noProgressBlock);
     return { ok: false, state: "blocked", reason: "no_progress_budget", detail: orch.noProgressBlock,
@@ -325,7 +385,9 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     }
     const needApproval = ready.find((s) => s.requiresApproval && !s.approved);
     if (needApproval && ready.every((s) => s.requiresApproval && !s.approved)) {
-      orch.state = "awaiting_approval"; save(); pauseLease("awaiting_approval");
+      orch.state = "awaiting_approval";
+      snapshotEvidence(`Step ${needApproval.n} (${needApproval.owner}) needs owner approval before it runs.`);
+      save(); pauseLease("awaiting_approval");
       event("orchestration_awaiting_approval", { step: needApproval.n, owner: needApproval.owner });
       return { ok: false, state: "awaiting_approval", reason: "approval_required",
         detail: `Step ${needApproval.n} (${needApproval.owner}) "${needApproval.title}" needs owner approval before it runs — approve it, then Run again. Nothing was executed.`,
@@ -399,13 +461,13 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
         invalidated.push(s.n);
       }
       orch.qaRerunSteps = invalidated;
-      orch.state = "running"; save(); pauseLease("gate_repair");
+      orch.state = "running"; snapshotEvidence(detail); save(); pauseLease("gate_repair");
       event("orchestration_gate_repair_dispatched", { step: n, kind, round: orch.gateRepairRounds, error: cap(detail, 300) });
       return { ok: true, state: "running", reason: "gate_repair",
         detail: `${kind} QA gate found defects — repair step ${n} dispatched automatically (round ${orch.gateRepairRounds}/2), no manual Resume needed.`,
         done: orch.steps.filter((x) => x.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };
     }
-    orch.state = "blocked"; save(); blockRoot(detail);
+    orch.state = "blocked"; snapshotEvidence(detail); save(); blockRoot(detail);
     event(`orchestration_${kind}_qa_blocked`, { error: cap(detail, 300) });
     return { ok: false, state: "blocked", reason: `${kind}_qa`, detail,
       done: orch.steps.filter((x) => x.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };

@@ -2,6 +2,7 @@
 // mock evidence, provider-error classification.
 import { buildPrompt } from "../evidence/backend.js";
 import { streamGemini } from "../thinking/backend.js";
+import { mockPage } from "./mock-page.js";
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---- model call ------------------------------------------------------------
@@ -63,7 +64,7 @@ export function mockEvidence(mission, skills = []) { // tests/demo ONLY, always 
     summary: `[MOCK] ${mission.factory} completed "${mission.title}" in mock mode — no model was called.`,
     artifacts: /\b(landing page|website|web ?app|html|page|app)\b/i.test(`${mission.title} ${mission.objective}`)
       ? [{ name: "index.html", summary: "[MOCK] landing page body",
-          content: `<!doctype html><html><head><title>${mission.title}</title></head><body><h1>${mission.title}</h1><p>[MOCK] ${mission.objective}</p>${"<p>Mock section — no model was called.</p>".repeat(24)}</body></html>` }]
+          content: mockPage(mission) }]
       : [`mock-artifact:${mission.factory}/${mission.id.slice(0, 8)}`],
     evidence: [`mock run for mission ${mission.id}`, `objective addressed: ${mission.objective.slice(0, 120)}`],
     risks: ["Mock output: not real work. Configure GEMINI_API_KEY for live missions."],

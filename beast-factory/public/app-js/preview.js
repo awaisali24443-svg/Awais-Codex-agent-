@@ -86,7 +86,6 @@ const clearActionKey = (scope) => pendingActionKeys.delete(scope);
 async function openPreview(name, body, id = null, gen = ++previewGen) {
   if (gen !== previewGen) return; // superseded while its body was fetching
   previewArtifact = { id, name, body, versions: [] };
-  renderPublish(id, null); renderVariantsEditor(id);
   const modal = $("#previewModal"); if (!modal) return;
   $("#previewTitle").textContent = name;
   const sel = $("#previewVersion"), note = $("#previewNote"), dep = $("#previewDeployBox");
@@ -97,12 +96,17 @@ async function openPreview(name, body, id = null, gen = ++previewGen) {
   modal.classList.remove("hidden");
   document.body.style.overflow = "hidden";
   if (note) note.textContent = "Loading preview…";
+  // Optional publish/variants hooks run AFTER the modal is visible and
+  // can never block it: a hook that is missing or throws (its box is
+  // injected markup) must not stop the preview or its metadata fetch.
+  if (typeof renderPublish === "function") { try { renderPublish(id, null); } catch {} }
+  if (typeof renderVariantsEditor === "function") { try { renderVariantsEditor(id); } catch {} }
   if (id) {
     try {
       const r = await api(`/api/artifacts/${encodeURIComponent(id)}`);
       if (gen !== previewGen) return; // closed/reopened during fetch: stale reply must not overwrite the current preview
       previewArtifact.versions = r.artifact.versions || [];
-      renderPublish(id, r.artifact.publish || null);
+      if (typeof renderPublish === "function") { try { renderPublish(id, r.artifact.publish || null); } catch {} }
       if (sel) sel.innerHTML = previewArtifact.versions.map((v) =>
         `<option value="${esc(v.id)}" ${v.id === id ? "selected" : ""}>v${esc(v.version)} · ${esc(v.size)} · ${esc(v.diff)}${v.isPublished ? " · 🌐 published" : v.deployment?.liveUrl ? " · live" : ""}</option>`).join("");
       if (note) note.textContent = `Rendered preview · ${r.artifact.size} · stable link: ${location.origin}${r.artifact.stablePath || r.artifact.previewPath || ""} · this version: ${location.origin}${r.artifact.versionPath || ""}`;

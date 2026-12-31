@@ -30,9 +30,14 @@ test("planner 503: bounded backoff between ladder models, fast-model retry rescu
       const e = new Error("Gemini API 503 high demand"); e.status = 503; throw e;
     } });
   assert.equal(plan.planner.used, "flash-lite-3-5");
-  assert.deepEqual(calls, ["hydrogen", "helium", "flash-lite-3-5", "flash-lite-3-5"]);
-  assert.deepEqual(delays, [1000, 2000, 3000], "exponential backoff, bounded");
-  assert.equal(plan.planner.fallbacks.length, 3);
+  // Intentional speed change (fast-path slice): simple one-page objective
+  // skips Helium and halves planner backoff (500ms between ladder models,
+  // 1500ms before the same-model fast retry; jitter still added in prod).
+  // Bounded + fast-model rescue unchanged; full ladder for complex work
+  // is asserted in the storm test below.
+  assert.deepEqual(calls, ["hydrogen", "flash-lite-3-5", "flash-lite-3-5"]);
+  assert.deepEqual(delays, [500, 1500], "exponential backoff, bounded");
+  assert.equal(plan.planner.fallbacks.length, 2);
 });
 
 test("planner 503 storm: deterministic fallback after bounded attempts, PerDay never transient", async () => {
@@ -40,7 +45,14 @@ test("planner 503 storm: deterministic fallback after bounded attempts, PerDay n
   const plan = await planTask({ objective: "Build a landing page website", factories: FACTORIES,
     sleepImpl: async () => {}, random: () => 0,
     callModel: async () => { calls++; const e = new Error("Gemini API 503 UNAVAILABLE"); e.status = 503; throw e; } });
-  assert.equal(calls, 4, "3 ladder + 1 bounded retry, never infinite");
+  assert.equal(calls, 3, "fast-path 2 ladder + 1 bounded retry, never infinite");
+  // Complex objective: full 3-model ladder + 1 bounded retry preserved.
+  let calls2 = 0;
+  const plan2 = await planTask({ objective: "Build a shop app with payment auth", factories: FACTORIES,
+    sleepImpl: async () => {}, random: () => 0,
+    callModel: async () => { calls2++; const e = new Error("Gemini API 503 UNAVAILABLE"); e.status = 503; throw e; } });
+  assert.equal(calls2, 4, "complex: 3 ladder + 1 bounded retry, never infinite");
+  assert.equal(plan2.planner.used, "structured-fallback");
   assert.equal(plan.planner.used, "structured-fallback");
   assert.match(plan.summary, /no model wrote it/);
   assert.equal(isTransientPlannerError({ message: "Gemini API 429 PerDay quota" }), false);

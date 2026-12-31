@@ -31,7 +31,7 @@ export function deterministicPlan({ objective = "", factories = [], skills = [],
         detail: "Main Office reports shortly: what was delivered, evidence it works, skills applied, remaining risks. No claim without proof.",
         check: "Report names deliverable, evidence, skills applied and risks." },
     ].map((x, i) => ({ n: i + 1, ...x }));
-    return { goal, summary: `${used === "mock" ? "[MOCK] " : ""}Fast-path one-page plan for: ${cap(objective, 300)}. Code builds the designed page in one pass, QA verifies, Main Office reports.`,
+    return { goal, summary: `${used === "mock" ? "[MOCK] " : ""}Fast-path one-page plan for: ${cap(objective, 300)}. Code builds the designed page in one pass, QA verifies, Main Office reports.${fallbacks.length ? ` Planner model unavailable (${fallbacks.map((f) => f.model).join(", ")} failed) — this deterministic plan was built in code, no model wrote it.` : ""}`,
       steps, checks: ["Deliverable matches the objective exactly as stated.",
         "Observable evidence proves the page works, not just a claim.",
         "No placeholder section; risks stated plainly."],

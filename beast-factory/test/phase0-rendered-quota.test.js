@@ -9,10 +9,12 @@ import { fullQaGate, renderedDomGate } from "../modules/orchestration/better.js"
 import { runNext } from "../modules/workers/backend.js";
 import { selectSupervisorCandidate } from "../modules/supervisor/backend.js";
 import { rotationCandidates } from "../modules/models/backend.js";
+import { compliantShell } from "./compliant-page.js";
 
-const pad = `<p>${"Fresh chai and snacks for families students travellers in Shabqadar bazaar every day. ".repeat(8)}</p>`;
+// Compliant shell: rendered menu/hours containers are the only variable.
 const page = (inner, script = "") => [{ name: "index.html", content:
-  `<!doctype html><html lang="en"><head><title>Subah Ki Chai</title><meta name="viewport" content="width=device-width"><meta name="description" content="chai dhaba menu hours location"></head><body><h1>Subah Ki Chai</h1>${pad}${inner}<script>${script}</script></body></html>` }];
+  compliantShell({ title: "Subah Ki Chai", objective: "chai dhaba menu hours location",
+    sections: inner, script }) }];
 const OBJ = "Build a landing page website: menu with prices in Rs, opening hours, location";
 const SECTIONS = `<section id="menu"><h2>Menu</h2><div id="menuList"></div></section>
 <section id="hours"><h2>Hours</h2><div id="hoursList"></div></section>

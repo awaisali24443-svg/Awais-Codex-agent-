@@ -8,9 +8,15 @@ import { runOrchestration } from "../modules/orchestration/backend.js";
 import { deterministicPlan } from "../modules/planner/backend.js";
 import { FACTORIES } from "../modules/factories/registry.js";
 import { readFileSync } from "node:fs";
+import { compliantShell } from "./compliant-page.js";
 
+// Compliant shell: the dialog script is the only variable under test.
 const page = (script) => [{ name: "index.html", content:
-  `<!doctype html><html lang="en"><head><title>Clinic</title><meta name="viewport" content="width=device-width"><meta name="description" content="dental clinic lahore booking"></head><body><h1>Canal Dental</h1><p>Calm modern dental care in Lahore, book an appointment today.</p><dialog id="book"><form><input id="name"><button type="submit">Book</button></form></dialog><button id="open">Book appointment</button><section>Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. Dental care services cleaning braces implants whitening checkup. </section><script>${script}</script></body></html>` }];
+  compliantShell({ title: "Canal Dental", objective: "dental clinic lahore booking",
+    sections: `<section><h2>Dental care</h2><p>Calm modern dental care in Lahore: cleaning, braces, implants, whitening and checkups for the whole family.</p>`
+      + `<dialog id="book"><form><label for="name">Name</label><input id="name"><button type="submit">Book</button></form></dialog>`
+      + `<button id="open">Book appointment</button></section>`,
+    script }) }];
 
 test("phase0 QA: dialog.showModal + removeAttribute page passes (live dental block)", () => {
   const r = executionGate(page(`

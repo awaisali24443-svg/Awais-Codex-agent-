@@ -16,10 +16,18 @@ export function fullQaGate(artifacts=[], objective="") {
   // F4/F5: gate the LATEST body per name (highest step). Checking every
   // historical version meant a repaired page still failed on its own
   // pre-repair body, and stale QA copies counted as current evidence.
+  // Owner score breaks same-name ties before step: a QA/security/report
+  // copy of index.html rerun after the code step must not supersede the
+  // code/design deliverable — ui/anti-slop/a11y exempt report owners,
+  // so latest-step-wins let a report copy exempt the real page from
+  // design gates (and become the rendered primary). Repair steps are
+  // code-owned, so a repaired page still supersedes its pre-repair body.
+  const ownerScore=(a)=>(["code","design"].includes(a.owner)?3:a.gate||["qa","security"].includes(a.owner)?0:1);
   const latestByName=new Map();
   for(const a of artifacts){ if(!a?.content) continue;
     const cur=latestByName.get(a.name);
-    if(!cur || (a.step||0)>=(cur.step||0)) latestByName.set(a.name,a); }
+    if(!cur || ownerScore(a)>ownerScore(cur)
+      || (ownerScore(a)===ownerScore(cur) && (a.step||0)>=(cur.step||0))) latestByName.set(a.name,a); }
   const current=[...latestByName.values()];
   const exec=executableChecks(current), prev=previewAssert(current), run=executionGate(current), layout=layoutGate(current), rendered=renderedDomGate(current, objective), interaction=interactionGate(current, objective), ui=uiQualityGate(current, objective), slop=antiSlopGate(current, objective), a11y=a11yPerfGate(current, objective);
   // Duplicate content under different names/roles (Noor Coffee:
@@ -47,8 +55,7 @@ export function fullQaGate(artifacts=[], objective="") {
     if(list.length>1 && Math.min(...sizes)<max*0.5) exec.findings.push({severity:"warning",check:"artifact-shrink",detail:`${name}: ${Math.min(...sizes)}B version vs ${max}B — smaller report must not replace deliverable`}); }
   if(/\b(landing page|website|web ?app)\b/i.test(objective)){
     const html=current.filter(a=>a?.content&&/\.html?$/i.test(a.name||""));
-    const score=(a)=>(["code","design"].includes(a.owner)?3:a.gate||["qa","security"].includes(a.owner)?0:1);
-    const primary=html.sort((a,b)=>score(b)-score(a)||(b.step||0)-(a.step||0)||String(b.content).length-String(a.content).length)[0];
+    const primary=html.sort((a,b)=>ownerScore(b)-ownerScore(a)||(b.step||0)-(a.step||0)||String(b.content).length-String(a.content).length)[0];
     if(!primary) exec.findings.push({severity:"blocker",check:"primary-deliverable",detail:"build objective produced no HTML deliverable"});
     else if(String(primary.content).length<1000) exec.findings.push({severity:"blocker",check:"primary-deliverable",detail:`primary HTML only ${String(primary.content).length}B — report/stub, not a landing page`});
     else if(/\b(test report|qa report|verification report)\b/i.test(String(primary.content).slice(0,3000)) && !/<section|<nav|<header/i.test(primary.content))

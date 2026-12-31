@@ -11,6 +11,7 @@ import { runMission } from "../modules/workers/backend.js";
 import { deterministicPlan } from "../modules/planner/backend.js";
 import { FACTORIES } from "../modules/factories/registry.js";
 import { fullQaGate, executionGate } from "../modules/orchestration/better.js";
+import { compliantShell } from "./compliant-page.js";
 
 const app = readAppJs();
 async function rootWithPlan(engine, store, objective) {
@@ -108,13 +109,16 @@ test("merge: stale supervisor cannot regress done steps or resurrect 600s lease"
 });
 
 test("QA: blank menu blocks, populated menu passes, dialog still passes", () => {
+  // Compliant shell (ui/anti-slop/a11y contract) so the menu container
+  // is the only variable: blank blocks on objective-content alone.
   const shell = (inner, script = "") => [{ name: "index.html", content:
-    `<!doctype html><html lang="en"><head><title>Subah Ki Chai</title><meta name="viewport" content="width=device-width"><meta name="description" content="chai dhaba shabqadar menu"></head><body><h1>Subah Ki Chai</h1><p>Welcome to our dhaba in Shabqadar, open daily for fresh chai and snacks for everyone.</p><p>Fresh doodh patti, paratha, anda and snacks served hot all day for travellers, students and families passing through Shabqadar bazaar.</p><p>Fresh doodh patti, paratha, anda and snacks served hot all day for travellers, students and families passing through Shabqadar bazaar.</p><p>Fresh doodh patti, paratha, anda and snacks served hot all day for travellers, students and families passing through Shabqadar bazaar.</p><p>Fresh doodh patti, paratha, anda and snacks served hot all day for travellers, students and families passing through Shabqadar bazaar.</p>${inner}<script>${script}</script></body></html>` }];
+    compliantShell({ title: "Subah Ki Chai", objective: "chai dhaba menu prices",
+      sections: inner, script }) }];
   const blank = fullQaGate(shell(`<section><h2>Menu</h2><div id="menuList"></div></section>`),
     "Build a landing page with menu items and prices in Rs");
   assert.equal(blank.ok, false, JSON.stringify(blank.findings));
   assert.ok(blank.findings.some((f) => f.check === "objective-content"));
-  const full = fullQaGate(shell(`<p>Family seating, takeaway and WhatsApp orders are available every day from morning to night.</p><p>Visit us in Shabqadar bazaar for fresh chai, paratha, anda and snacks at honest prices.</p><section><h2>Menu</h2><ul><li>Doodh Patti Rs 80</li><li>Paratha Rs 60</li><li>Anda Rs 50</li></ul></section>`),
+  const full = fullQaGate(shell(`<section><h2>Menu</h2><ul><li>Doodh Patti Rs 80</li><li>Paratha Rs 60</li><li>Anda Rs 50</li></ul></section>`),
     "Build a landing page with menu items and prices in Rs");
   assert.equal(full.ok, true, JSON.stringify(full.findings));
   const dlg = executionGate(shell(`<dialog id="b"></dialog>`,
@@ -126,18 +130,28 @@ test("gate blocker dispatches bounded repair step instead of dead-end block", as
   const store = new Store(null); const engine = new Engine(store);
   const root = await rootWithPlan(engine, store, "Build a landing page website for a chai dhaba with menu and prices in Rs");
   let repaired = false;
+  const pageWithMenu = (menuInner) => compliantShell({ title: "Subah Ki Chai",
+    objective: "chai dhaba menu prices",
+    sections: `<section><h2>Menu</h2>${menuInner}</section>` });
   const runner = async (eng, claimed, opts) => {
-    if (/Fix .* gate defects/.test(claimed.title)) {
-      repaired = true;
-      const ev = { status: "done", summary: "fixed menu with prices", artifacts: [{ name: "index.html", content:
-        `<!doctype html><html lang="en"><head><title>Chai</title><meta name="viewport" content="width=device-width"><meta name="description" content="chai dhaba menu prices"></head><body><h1>Subah Ki Chai</h1><p>Fresh chai dhaba in Shabqadar open daily, welcome everyone for doodh patti and paratha.</p><p>Hot fresh snacks and chai served all day for families, students and travellers in Shabqadar bazaar.</p><p>Hot fresh snacks and chai served all day for families, students and travellers in Shabqadar bazaar.</p><p>Hot fresh snacks and chai served all day for families, students and travellers in Shabqadar bazaar.</p><p>Hot fresh snacks and chai served all day for families, students and travellers in Shabqadar bazaar.</p><p>Hot fresh snacks and chai served all day for families, students and travellers in Shabqadar bazaar.</p><p>Family seating, takeaway and WhatsApp orders are available every day from morning to night.</p><p>Visit us in Shabqadar bazaar for fresh chai, paratha, anda and snacks at honest prices.</p><section><h2>Menu</h2><ul><li>Doodh Patti Rs 80</li><li>Paratha Rs 60</li><li>Anda Rs 50</li></ul></section></body></html>` }],
-        evidence: ["menu populated"], risks: [], next: "none" };
+    const isRepair = /Fix .* gate defects/.test(claimed.title);
+    // Writer steps ship a design-compliant page with a BLANK menu (the
+    // live defect); only the repair step populates it. Mock pages are
+    // gate-compliant now, so the defect is injected here, not by mock.
+    if (isRepair || ["code", "design"].includes(claimed.factory)) {
+      if (isRepair) repaired = true;
+      const ev = { status: "done",
+        summary: isRepair ? "fixed menu with prices" : "page with blank menu",
+        artifacts: [{ name: "index.html", content: pageWithMenu(isRepair
+          ? `<ul><li>Doodh Patti Rs 80</li><li>Paratha Rs 60</li><li>Anda Rs 50</li></ul>`
+          : `<div id="menuList"></div>`) }],
+        evidence: [isRepair ? "menu populated" : "menu container present"], risks: [], next: "none" };
       eng.completeToVerify(claimed.id, claimed.lease.owner, ev, claimed.lease.token);
       return { ok: true };
     }
     return runMission(eng, claimed, { env: { BEAST_MOCK: "1" } });
   };
-  // Mock pages carry no menu/prices -> objective gate must repair, not block forever.
+  // Blank menu -> objective gate must dispatch repair, not block forever.
   let r = await runOrchestration(engine, root.id, { runMission: runner, env: { BEAST_MOCK: "1" } });
   for (let i = 0; i < 4 && r.reason === "gate_repair"; i++) { await new Promise((res) => setTimeout(res, 10));
     r = await runOrchestration(engine, root.id, { runMission: runner, env: { BEAST_MOCK: "1" } }); }

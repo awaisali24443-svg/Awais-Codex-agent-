@@ -14,6 +14,7 @@ import { FACTORIES } from "../modules/factories/registry.js";
 import { ensureStudioProject, approveGate } from "../modules/pipeline/projects.js";
 import { runProjectPipeline } from "../modules/pipeline/runner.js";
 import { componentCss, TOKEN_SETS } from "../modules/templates/backend.js";
+import { compliantShell } from "./compliant-page.js";
 
 // Fixture page meets UI-supremacy bar (WAIS component CSS, 4 sections).
 const PAGE = `<!doctype html><html lang="en"><head><title>Noor Coffee</title><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="description" content="noor coffee menu prices"><style>${componentCss(TOKEN_SETS.food)}</style></head><body id="top"><header class="w-nav"><div class="w-wrap w-nav-in"><a class="w-logo" href="#top">Noor Coffee</a><a class="w-btn" href="tel:+920000000000">Call to order</a></div></header><main><section class="w-hero"><div class="w-wrap"><span class="w-badge">Fresh daily</span><h1 class="w-h1">Noor Coffee</h1><p class="w-lead">Fresh coffee and snacks served hot all day for families, students and travellers passing through the bazaar every single day. Family seating, takeaway and WhatsApp orders are available every day from morning to night for everyone.</p><a class="w-btn" href="#menu">See menu</a></div></section><section class="w-section" id="menu"><div class="w-wrap"><h2 class="w-h2">Menu</h2><ul class="w-menu"><li><span>Espresso</span><span class="dots"></span><b>Rs 250</b></li><li><span>Cappuccino</span><span class="dots"></span><b>Rs 350</b></li><li><span>Croissant</span><span class="dots"></span><b>Rs 200</b></li></ul></div></section><section class="w-section w-section--alt"><div class="w-wrap"><h2 class="w-h2">Visit us</h2><p class="w-muted">In the bazaar for fresh coffee, croissants, sandwiches and cakes baked every morning by our own kitchen team daily.</p></div></section><section class="w-section"><div class="w-wrap"><h2 class="w-h2">Hours</h2><p>Open every day 8am-10pm.</p></div></section></main><footer class="w-footer"><div class="w-wrap">Noor Coffee</div></footer><nav class="w-actionbar" aria-label="Quick actions"><a class="w-ab-call" href="tel:+920000000000">Call</a><a href="https://maps.google.com/?q=Noor+Coffee">Directions</a><a href="https://wa.me/920000000000">WhatsApp</a></nav></body></html>`;
@@ -100,10 +101,16 @@ test("F4+F6: gate repair reruns QA/security on repaired code; children DONE, one
   const calls = [];
   const runner = async (eng, claimed, opts) => {
     calls.push({ factory: claimed.factory, title: claimed.title });
-    if (/Fix .* gate defects/.test(claimed.title)) {
-      const ev = { status: "done", summary: "fixed menu with prices",
-        artifacts: [{ name: "index.html", content: PAGE }],
-        evidence: ["menu populated"], risks: [], next: "none" };
+    const isRepair = /Fix .* gate defects/.test(claimed.title);
+    // Writer steps ship a design-compliant page with a BLANK menu (the
+    // defect under test); mock pages are gate-compliant now, so the
+    // defect is injected here instead of relying on a broken mock.
+    if (isRepair || ["code", "design"].includes(claimed.factory)) {
+      const ev = { status: "done", summary: isRepair ? "fixed menu with prices" : "page with blank menu",
+        artifacts: [{ name: "index.html", content: isRepair ? PAGE
+          : compliantShell({ title: "Subah Ki Chai", objective: "chai dhaba menu prices",
+              sections: `<section><h2>Menu</h2><div id="menuList"></div></section>` }) }],
+        evidence: [isRepair ? "menu populated" : "menu container present"], risks: [], next: "none" };
       eng.completeToVerify(claimed.id, claimed.lease.owner, ev, claimed.lease.token);
       return { ok: true };
     }
