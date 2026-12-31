@@ -3,6 +3,7 @@ import { $, esc, safeUrl, state } from "./state.js";
 import { act, api, toast } from "./api.js";
 import { previewSrcdoc } from "./preview-srcdoc.js";
 import { renderPublish } from "./publish.js";
+import { renderVariantsEditor } from "./variants-editor.js";
 
 // Result artifacts: registry records (state.artifacts, body via
 // /api/artifacts/:id/download) plus evidence artifact strings. HTML
@@ -85,7 +86,7 @@ const clearActionKey = (scope) => pendingActionKeys.delete(scope);
 async function openPreview(name, body, id = null, gen = ++previewGen) {
   if (gen !== previewGen) return; // superseded while its body was fetching
   previewArtifact = { id, name, body, versions: [] };
-  renderPublish(id, null);
+  renderPublish(id, null); renderVariantsEditor(id);
   const modal = $("#previewModal"); if (!modal) return;
   $("#previewTitle").textContent = name;
   const sel = $("#previewVersion"), note = $("#previewNote"), dep = $("#previewDeployBox");

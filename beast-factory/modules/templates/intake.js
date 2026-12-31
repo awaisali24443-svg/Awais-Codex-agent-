@@ -4,6 +4,7 @@
 // generation guidance so the model uses supplied facts verbatim and
 // reports missing assets instead of inventing them.
 import { formatLogoGuidance } from "./logo.js";
+import { formatReferenceGuidance } from "./reference.js";
 export const INTAKE_CHECKLIST = [
   { id: "photos", label: "5+ real photos", hint: "storefront, interior, owner/team, hero product, menu board — phone photos are fine" },
   { id: "menu", label: "Menu / services with prices", hint: "exact item names + prices; clinic: services + fees" },
@@ -17,7 +18,7 @@ const LOCAL = /coffee|cafe|caf[eé]|chai|tea house|restaurant|biryani|pizza|burg
 export const isLocalBusinessTask = (text = "") => LOCAL.test(String(text));
 // Prompt-side intake contract for local-business generation.
 export function intakeGuidance(objective = "") {
-  if (!isLocalBusinessTask(objective)) return "";
+  if (!isLocalBusinessTask(objective)) return formatReferenceGuidance(objective);
   return [
     "INTAKE DATA CONTRACT (real data beats design):",
     "- Use every supplied fact verbatim: menu/services + prices, hours, phone/WhatsApp, address, reviews (name + source), logo/brand colors, reference-site feel.",
@@ -25,6 +26,7 @@ export function intakeGuidance(objective = "") {
     `- In your summary/risks, list which intake assets were missing (${INTAKE_CHECKLIST.map((i) => i.id).join(", ")}) so the owner can supply them for a better version.`,
     "- Brand: supplied logo/colors win verbatim; if no logo was supplied, generate the WAIS wordmark below instead of leaving plain text.",
     formatLogoGuidance(objective),
+    formatReferenceGuidance(objective),
   ].filter(Boolean).join("\n");
 }
 // Structured block the Studio panel appends to the task text.

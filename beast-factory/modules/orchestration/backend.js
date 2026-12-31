@@ -22,3 +22,5 @@ export { playwrightGate, BROWSER_VIEWPORTS } from "./browser-gate.js";
 export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   preStepHook, requiresApproval, selectWave, executableChecks, budgetCheck, extendBudgetOnResume, orchElapsedMs,
   rollbackToCheckpoint, traceSummary, memoryTiers, scoreGolden } from "./gaps.js";
+
+export { screenshotQaLoop, critiquePrompt, parseCritique, MAX_FIX_ITERATIONS } from "./screenshot-qa.js";

@@ -29,6 +29,7 @@ import { handleApiGuard } from "./routes-api-guard.js";
 import { handleFactoriesTeamRoutes } from "./routes-factories-team.js";
 import { handleStateRoutes } from "./routes-state.js";
 import { handleArtifactRoutes } from "./routes-artifacts.js";
+import { handleEditorRoutes } from "./routes-editor.js";
 import { handleMissionRoutes } from "./routes-missions.js";
 import { handleMissionActionRoutes } from "./routes-mission-actions.js";
 import { handleProjectRoutes } from "./routes-projects.js";
@@ -86,7 +87,7 @@ export function createApp({ store, env = process.env, fetchImpl } = {}) {
     planMission: planner.planMission, supervisorTick, AGENT_KEYS_NOTE, maskedAgentKeys,
     ...http, ...storage, skillsData: SKILLS_DATA, root: rootDir };
   const routes = [handlePublicRoutes, handlePublishedRoutes, handleAppDataPublic, handleAuthGate, handlePreviewRoutes, handleWhatsappWebhook,
-    handleApiGuard, handleAppDataOwner, handleFactoriesTeamRoutes, handleStateRoutes, handleArtifactRoutes,
+    handleApiGuard, handleAppDataOwner, handleFactoriesTeamRoutes, handleStateRoutes, handleEditorRoutes, handleArtifactRoutes,
     handleMissionRoutes, handleMissionActionRoutes, handleProjectRoutes, handleSettingsRoutes];
   const handler = (req, res) => reqCtx.run({ method: req.method, req, pendingWhatsApp: new Set(), requestId: randomUUID() }, async () => {
     const url = new URL(req.url, "http://x");

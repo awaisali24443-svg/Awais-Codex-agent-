@@ -30,6 +30,7 @@ export function renderPublish(id, publish) {
        <button type="button" id="pubUnpublish" class="small-btn">Unpublish</button>`
     : `<button type="button" id="pubPublish" class="small-btn primary">🌐 Publish — get shareable link</button>
        <small>Publishing makes this version public at a stable link. Unpublished work stays login-gated.</small>`;
+  el.innerHTML += `<div class="versions-row"><button type="button" id="pubVersions" class="small-btn">🕘 Version history / restore</button><div id="pubVersionsList"></div></div>`;
   el.innerHTML += `<div class="records-row"><button type="button" id="pubRecords" class="small-btn">📥 Records (orders / appointments / messages)</button><div id="pubRecordsList"></div></div>`;
   el.innerHTML += `<div class="edit-row"><input id="pubEditPrompt" type="text" maxlength="2000"
       placeholder="Edit by prompt — e.g. make the hero green, add prices in PKR" aria-label="Edit prompt">
@@ -68,6 +69,30 @@ export function renderPublish(id, publish) {
       loadRecords();
     }));
   });
+  // Version list: published + current markers, preview, restore
+  // (restore re-publishes that version; newer ones stay in history).
+  const loadVersions = () => act(async () => {
+    const r = await api(`/api/artifacts/${encodeURIComponent(id)}/versions`);
+    const list = $("#pubVersionsList"); if (!list) return;
+    if (!r.versions?.length) { list.innerHTML = "<small>Koi version history nahi.</small>"; return; }
+    list.innerHTML = [...r.versions].reverse().map((v) => `<div class="version-row">
+      <strong>v${esc(v.version)}</strong>${v.isPublished ? " 🌐 Published" : ""}${v.isCurrent ? " · current" : ""}
+      · ${esc(v.size || "")} · ${esc(String(v.createdAt || "").slice(0, 16).replace("T", " "))}
+      <br><small>${esc(v.summary || v.diff || "")}</small>
+      ${v.previewPath ? `<a class="small-btn" href="${safeUrl(v.previewPath)}" target="_blank" rel="noopener">Preview</a>` : ""}
+      ${v.isPublished ? "" : `<button type="button" class="small-btn" data-restore="${esc(v.id)}" data-ver="${esc(v.version)}" ${v.summaryOnly ? "disabled title=\"summary-only\"" : ""}>↩ Restore v${esc(v.version)}</button>`}
+      </div>`).join("");
+    list.querySelectorAll("[data-restore]").forEach((b) => b.onclick = () => {
+      if (!confirm(`Restore v${b.dataset.ver}? Stable link isi version ko serve karega; naye versions history mein mehfooz rahenge.`)) return;
+      act(async () => {
+        const rr = await api(`/api/artifacts/${encodeURIComponent(id)}/restore`,
+          { method: "POST", body: JSON.stringify({ idempotencyKey: key(`restore:${id}`), versionArtifactId: b.dataset.restore }) });
+        toast(`v${b.dataset.ver} restore ho gaya — published link update.`);
+        renderPublish(id, rr.publish);
+      }, null, b);
+    });
+  });
+  $("#pubVersions").onclick = loadVersions;
   $("#pubRecords").onclick = loadRecords;
   $("#pubEdit").onclick = () => {
     const prompt = $("#pubEditPrompt").value.trim();

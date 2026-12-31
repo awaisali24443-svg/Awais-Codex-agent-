@@ -14,3 +14,6 @@ export { SHOWCASE, wantsShowcase, showcaseCss, showcaseJs, formatShowcaseGuidanc
 export { FRUIT_PALETTES, TRADE_PALETTES, paletteById, paletteForCategory, tradePaletteFor, contrastRatio, formatPaletteGuidance } from "./palettes.js";
 export { DESIGN_FUNDAMENTALS, formatFundamentalsGuidance } from "./fundamentals.js";
 export { LOGO_CUES, logoCueFor, wordmarkSvg, faviconSvg, formatLogoGuidance } from "./logo.js";
+export { STOCK_SOURCES, STOCK_PACKS, stockPackFor, stockSearchUrls, validateStockLog, formatStockLog, formatStockGuidance } from "./stock.js";
+export { MOTION_PROFILES, motionProfileFor, motionTokens, motionCss, motionJs, formatMotionGuidance } from "./motion.js";
+export { detectReference, validateReferenceNotes, formatReferenceGuidance } from "./reference.js";

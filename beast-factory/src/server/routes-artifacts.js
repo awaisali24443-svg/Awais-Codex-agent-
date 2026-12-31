@@ -5,12 +5,12 @@ import { createGitHubClient, githubConfigured, redactGithubError } from "../../m
 import { deployArtifact, deploymentsOf, exportBundle, exportFilename, formatBytes, hasBody, rollbackDeploy, stablePath, versionPath } from "../../modules/preview-deploy/backend.js";
 import { claimIdempotency, completeIdempotency, confirmIdempotency, failIdempotency } from "../../modules/reliability/backend.js";
 import { httpStatusForError } from "./http-helpers.js";
-import { publishArtifact, publishState, recordEdit, unpublishArtifact, versionHistory } from "../../modules/factories/deploy/publish.js";
+import { publishArtifact, publishState, recordEdit, restoreVersion, unpublishArtifact, versionHistory } from "../../modules/factories/deploy/publish.js";
 import { requestOrigin } from "./routes-publish.js";
 
 export async function handleArtifactRoutes(ctx, req, res, url, path) {
   const { store, env, fetchImpl, engine, broadcast, publicMission, secHeaders, json, body } = ctx;
-  const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/(download|versions|bundle|deploy|rollback|deployments|regenerate|publish|unpublish|edit))?$/);
+  const artMatch = path.match(/^\/api\/artifacts\/([\w-]+)(\/(download|versions|bundle|deploy|rollback|deployments|regenerate|publish|unpublish|edit|restore))?$/);
   if (artMatch && (req.method === "GET" || req.method === "POST")) {
     const a = store.get("artifacts", artMatch[1]);
     if (!a) return json(res, 404, { error: "artifact not found" });
@@ -93,6 +93,23 @@ export async function handleArtifactRoutes(ctx, req, res, url, path) {
         deduplicated: r.deduplicated || dedupe?.deduplicated === true };
       completeIdempotency(store, idem.record, out);
       return json(res, out.deduplicated ? 200 : 201, out);
+    }
+    if (sub === "restore" && req.method === "POST") {
+      const b = await body(req);
+      const versionArtifactId = String(b.versionArtifactId || "");
+      if (!versionArtifactId) return json(res, 400, { error: "versionArtifactId is required — pick a version from history." });
+      const idem = claimIdempotency(store, { key: req.headers["idempotency-key"] || b.idempotencyKey,
+        scope: `restore:${a.id}`, payload: { versionArtifactId } });
+      if (idem.replay) return json(res, 200, { ...idem.result, idempotentReplay: true });
+      const confirmedIdem = await confirmIdempotency(store, idem);
+      if (confirmedIdem.replay) return json(res, 200, { ...confirmedIdem.result, idempotentReplay: true });
+      try {
+        const rec = restoreVersion(store, a, versionArtifactId, { origin: requestOrigin(req) });
+        broadcast("deploy", { artifactId: rec.artifactId, status: rec.status, liveUrl: rec.stableUrl });
+        const out = { deployment: rec, publish: publishState(store, a, requestOrigin(req)), versions: versionHistory(store, a) };
+        completeIdempotency(store, idem.record, out);
+        return json(res, 200, out);
+      } catch (e) { failIdempotency(store, idem.record, e); return json(res, httpStatusForError(e), { error: e.message, ...(e.code ? { code: e.code } : {}) }); }
     }
     if (sub === "versions" && req.method === "GET")
       return json(res, 200, { versions: versionHistory(store, a), publish: publishState(store, a, requestOrigin(req)) });

@@ -50,7 +50,8 @@ export function versionHistory(store, artifact) {
     previewPath: hasBody(v) ? `/preview/${v.id}` : null,
     stablePath: stablePath(rootArtifact(store, artifact)),
     versionPath: hasBody(v) ? `/app/${keyOf(store, artifact)}/v/${i + 1}` : null,
-    isPublished: Boolean(published && published.artifactId === v.id),
+    isPublished: Boolean(published && published.status === "live" && published.artifactId === v.id),
+    isCurrent: v.id === artifact.id,
     createdAt: v.createdAt || null,
     diff: i === 0 ? "first version" : diffSummary(all[i - 1].content || "", v.content || ""),
   }));
@@ -81,6 +82,26 @@ export function publishArtifact(store, artifact, { origin = "" } = {}) {
     stablePath: stablePath(rootArtifact(store, artifact)), versionPath: `/app/${key}/v/${version}`,
     logs: [`published ${artifact.name} v${version} at ${stableUrl}`],
   });
+}
+// Restore = re-publish an older version from THIS lineage. Newer
+// versions stay in history untouched; stable link moves to the
+// restored version. Rejects artifacts outside the lineage.
+export function restoreVersion(store, artifact, versionArtifactId, { origin = "" } = {}) {
+  const history = versionHistory(store, artifact);
+  const target = history.find((v) => v.id === versionArtifactId);
+  if (!target) {
+    const e = new Error("that version is not in this app's history — restore refused.");
+    e.statusCode = 404; e.code = "version_not_in_lineage"; throw e;
+  }
+  if (target.summaryOnly) {
+    const e = new Error("that version is summary-only (no file body) — regenerate it before restoring.");
+    e.statusCode = 409; e.code = "summary_only"; throw e;
+  }
+  const targetArtifact = store.get("artifacts", target.id);
+  const rec = publishArtifact(store, targetArtifact, { origin });
+  rec.restoredFromVersion = target.version;
+  rec.logs = [`restored v${target.version} — stable link now serves it; newer versions kept in history`];
+  return rec;
 }
 export function unpublishArtifact(store, artifact) {
   const key = keyOf(store, artifact);
