@@ -8,6 +8,8 @@ import { componentRecipe } from "./components.js";
 import { recipeForCategory, formatRecipe } from "./recipes.js";
 import { wantsLightStream, formatLightStreamGuidance } from "./light-stream.js";
 import { wantsHeroObject, formatHeroObjectGuidance } from "./hero-object.js";
+import { wantsEffects, pickEffects, formatEffectsGuidance } from "./effects.js";
+import { wantsShowcase, formatShowcaseGuidance } from "./showcase.js";
 
 // Ordered: first match wins, specific before generic.
 const RULES = [
@@ -50,7 +52,13 @@ export function selectDesign(objective = "", clientBusiness = "") {
     .map(([id, name, , source, tags, sections]) => ({ id, name, source, tags, sections }));
   const sections = refs.find((r) => r.sections)?.sections || FALLBACK_SECTIONS[category] || "hero,features,about,faq,contact";
   const recipe = recipeForCategory(category); const objectiveText = String(objective);
-  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, lightStream: wantsLightStream(`${clientBusiness} ${objective}`), heroObject: wantsHeroObject(`${clientBusiness} ${objective}`), catalogTotal: CATALOG_TOTAL };
+  const brief = `${clientBusiness} ${objective}`;
+  const showcase = wantsShowcase(brief);
+  const heroObject = wantsHeroObject(brief), lightStream = wantsLightStream(brief);
+  // Performance guard: showcase stage stands alone; a hero/light-stream
+  // page gets at most 1 effect; other premium/creative pages max 2.
+  const effects = showcase ? [] : pickEffects(brief, heroObject || lightStream ? 1 : 2);
+  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, brief, lightStream, heroObject, showcase, effects, catalogTotal: CATALOG_TOTAL };
 }
 export function formatDesignGuidance(sel) {
   if (!sel) return "";
@@ -63,6 +71,9 @@ export function formatDesignGuidance(sel) {
     `Quality bar: mobile-first (390px no horizontal scroll), sticky header, clear CTA above the fold, real prices/hours/contact from the brief (never invent phone numbers), accessible contrast, buttons that do something (tel:/wa.me/form validation), self-contained single file with inline CSS/JS only — no CDN, no external fonts/images.`,
     formatRecipe(sel.recipe, sel.objective || sel.category),
     componentRecipe(sel),
-    sel.heroObject && !/\b(dark|agency|neon|light[- ]?stream)\b/i.test(sel.objective) ? formatHeroObjectGuidance(sel.objective) : sel.lightStream ? formatLightStreamGuidance() : "",
+    sel.showcase ? formatShowcaseGuidance()
+      : sel.heroObject && !/\b(dark|agency|neon|light[- ]?stream)\b/i.test(sel.objective) ? formatHeroObjectGuidance(sel.objective)
+      : sel.lightStream ? formatLightStreamGuidance() : "",
+    sel.effects?.length ? formatEffectsGuidance(sel.brief || sel.objective, sel.effects.length) : "",
   ].filter(Boolean).join("\n");
 }

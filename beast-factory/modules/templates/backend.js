@@ -9,3 +9,5 @@ export { VERTICAL_RECIPES, recipeForCategory, pickPalette, formatRecipe } from "
 export { INTAKE_CHECKLIST, isLocalBusinessTask, intakeGuidance, intakeTemplate } from "./intake.js";
 export { LIGHT_STREAM, wantsLightStream, lightStreamCss, lightStreamJs, formatLightStreamGuidance } from "./light-stream.js";
 export { HERO_OBJECT, wantsHeroObject, heroWorldFor, heroObjectCss, heroObjectJs, formatHeroObjectGuidance } from "./hero-object.js";
+export { EFFECTS, wantsEffects, pickEffects, effectsCss, effectsJs, formatEffectsGuidance } from "./effects.js";
+export { SHOWCASE, wantsShowcase, showcaseCss, showcaseJs, formatShowcaseGuidance } from "./showcase.js";
