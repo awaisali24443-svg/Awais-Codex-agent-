@@ -467,3 +467,5 @@ body.toast-open .latest-pill{opacity:0;pointer-events:none;visibility:hidden}
 }
 .stale-line{color:var(--warning);font-weight:600;font-size:13px;line-height:1.5;margin-top:8px;overflow-wrap:anywhere}
 .col-empty{color:var(--muted);font-size:13px;line-height:1.55;margin:6px 0}
+
+.intake-panel{margin-top:10px}.intake-item{display:flex;gap:8px;align-items:flex-start;padding:7px 0;min-height:44px}.intake-item input{width:20px;height:20px;margin-top:2px;flex:none}

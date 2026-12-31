@@ -6,6 +6,7 @@ import { classifyApiError, showLogin, showNetError } from "./api.js";
 import "./missions.js";
 import { schedulePoll } from "./poll.js";
 import "./composer.js";
+import "./intake.js";
 import { load } from "./load.js";
 import "./settings.js";
 import "./preview.js";

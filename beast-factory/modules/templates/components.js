@@ -58,6 +58,10 @@ const BASE_CSS = `*{box-sizing:border-box;margin:0}html{scroll-behavior:smooth}b
 .w-footer a{color:inherit}.w-footer-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:30px}
 .w-reveal{animation:w-rise 520ms cubic-bezier(.22,.8,.28,1) both}
 @keyframes w-rise{from{opacity:0;transform:translateY(18px)}to{opacity:1;transform:none}}
+.w-review{background:var(--surface);border-radius:var(--radius);padding:26px;box-shadow:var(--shadow)}.w-review blockquote{font-size:1.08rem;line-height:1.6}.w-review figcaption{margin-top:14px;font-weight:700}.w-review .src{color:var(--muted);font-weight:600;font-size:.9rem}
+.w-hours{width:100%;border-collapse:collapse}.w-hours td{padding:10px 4px;border-bottom:1px solid color-mix(in srgb,var(--ink) 9%,transparent)}.w-hours td:last-child{text-align:right;font-weight:700}
+.w-actionbar{display:none}
+@media(max-width:760px){.w-actionbar{display:grid;grid-template-columns:1fr 1fr 1fr;position:fixed;left:0;right:0;bottom:0;z-index:60;background:var(--surface);border-top:1px solid color-mix(in srgb,var(--ink) 12%,transparent);box-shadow:0 -8px 28px rgba(0,0,0,.16);padding-bottom:env(safe-area-inset-bottom)}.w-actionbar a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-height:60px;text-decoration:none;font-weight:800;font-size:.92rem;color:var(--ink)}.w-actionbar a:active{background:color-mix(in srgb,var(--accent) 12%,transparent)}.w-actionbar .w-ab-call{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--accent-ink)}body{padding-bottom:64px}}
 @media(max-width:640px){.w-links{display:none}.w-hero{padding-block:52px 60px}.w-btn{width:100%}.w-cta-row .w-btn{flex:1 1 100%}.w-form{padding:22px}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;scroll-behavior:auto!important}}`;
 
@@ -76,7 +80,9 @@ export function componentRecipe(sel) {
     "3. Imagery without external files: layered CSS gradients (hero ::before is built in), inline SVG illustrations/patterns, gradient w-tile gallery with captions. Never empty grey boxes, never broken <img>, never external image URLs.",
     "4. Micro-interactions: hover lift on cards/buttons, nav underline, menu-row hover, tile zoom, input focus ring, w-reveal on hero/section heads. Every button/link does something real (tel:, wa.me with prefilled text, #section anchor, validated form with success state).",
     "5. Accessibility + mobile: viewport meta, semantic header/nav/main/section/footer, label on every input, alt/aria where needed, contrast-safe text (muted only for secondary copy, never body text on accent), tap targets >=48px, 390px first — no horizontal scroll, nav collapses, CTAs full-width on phone. Dark mode works via tokens (prefers-color-scheme) — do not hardcode white/black backgrounds that break it.",
-    "6. Real content only: actual menu/services with prices, hours, timings from the brief; if a fact is missing write a plausible clearly-generic line, never lorem ipsum, never 'Your text here', never invented phone numbers.",
+    "6. Mobile sticky action bar (local businesses — coffee/bakery/clinic/restaurant/salon/shop; skip for dashboards): end <body> with <nav class=\"w-actionbar\" aria-label=\"Quick actions\"><a class=\"w-ab-call\" href=\"tel:+92...\">Call</a><a href=\"GOOGLE-MAPS-SEARCH-URL-FOR-NAME+AREA\">Directions</a><a href=\"wa.me/92...?text=...\">WhatsApp</a></nav> using the REAL phone/address from the brief. It is fixed bottom on phones only (CSS built in) — missing bar or missing tel:/hours on a local page is a QA blocker.",
+    "7. Anti-slop bans (QA blockers): no purple-blue gradient, no glass cards on blobs, no emoji in headings/icons/feature cards (inline SVG only), no fake testimonials or invented ratings/stats, no dead href=\"#\" links (every anchor id must exist), exactly one <h1>, alt on every <img>, no vague copy (elevate/seamless/unlock) — specific items, prices, neighbourhood, owner name instead.",
+    "8. Real content only: actual menu/services with prices, hours, timings from the brief; if a fact is missing write a plausible clearly-generic line, never lorem ipsum, never 'Your text here', never invented phone numbers.",
     "WAIS COMPONENT CSS (include verbatim):",
     componentCss(sel.tokens),
   ].join("\n");

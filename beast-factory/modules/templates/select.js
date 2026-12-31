@@ -5,6 +5,7 @@
 import { TEMPLATE_INDEX, CATALOG_TOTAL } from "./index-data.js";
 import { tokensForCategory } from "./tokens.js";
 import { componentRecipe } from "./components.js";
+import { recipeForCategory, formatRecipe } from "./recipes.js";
 
 // Ordered: first match wins, specific before generic.
 const RULES = [
@@ -46,7 +47,8 @@ export function selectDesign(objective = "", clientBusiness = "") {
   const refs = [0, 1, 2].map((k) => usable[(start + k) % usable.length]).filter(Boolean)
     .map(([id, name, , source, tags, sections]) => ({ id, name, source, tags, sections }));
   const sections = refs.find((r) => r.sections)?.sections || FALLBACK_SECTIONS[category] || "hero,features,about,faq,contact";
-  return { category, refs, sections, tokens: tokensForCategory(category), catalogTotal: CATALOG_TOTAL };
+  const recipe = recipeForCategory(category); const objectiveText = String(objective);
+  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, catalogTotal: CATALOG_TOTAL };
 }
 export function formatDesignGuidance(sel) {
   if (!sel) return "";
@@ -57,6 +59,7 @@ export function formatDesignGuidance(sel) {
     `Section order recipe: ${sel.sections.split(",").join(" → ")}. Adapt to the brief; drop sections the brief does not need.`,
     `Design tokens (use as CSS variables in your inline <style>): --bg:${p.bg}; --surface:${p.surface}; --ink:${p.ink}; --muted:${p.muted}; --accent:${p.accent}; --accent-ink:${p.accentInk}; --radius:${sel.tokens.radius}; --shadow:${sel.tokens.shadow}; display font: ${sel.tokens.display}; body font: ${sel.tokens.body}.`,
     `Quality bar: mobile-first (390px no horizontal scroll), sticky header, clear CTA above the fold, real prices/hours/contact from the brief (never invent phone numbers), accessible contrast, buttons that do something (tel:/wa.me/form validation), self-contained single file with inline CSS/JS only — no CDN, no external fonts/images.`,
+    formatRecipe(sel.recipe, sel.objective || sel.category),
     componentRecipe(sel),
   ].join("\n");
 }

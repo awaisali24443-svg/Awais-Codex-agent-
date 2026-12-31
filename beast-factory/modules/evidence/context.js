@@ -3,7 +3,7 @@ import { factoryBySlug, UPSTREAM_DEPENDENCIES, FRESH_CONTEXT_FACTORIES } from ".
 import { resolveModel } from "../models/backend.js";
 import { selectSkills, skillsGuidanceBlock } from "../skills/backend.js";
 import { routeSkillsForTask, skillGuidanceBlock as routedSkillBlock } from "../skill-loader/backend.js";
-import { selectDesign, formatDesignGuidance } from "../templates/backend.js";
+import { selectDesign, formatDesignGuidance, intakeGuidance } from "../templates/backend.js";
 import { backendGuidance } from "../app-data/backend.js";
 // ---- context pack + evidence contract ------------------------------------
 // Artifact chaining (Helium AI Studio finding 2026-12-26): a project
@@ -127,11 +127,14 @@ export function buildContextPack(store, mission, env = process.env) {
   // appointments/messages) with offline fallback; reviewers excluded.
   const appBackendGuidance = !fresh && ["design", "code"].includes(mission.factory)
     ? backendGuidance(`${mission.title || ""} ${mission.objective || ""}`) : "";
+  // P0 intake contract: local-business facts verbatim, never invented.
+  const intakeText = !fresh && ["design", "code"].includes(mission.factory)
+    ? intakeGuidance(`${mission.title || ""} ${mission.objective || ""} ${client?.business || ""}`) : "";
   return {
     gateState, gateStateText: formatGateState(gateState, mission.factory),
     plan, planText: formatPlanBlock(plan), design, designGuidance,
     upstreamArtifacts, upstreamContext, teamResponses, teamContext,
-    skills, loadedSkills, appBackendGuidance, skillsGuidance: [skillsGuidanceBlock(skills), routedSkillBlock(loadedSkills), designGuidance, appBackendGuidance].filter(Boolean).join("\n"),
+    skills, loadedSkills, appBackendGuidance, skillsGuidance: [skillsGuidanceBlock(skills), routedSkillBlock(loadedSkills), designGuidance, appBackendGuidance, intakeText].filter(Boolean).join("\n"),
     factory: f.slug, contract: f.mission, rules: f.rules, lane: mission.lane,
     model: resolveModel(store, { factory: mission.factory, mission }, env),
     title: mission.title, objective: mission.objective,
