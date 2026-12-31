@@ -29,7 +29,7 @@ import { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
 import { fullQaGate, previewPerRun, scoreGoldenV2, approvalView } from "./better.js";
 import { playwrightGate } from "./browser-gate.js";
 import { isLeaseLive, recoveryEligible, PROVIDER_RETRY_CAP } from "../missions/backend.js";
-export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, executionGate, renderedDomGate, GOLDEN_EVALS_V2 } from "./better.js";
+export { fullQaGate, previewPerRun, scoreGoldenV2, approvalView, previewAssert, executionGate, renderedDomGate, interactionGate, GOLDEN_EVALS_V2 } from "./better.js";
 export { playwrightGate, BROWSER_VIEWPORTS } from "./browser-gate.js";
 export { classifyEffort, dispatchPacket, validateDispatch, validateReturnPacket,
   preStepHook, requiresApproval, selectWave, executableChecks, budgetCheck, extendBudgetOnResume, orchElapsedMs,
@@ -204,7 +204,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     const effort = classifyEffort(root.objective, root.plan);
     orch = { state: "running", startedAt: root.orchestration?.startedAt || now(), startedAtMs: root.orchestration?.startedAtMs || nowMs(), steps: buildDag(root.plan, root.objective),
       modelCalls: 0, repairs: 0, skillsLoaded: [], history: [], effort,
-      budget: { maxModelCalls: Math.min(ORCH_CAPS.maxModelCalls, effort.maxModelCalls), maxWallMs: 30*60*1000, maxRepairs: 12, maxCostUsd: taskCostCapUsd(env) },
+      budget: { maxModelCalls: Math.min(ORCH_CAPS.maxModelCalls, effort.maxModelCalls), maxWallMs: 20*60*1000, maxRepairs: 12, maxCostUsd: taskCostCapUsd(env) },
       spans: [], checkpoints: [], progressLog: [], integrationOwner: null };
     orch.integrationOwner = integrationOwner(orch.steps);
     if (root.orchestration?.state === "blocked") { // keep done steps on retry
@@ -401,7 +401,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       const n = Math.max(...orch.steps.map((x) => x.n)) + 1;
       orch.steps.push({ n, title: `Fix ${kind} gate defects`, owner: "code",
         detail: `The final ${kind} QA gate blocked the deliverable. Fix exactly these defects in the primary page and return the complete corrected index.html: ${detail}`,
-        check: "Corrected page passes the final QA gate; menu/content sections are visibly populated, not blank.",
+        check: "Corrected page passes the final QA gate: content sections visibly populated AND controls work when clicked/typed/submitted (add-to-total, modal, search filter, calculator total, form success).",
         dependsOn: lastWriter ? [lastWriter.n] : [], status: "pending", attempts: 0,
         childMissionId: null, summary: null, error: null, loadedSkills: [],
         startedAt: null, finishedAt: null, gateRepair: kind, fileGlobs: ["index.html", "app/**", "src/**"],
@@ -571,7 +571,7 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
         event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
         save(); return { waiting: true, reason: "storage_wait", detail: step.error };
       }
-      const claimed = engine.claimMission(child.id, `main-office:orch-${step.n}`);
+      const claimed = engine.claimMission(child.id, `main-office:orch-${step.n}`, step.gateRepair ? { ignoreParallelCap: true } : {}); // gate-fix child is the fresh root's only remaining work: old leases/cap must not starve it (dental/kiryana 20m freeze)
       if (!claimed) {
         step.status = "pending"; step.resumeChildId = child.id;
         if (!reusingChild) step.attempts = Math.max(0, step.attempts - 1); // attempt not spent
@@ -663,8 +663,8 @@ async function runStep(engine, root, orch, step, { runMission, env, fetchImpl, e
       }
       step.status = "pending";
       const retryAt = after.nextRetryAt ? Date.parse(after.nextRetryAt) : NaN;
-      const delayMs = Number.isFinite(retryAt) ? Math.min(180000, Math.max(15000, retryAt - nowMs()))
-        : [15000, 30000, 90000, 180000][Math.min(step.providerAttempts - 1, 3)];
+      const delayMs = Number.isFinite(retryAt) ? Math.min(90000, Math.max(5000, retryAt - nowMs()))
+        : [5000, 15000, 45000, 90000][Math.min(step.providerAttempts - 1, 3)]; // 503 rotation must land inside the 20m task window
       recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "provider_wait", detail: step.error });
       event("orchestration_step_provider_wait", { step: step.n, owner: step.owner, providerAttempts: step.providerAttempts, delayMs, error: cap(step.error, 300) });
       save();
