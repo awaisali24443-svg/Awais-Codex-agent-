@@ -12,7 +12,7 @@ import { cap } from "./shared.js";
 // inline scripts + DOMContentLoaded + timers, then inspects the RENDERED
 // text of objective sections. Empty dynamic section = blocker -> repair.
 const SECTION_RULES=[
-  {key:"menu",obj:/\b(menu|prices?|rates?)\b/i,sel:/menu|items|price|rates/i,
+  {key:"menu",obj:/\b(menu|prices?|rates?)\b/i,sel:/menu|items|price[-_ ]?list|pricing|rates/i,
    ok:(t)=>((t.match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi)||[]).length>=3),
    need:"at least 3 rendered menu items with Rs prices"},
   {key:"hours",obj:/\b(hours|timings?|opening)\b/i,sel:/hours|timing|opening|schedule/i,

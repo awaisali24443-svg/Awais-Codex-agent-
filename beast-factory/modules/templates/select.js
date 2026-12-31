@@ -4,6 +4,7 @@
 // writes ORIGINAL code, never copies a template.
 import { TEMPLATE_INDEX, CATALOG_TOTAL } from "./index-data.js";
 import { tokensForCategory } from "./tokens.js";
+import { componentRecipe } from "./components.js";
 
 // Ordered: first match wins, specific before generic.
 const RULES = [
@@ -56,5 +57,6 @@ export function formatDesignGuidance(sel) {
     `Section order recipe: ${sel.sections.split(",").join(" → ")}. Adapt to the brief; drop sections the brief does not need.`,
     `Design tokens (use as CSS variables in your inline <style>): --bg:${p.bg}; --surface:${p.surface}; --ink:${p.ink}; --muted:${p.muted}; --accent:${p.accent}; --accent-ink:${p.accentInk}; --radius:${sel.tokens.radius}; --shadow:${sel.tokens.shadow}; display font: ${sel.tokens.display}; body font: ${sel.tokens.body}.`,
     `Quality bar: mobile-first (390px no horizontal scroll), sticky header, clear CTA above the fold, real prices/hours/contact from the brief (never invent phone numbers), accessible contrast, buttons that do something (tel:/wa.me/form validation), self-contained single file with inline CSS/JS only — no CDN, no external fonts/images.`,
+    componentRecipe(sel),
   ].join("\n");
 }

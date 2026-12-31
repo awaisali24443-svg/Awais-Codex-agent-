@@ -8,6 +8,7 @@ import { executionGate } from "./sandbox.js";
 import { layoutGate } from "./layout-gate.js";
 import { renderedDomGate } from "./rendered-dom-gate.js";
 import { interactionGate } from "./interaction-gate.js";
+import { uiQualityGate } from "./ui-gate.js";
 
 export function fullQaGate(artifacts=[], objective="") {
   // F4/F5: gate the LATEST body per name (highest step). Checking every
@@ -18,7 +19,7 @@ export function fullQaGate(artifacts=[], objective="") {
     const cur=latestByName.get(a.name);
     if(!cur || (a.step||0)>=(cur.step||0)) latestByName.set(a.name,a); }
   const current=[...latestByName.values()];
-  const exec=executableChecks(current), prev=previewAssert(current), run=executionGate(current), layout=layoutGate(current), rendered=renderedDomGate(current, objective), interaction=interactionGate(current, objective);
+  const exec=executableChecks(current), prev=previewAssert(current), run=executionGate(current), layout=layoutGate(current), rendered=renderedDomGate(current, objective), interaction=interactionGate(current, objective), ui=uiQualityGate(current, objective);
   // Duplicate content under different names/roles (Noor Coffee:
   // index = index-step2 = qa-report). A report byte-identical to the
   // page is false QA evidence -> blocker; other duplicates warn.
@@ -53,8 +54,8 @@ export function fullQaGate(artifacts=[], objective="") {
   }
   // Objective blank-content: renderedDomGate above (rendered text, not raw markup/data arrays).
   exec.ok=!exec.findings.some(f=>f.severity==="blocker");
-  return { ok:exec.ok&&prev.ok&&run.ok&&layout.ok&&rendered.ok&&interaction.ok, executable:exec, previewAssert:prev, execution:run, layout, renderedDom:rendered, interaction,
-    findings:[...exec.findings,...prev.findings,...run.findings,...layout.findings,...rendered.findings,...interaction.findings] };
+  return { ok:exec.ok&&prev.ok&&run.ok&&layout.ok&&rendered.ok&&interaction.ok&&ui.ok, executable:exec, previewAssert:prev, execution:run, layout, renderedDom:rendered, interaction, ui,
+    findings:[...exec.findings,...prev.findings,...run.findings,...layout.findings,...rendered.findings,...interaction.findings,...ui.findings] };
 }
 // Preview-per-run: one record per checkpoint artifact version, hash-bound,
 // path only when a registry artifact id exists (never a fake URL).

@@ -4,6 +4,7 @@ import { resolveModel } from "../models/backend.js";
 import { selectSkills, skillsGuidanceBlock } from "../skills/backend.js";
 import { routeSkillsForTask, skillGuidanceBlock as routedSkillBlock } from "../skill-loader/backend.js";
 import { selectDesign, formatDesignGuidance } from "../templates/backend.js";
+import { backendGuidance } from "../app-data/backend.js";
 // ---- context pack + evidence contract ------------------------------------
 // Artifact chaining (Helium AI Studio finding 2026-12-26): a project
 // mission receives the REAL verified output of its upstream missions, not
@@ -122,11 +123,15 @@ export function buildContextPack(store, mission, env = process.env) {
   const design = !fresh && ["design", "code"].includes(mission.factory)
     ? selectDesign(`${mission.title || ""} ${mission.objective || ""}`, client?.business || "") : null;
   const designGuidance = formatDesignGuidance(design);
+  // Phase 12: form tasks wire to the app-data backend (orders/
+  // appointments/messages) with offline fallback; reviewers excluded.
+  const appBackendGuidance = !fresh && ["design", "code"].includes(mission.factory)
+    ? backendGuidance(`${mission.title || ""} ${mission.objective || ""}`) : "";
   return {
     gateState, gateStateText: formatGateState(gateState, mission.factory),
     plan, planText: formatPlanBlock(plan), design, designGuidance,
     upstreamArtifacts, upstreamContext, teamResponses, teamContext,
-    skills, loadedSkills, skillsGuidance: [skillsGuidanceBlock(skills), routedSkillBlock(loadedSkills), designGuidance].filter(Boolean).join("\n"),
+    skills, loadedSkills, appBackendGuidance, skillsGuidance: [skillsGuidanceBlock(skills), routedSkillBlock(loadedSkills), designGuidance, appBackendGuidance].filter(Boolean).join("\n"),
     factory: f.slug, contract: f.mission, rules: f.rules, lane: mission.lane,
     model: resolveModel(store, { factory: mission.factory, mission }, env),
     title: mission.title, objective: mission.objective,
@@ -135,6 +140,6 @@ export function buildContextPack(store, mission, env = process.env) {
     client: client ? { name: client.name, business: client.business } : null,
     project: project ? { name: project.name, stage: project.stage } : null,
     checkpoint: mission.checkpoint,
-    outputContract: `Reply with ONLY a JSON object: {"status":"done|partial|blocked","summary":"...","artifacts":[{"name":"index.html","content":"FULL artifact body — complete file content, never a placeholder or summary of it","summary":"one line"}],"evidence":["observable proof"],"risks":["..."],"next":"one next step or none","skills_applied":[${skills.map((x) => `{"skill":${JSON.stringify(x.name)},"how":"how this skill changed the output"}`).join(",")}] } — artifacts MUST contain the real deliverable body in content (a full HTML/app file is expected and accepted, up to 200000 characters per artifact; short name-only strings only when there is truly no body). Keep the artifact compact and complete (target under 30000 characters unless the task truly needs more; no filler sections) — speed matters. HTML artifacts MUST be self-contained single files: all CSS in an inline <style> block and all JS in an inline <script> block; NEVER use CDN scripts/styles, Tailwind CDN, Google Fonts, or any external http/https asset (the sandboxed preview blocks them and the page renders unstyled); use system font stacks and inline SVG/data-URI images only. skills_applied MUST list exactly the injected skills above, each with how it affected the result.`,
+    outputContract: `Reply with ONLY a JSON object: {"status":"done|partial|blocked","summary":"...","artifacts":[{"name":"index.html","content":"FULL artifact body — complete file content, never a placeholder or summary of it","summary":"one line"}],"evidence":["observable proof"],"risks":["..."],"next":"one next step or none","skills_applied":[${skills.map((x) => `{"skill":${JSON.stringify(x.name)},"how":"how this skill changed the output"}`).join(",")}] } — artifacts MUST contain the real deliverable body in content (a full HTML/app file is expected and accepted, up to 200000 characters per artifact; short name-only strings only when there is truly no body). Keep the artifact compact and complete (target under 30000 characters unless the task truly needs more; no filler sections) — speed matters. HTML artifacts MUST be self-contained single files: all CSS in an inline <style> block and all JS in an inline <script> block; NEVER use CDN scripts/styles, Tailwind CDN, Google Fonts, or any external http/https asset (the sandboxed preview blocks them and the page renders unstyled); use system font stacks and inline SVG/data-URI images only. UI NO-COMPROMISE: when a DESIGN RECIPE is injected, ship its WAIS component CSS and w-* classes with real hierarchy, gradients/SVG imagery, hover/focus micro-interactions, 48px tap targets, dark-mode tokens and 390px mobile layout — plain unstyled sections, lorem ipsum, missing viewport/media queries or contrast failures are QA blockers sent back for repair. skills_applied MUST list exactly the injected skills above, each with how it affected the result.`,
   };
 }
