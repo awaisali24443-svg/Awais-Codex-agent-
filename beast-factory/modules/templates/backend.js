@@ -11,3 +11,6 @@ export { LIGHT_STREAM, wantsLightStream, lightStreamCss, lightStreamJs, formatLi
 export { HERO_OBJECT, wantsHeroObject, heroWorldFor, heroObjectCss, heroObjectJs, formatHeroObjectGuidance } from "./hero-object.js";
 export { EFFECTS, wantsEffects, pickEffects, effectsCss, effectsJs, formatEffectsGuidance } from "./effects.js";
 export { SHOWCASE, wantsShowcase, showcaseCss, showcaseJs, formatShowcaseGuidance } from "./showcase.js";
+export { FRUIT_PALETTES, TRADE_PALETTES, paletteById, paletteForCategory, tradePaletteFor, contrastRatio, formatPaletteGuidance } from "./palettes.js";
+export { DESIGN_FUNDAMENTALS, formatFundamentalsGuidance } from "./fundamentals.js";
+export { LOGO_CUES, logoCueFor, wordmarkSvg, faviconSvg, formatLogoGuidance } from "./logo.js";

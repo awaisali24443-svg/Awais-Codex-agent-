@@ -3,6 +3,7 @@
 // (public/app-js/intake.js mirrors these items) and injected into
 // generation guidance so the model uses supplied facts verbatim and
 // reports missing assets instead of inventing them.
+import { formatLogoGuidance } from "./logo.js";
 export const INTAKE_CHECKLIST = [
   { id: "photos", label: "5+ real photos", hint: "storefront, interior, owner/team, hero product, menu board — phone photos are fine" },
   { id: "menu", label: "Menu / services with prices", hint: "exact item names + prices; clinic: services + fees" },
@@ -22,7 +23,9 @@ export function intakeGuidance(objective = "") {
     "- Use every supplied fact verbatim: menu/services + prices, hours, phone/WhatsApp, address, reviews (name + source), logo/brand colors, reference-site feel.",
     "- NEVER invent: phone numbers, prices, ratings, testimonials, doctor credentials, years in business, or 'team' people. A missing fact gets a clearly generic line or is omitted — fake proof is a QA blocker.",
     `- In your summary/risks, list which intake assets were missing (${INTAKE_CHECKLIST.map((i) => i.id).join(", ")}) so the owner can supply them for a better version.`,
-  ].join("\n");
+    "- Brand: supplied logo/colors win verbatim; if no logo was supplied, generate the WAIS wordmark below instead of leaving plain text.",
+    formatLogoGuidance(objective),
+  ].filter(Boolean).join("\n");
 }
 // Structured block the Studio panel appends to the task text.
 export function intakeTemplate() {

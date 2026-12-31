@@ -10,6 +10,8 @@ import { wantsLightStream, formatLightStreamGuidance } from "./light-stream.js";
 import { wantsHeroObject, formatHeroObjectGuidance } from "./hero-object.js";
 import { wantsEffects, pickEffects, formatEffectsGuidance } from "./effects.js";
 import { wantsShowcase, formatShowcaseGuidance } from "./showcase.js";
+import { paletteForCategory, formatPaletteGuidance } from "./palettes.js";
+import { formatFundamentalsGuidance } from "./fundamentals.js";
 
 // Ordered: first match wins, specific before generic.
 const RULES = [
@@ -58,7 +60,8 @@ export function selectDesign(objective = "", clientBusiness = "") {
   // Performance guard: showcase stage stands alone; a hero/light-stream
   // page gets at most 1 effect; other premium/creative pages max 2.
   const effects = showcase ? [] : pickEffects(brief, heroObject || lightStream ? 1 : 2);
-  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, brief, lightStream, heroObject, showcase, effects, catalogTotal: CATALOG_TOTAL };
+  const palette = paletteForCategory(category, brief);
+  return { category, refs, sections: recipe?.sections || sections, tokens: tokensForCategory(category), recipe, objective: objectiveText, brief, lightStream, heroObject, showcase, effects, palette, catalogTotal: CATALOG_TOTAL };
 }
 export function formatDesignGuidance(sel) {
   if (!sel) return "";
@@ -69,6 +72,8 @@ export function formatDesignGuidance(sel) {
     `Section order recipe: ${sel.sections.split(",").join(" → ")}. Adapt to the brief; drop sections the brief does not need.`,
     `Design tokens (use as CSS variables in your inline <style>): --bg:${p.bg}; --surface:${p.surface}; --ink:${p.ink}; --muted:${p.muted}; --accent:${p.accent}; --accent-ink:${p.accentInk}; --radius:${sel.tokens.radius}; --shadow:${sel.tokens.shadow}; display font: ${sel.tokens.display}; body font: ${sel.tokens.body}.`,
     `Quality bar: mobile-first (390px no horizontal scroll), sticky header, clear CTA above the fold, real prices/hours/contact from the brief (never invent phone numbers), accessible contrast, buttons that do something (tel:/wa.me/form validation), self-contained single file with inline CSS/JS only — no CDN, no external fonts/images.`,
+    formatPaletteGuidance(sel.palette),
+    formatFundamentalsGuidance(),
     formatRecipe(sel.recipe, sel.objective || sel.category),
     componentRecipe(sel),
     sel.showcase ? formatShowcaseGuidance()
