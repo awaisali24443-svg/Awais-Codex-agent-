@@ -8,3 +8,4 @@ export { detectCategory, selectDesign, formatDesignGuidance } from "./select.js"
 export { VERTICAL_RECIPES, recipeForCategory, pickPalette, formatRecipe } from "./recipes.js";
 export { INTAKE_CHECKLIST, isLocalBusinessTask, intakeGuidance, intakeTemplate } from "./intake.js";
 export { LIGHT_STREAM, wantsLightStream, lightStreamCss, lightStreamJs, formatLightStreamGuidance } from "./light-stream.js";
+export { HERO_OBJECT, wantsHeroObject, heroWorldFor, heroObjectCss, heroObjectJs, formatHeroObjectGuidance } from "./hero-object.js";
