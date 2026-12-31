@@ -1270,3 +1270,22 @@ Root cause: login push shipped src/server.js importing modules/repo-edit/backend
   `runningWorkCount`; sandbox no-progress 8m / max-age 20m abandons the
   interaction as provider timeout so the bounded ladder rotates to a
   text fallback automatically. No manual Resume/Reclaim.
+
+## Phase0 interaction QA fix (2026-12-31)
+- Live: all 5 artifacts rendered static content, JS controls dead
+  (+Add total Rs0, Book modal never opened, calculator options empty/
+  total Rs0, search did not filter); gate-fix children unclaimed;
+  Gemini 503 froze Security; none finished inside 20m.
+- Interaction QA gate (`interactionGate`, wired into `fullQaGate`):
+  click/type/submit simulation on a real element tree (inline handlers,
+  addEventListener + delegation, dialog showModal, forms, dataset,
+  class/style visibility). Targeted blockers: add-to-cart must move
+  total/count, book must open modal, search must filter, calculator
+  options populated + inputs move live total, filled form must
+  validate/succeed. Blockers dispatch the bounded gate-repair step
+  (cap 2) with the exact defect — repair loop, no manual action.
+- Gate-fix claim priority: supervisor selects gate-repair roots first
+  (bypasses backoff), gate-repair child claim ignores parallel cap.
+- Provider 503/timeout rotates in-run through the bounded ladder
+  (cap 6) at any request count; backoff 5s/15s/45s, orchestration
+  provider wait 5s/15s/45s/90s; orchestration wall budget 20m.
