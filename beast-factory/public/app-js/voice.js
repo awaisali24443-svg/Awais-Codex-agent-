@@ -194,7 +194,7 @@ function speak(text, overrides = null) {
 }
 function readStatus() {
   const c = boardCounts();
-  speak(`Awais Codex. ${c.running} working, ${c.verify} waiting for verify, ${c.queued} queued, ${c.done} done.`);
+  speak(`Awais Codex. ${c.running} working, ${c.approval || 0} waiting for approval, ${c.verify} waiting for verify, ${c.queued} queued, ${c.done} done.`);
 }
 // Voice settings UI: language select only (dictation + commands).
 function renderVoiceSettings() {

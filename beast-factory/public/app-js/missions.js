@@ -211,7 +211,10 @@ function boardMissions(status) {
     && (!bf || (m.title + " " + m.objective + " " + m.status).toLowerCase().includes(bf)));
 }
 function boardCounts() {
-  return { queued: boardMissions("queued").length, running: boardMissions("running").length,
+  const runningCards = boardMissions("running");
+  const approval = runningCards.filter((m) => m.orchestration?.state === "awaiting_approval").length;
+  return { queued: boardMissions("queued").length,
+    running: runningCards.length - approval, approval,
     verify: boardMissions("verify").length, done: boardMissions("done").length,
     blocked: boardMissions("queued").filter((m) => ["blocked", "failed"].includes(m.status)).length };
 }

@@ -58,7 +58,7 @@ test("stranger 2: status line and board counts share one source", () => {
     return boardCounts();`;
   const c = new Function(code)();
   // qa verify mission counts too: one stream, no specialist filter.
-  assert.deepEqual(c, { queued: 1, running: 1, verify: 3, done: 1, blocked: 1 });
+  assert.deepEqual(c, { queued: 1, running: 1, approval: 0, verify: 3, done: 1, blocked: 1 });
 });
 
 test("stranger 3: composer draft persists across navigation", () => {
