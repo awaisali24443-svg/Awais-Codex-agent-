@@ -58,7 +58,7 @@ var name=root.querySelector('[data-show-name]'),meta=root.querySelector('[data-s
 specs=root.querySelector('[data-show-specs]'),count=root.querySelector('[data-show-count]'),cur=0;
 function render(){items.forEach(function(it,i){var d=i-cur;if(d>items.length/2)d-=items.length;if(d<-items.length/2)d+=items.length;
 it.dataset.pos=d===0?'0':d===-1?'-1':d===1?'1':'far';it.setAttribute('aria-hidden',d===0?'false':'true')});
-var it=items[cur];if(name)name.innerHTML=it.dataset.name||'';if(meta)meta.textContent=it.dataset.meta||'';
+var it=items[cur];if(name)name.innerHTML=String(it.dataset.name||'').replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]}).replace(/&lt;(\\/?)em&gt;/gi,'<$1em>');if(meta)meta.textContent=it.dataset.meta||'';
 if(count)count.textContent=String(cur+1).padStart(2,'0')+' / '+String(items.length).padStart(2,'0');
 if(specs){specs.innerHTML='';(it.dataset.specs||'').split('|').filter(Boolean).forEach(function(pair){var p=pair.split(':');
 var li=document.createElement('li'),b=document.createElement('b'),s=document.createElement('span');

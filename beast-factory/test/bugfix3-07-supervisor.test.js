@@ -12,6 +12,7 @@ import { Store } from "../modules/storage/backend.js";
 import { Engine } from "../modules/missions/backend.js";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (fn, ms = 5000) => { const end = Date.now() + ms; while (!fn() && Date.now() < end) await sleep(25); }; // poll, not a fixed sleep: load delays must not flake
 let seq = 0;
 function fakeStore(missions = []) {
   const data = { missions: new Map(missions.map((m) => [m.id, m])), quotaLedger: new Map() };
@@ -93,7 +94,7 @@ test("supervisor: async-submit drain runs queued work even with BEAST_SUPERVISOR
   assert.equal(sup.supervisorEnabled(), false);
   assert.equal(sup.supervisorRunning(), false);
   await sup.supervisorTick(); // the single submit-kicked tick
-  await sleep(900); // drain continuations (250ms apart)
+  await waitFor(() => calls >= 2); // drain continuations (250ms apart)
   assert.equal(calls, 2, "both queued missions planned without a timer loop");
   assert.equal(store.get("missions", "old").status, "verify");
   sup.stopSupervisor();
@@ -107,7 +108,7 @@ test("supervisor: stopSupervisor during in-flight tick is not resurrected; huge 
     { BEAST_SUPERVISOR_TICK_MS: "999999999999" });
   sup.startSupervisor();
   assert.equal(sup.supervisorRunning(), true);
-  await sleep(20); // tick in flight
+  await waitFor(() => calls >= 1); // tick in flight
   sup.stopSupervisor();
   assert.equal(sup.supervisorRunning(), false);
   await sleep(300);
