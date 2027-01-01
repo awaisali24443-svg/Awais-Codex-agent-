@@ -412,7 +412,7 @@ test("clean-front preview: sandboxed iframe (scripts+popups, no same-origin), do
   assert.match(html, /<iframe id="previewFrame"[^>]*sandbox="allow-scripts allow-popups"/);
   assert.ok(!/allow-same-origin/.test(html), "never allow-same-origin");
   for (const m of ['id="previewTitle"', 'id="previewDownload"', 'id="previewClose"',
-    "Shareable link", 'id="previewVersion"', 'id="previewMobile"', 'id="previewDeploy"'])
+    'id="previewVersion"', 'id="previewMobile"', 'id="previewDeploy"'])
     assert.ok(html.includes(m), `preview: ${m}`);
   for (const m of ["openPreview", "closePreview", "frame.srcdoc = previewSrcdoc(body)",
     'frame.removeAttribute("src")', 'removeAttribute("srcdoc")',

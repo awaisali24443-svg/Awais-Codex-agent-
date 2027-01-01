@@ -145,7 +145,9 @@ async function openPreview(name, body, id = null, gen = ++previewGen) {
       if (typeof renderPublish === "function") { try { renderPublish(id, r.artifact.publish || { published: false }, { metadata: true }); } catch {} }
       if (sel) sel.innerHTML = previewArtifact.versions.map((v) =>
         `<option value="${esc(v.id)}" ${v.id === id ? "selected" : ""}>v${esc(v.version)} · ${esc(v.size)} · ${esc(v.diff)}${v.isPublished ? " · published" : v.deployment?.liveUrl ? " · live" : ""}</option>`).join("");
-      if (note) note.textContent = `Preview · ${r.artifact.size} · Shareable link: ${location.origin}${r.artifact.stablePath || r.artifact.previewPath || ""} · This version: ${location.origin}${r.artifact.versionPath || ""}`;
+      if (note) note.textContent = r.artifact.publish?.published === true
+        ? `Preview · ${r.artifact.size} · Shareable link: ${location.origin}${r.artifact.stablePath || ""}`
+        : `Preview · ${r.artifact.size} · Private — publish to get a shareable link. Until then, it stays behind your login.`;
       const live = (r.artifact.deployments || []).find((d) => d.liveUrl);
       // Don't clobber a deploy-approval prompt the user opened while
       // metadata was loading.
