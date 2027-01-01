@@ -89,7 +89,9 @@ export function createStorageHealth(ctx) {
         const e = new Error(`Postgres storage probe timed out after ${timeoutMs}ms`);
         e.code = "storage_probe_timeout"; reject(e);
       }, timeoutMs);
-      timer.unref?.();
+    // Keep refd: when ready() hangs this timer is the only handle that
+    // can settle the probe; unref lets the event loop drain first
+    // (node:test cancels this + later tests). Cleared in finally.
     })]);
     storageProbe.inFlight = timed
       .then(() => { if (!store.degraded) noteStorageOk(); })
@@ -100,7 +102,9 @@ export function createStorageHealth(ctx) {
   async function waitForStorageProbe(ms) {
     const p = kickStorageProbe();
     if (!p || !(ms > 0)) return;
-    await Promise.race([p, new Promise((r) => setTimeout(r, ms))]);
+    let timer = null;
+    try { await Promise.race([p, new Promise((r) => { timer = setTimeout(r, ms); })]); }
+    finally { clearTimeout(timer); } // refd while awaited, cleared on settle
   }
   const probeWaitMs = (name, dflt, max) => {
     const n = Number(env[name]);
