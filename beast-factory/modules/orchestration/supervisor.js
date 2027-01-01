@@ -30,6 +30,7 @@ import { budgetCheck, extendBudgetOnResume, orchElapsedMs, planSignature, blocke
 import { traceSummary } from "./checkpoints.js";
 import { memoryTiers } from "./context.js";
 import { fullQaGate, previewPerRun } from "./qa-gate.js";
+import { repairStepArtifacts } from "./artifact-repair.js";
 import { artifactDigest, restoreUnchangedGateSteps } from "./gate-cache.js";
 import { scoreGoldenV2 } from "./golden.js";
 import { playwrightGate } from "./browser-gate.js";
@@ -494,6 +495,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     return { ok: false, state: "blocked", reason: `${kind}_qa`, detail,
       done: orch.steps.filter((x) => x.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };
   };
+  if (repairStepArtifacts(orch.steps, root.objective)) save();
   const execQa = fullQaGate(orch.steps.flatMap((s) => s.artifactBodies || []), root.objective);
   orch.executableQa = execQa;
   if (!execQa.ok) {
