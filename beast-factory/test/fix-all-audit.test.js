@@ -129,6 +129,6 @@ test("BF-13/14 factory descriptor integrated, safeUrl, caps", async () => {
   assert.ok(!appJs.includes('href="${esc(s.url)}"'));
   assert.ok(!appJs.includes('href="${esc(p.github.url)}"'), "github url never raw in href");
   const store = new Store(null);
-  for (let i = 0; i < 1005; i++) store.insert("checkpoints", { missionId: "m", stage: `s${i}` });
-  assert.equal(store.all("checkpoints").length, 1000);
+  for (let i = 0; i < 205; i++) store.insert("checkpoints", { missionId: "m", stage: `s${i}` });
+  assert.equal(store.all("checkpoints").length, 200);
 });

@@ -37,9 +37,9 @@ test("per-table quota: failed shadow keeps shadowBase so diff retries", async ()
   const src = readFileSync(new URL("../modules/storage/persist.js", import.meta.url), "utf8");
   assert.match(src, /this\.shadowBase \?\? this\.base/);
   assert.match(src, /this\.shadowBase = snapshot; this\.shadowError = null/);
-  // defaults: refresh version-check throttled 4s, save burst coalesced 800ms
+  // defaults: refresh version-check throttled 4s, save burst coalesced 4s (Disk IO)
   const s = new NeonStore("postgres://u:p@host/db", { fetchImpl: async () => { throw new Error("x"); } });
-  assert.equal(s.refreshTtlMs, 4000); assert.equal(s.coalesceMs, 800);
+  assert.equal(s.refreshTtlMs, 4000); assert.equal(s.coalesceMs, 4000);
   const app = readAppJs();
   assert.match(app, /liveThinking\?\.live\) \? 2000/); // thinking poll 2s, mobile-data friendly
 });

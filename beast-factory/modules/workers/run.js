@@ -20,7 +20,7 @@ import { templateFallbackEvidence } from "./template-fallback.js";
 function renewOwnLease(engine, missionId, fence) {
   const lease = engine.store.get("missions", missionId)?.lease;
   const dur = lease?.expiresAt && lease?.claimedAt
-    ? Math.min(120000, Math.max(1, lease.expiresAt - lease.claimedAt)) : 120000;
+    ? Math.min(300000, Math.max(1, lease.expiresAt - lease.claimedAt)) : 300000;
   try { engine.heartbeat(missionId, fence.workerId, dur, fence.token); } catch {}
 }
 
@@ -193,7 +193,7 @@ async function runMissionInner(engine, mission, { workerId, env, fetchImpl, simu
   catch (e) { return { ok: false, reason: "storage_wait", detail: `storage flush failed before the model call (${redactSecrets(e.message)}) — no model call made; supervisor retries after the storage probe`, mission: store.get("missions", mission.id) }; }
   if (store.degraded || !engine.leaseFenceOk(mission.id, fence))
     return { ok: false, reason: store.degraded ? "storage_wait" : "claim_lost", detail: "claim/storage not durable before the model call — no model call made", mission: store.get("missions", mission.id) };
-  const beat = setInterval(() => { renewOwnLease(engine, mission.id, fence); }, 20000); // coalesced save persists; no whole-doc flush per beat
+  const beat = setInterval(() => { renewOwnLease(engine, mission.id, fence); }, 60000); // coalesced save persists; no whole-doc flush per beat
   try {
     if (selected.engine === "antigravity") {
       let interaction;

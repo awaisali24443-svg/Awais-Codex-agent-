@@ -8,7 +8,7 @@ import { databaseDriver, neonEndpoint, parseDatabaseUrl } from "./pg.js";
 export class PostgresStore extends PostgresPersist {
   // per-table shadow (strangler): see per-table.js, flag BEAST_PER_TABLE=shadow
   constructor(databaseUrl, { fetchImpl = fetch, fallbackPath = null, now = () => Date.now(),
-    probeMs = 60000, refreshTtlMs = 4000, coalesceMs = 800, sleepImpl = null, random = Math.random,
+    probeMs = 60000, refreshTtlMs = 4000, coalesceMs = 4000, sleepImpl = null, random = Math.random,
     driver = null, pgPoolFactory = null, pgQueryImpl = null } = {}) {
     super(null);
     this.kind = "postgres";

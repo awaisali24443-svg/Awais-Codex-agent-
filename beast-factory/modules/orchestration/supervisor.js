@@ -61,7 +61,7 @@ export async function runOrchestration(engine, rootId, opts = {}) {
         // without forcing a whole-document UPDATE every 20s.
       }
     } catch {}
-  }, 20000);
+  }, 60000);
   beat.unref?.();
   const windowStart = Date.now();
   try { return await runOrchestrationInner(engine, rootId, { ...opts, supervisorOwner }); }

@@ -35,7 +35,7 @@ export function createSupervisor(ctx) {
 
   const supervisorEnabled = () => !isServerless(env) && env.BEAST_SUPERVISOR !== "off";
   const supervisorRunning = () => supervisorEnabled() && supervisorStarted && !supervisorStopped;
-  const tickEveryMs = () => clampMs(env.BEAST_SUPERVISOR_TICK_MS, 5000, 1000);
+  const tickEveryMs = () => clampMs(env.BEAST_SUPERVISOR_TICK_MS, 15000, 1000);
   // Window deadline: orchestration already caps itself (240s long-lived /
   // 52s serverless) and planning ~55s, but a hung plan/run/poll with no
   // module timeout must not starve every other mission forever.

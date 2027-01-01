@@ -2,7 +2,7 @@
 export const COLLECTIONS = ["clients", "projects", "missions", "runLog", "quotaLedger", "approvals", "checkpoints", "changeRequests", "skillStates", "whatsappMessages", "whatsappOutbox", "serviceRequests", "artifacts", "whatsappDedupe", "missionEvents", "idempotencyKeys", "deployments", "appRecords"];
 // Growth caps (BF-14/audit): bounded collections trim oldest; missions/
 // projects/quota are never auto-deleted (data loss worse than growth).
-export const COLLECTION_CAPS = { checkpoints: 1000, artifacts: 1000, whatsappDedupe: 20000, serviceRequests: 1000, missionEvents: 5000, idempotencyKeys: 5000, deployments: 1000, appRecords: 5000 };
+export const COLLECTION_CAPS = { checkpoints: 200, artifacts: 300, whatsappDedupe: 5000, serviceRequests: 500, missionEvents: 1000, idempotencyKeys: 1000, deployments: 200, appRecords: 5000, runLog: 500 };
 export const emptyState = () => ({ ...Object.fromEntries(COLLECTIONS.map((c) => [c, []])), settings: { globalKeyHint: null, globalKeyCipher: null, globalModelId: null, factoryModels: {}, voice: null, factoryVoice: {}, whatsappAgentKeyHint: null, whatsappAgentKeyCipher: null, whatsappAgentState: null, circuitBreakers: {}, agentKeys: {} } });
 export const empty = emptyState;
 // Coerce any loaded document (JSON file or Postgres jsonb) into full shape.
