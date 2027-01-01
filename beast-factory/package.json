@@ -9,7 +9,8 @@
   "demo": "BEAST_MOCK=1 node scripts/demo.mjs",
   "start": "node src/server.js",
   "test": "node --test test/*.test.js modules/factories/*/test.js modules/*/test.js modules/*/*.test.js",
-  "test:browser": "node scripts/browser-gate.mjs"
+  "test:browser": "node scripts/browser-gate.mjs",
+    "db:cleanup": "node scripts/db-cleanup.mjs"
  },
  "type": "module",
  "version": "1.0.0",

@@ -17,7 +17,8 @@
     "test": "node --import tsx --test --test-force-exit server/*.test.ts server/*/*.test.ts",
     "verify": "tsx scripts/verify-integrations.ts",
     "db:migrate": "tsx server/migrate-cli.ts",
-    "icons": "node scripts/make-icons.mjs"
+    "icons": "node scripts/make-icons.mjs",
+    "db:cleanup": "node beast-factory/scripts/db-cleanup.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.8",

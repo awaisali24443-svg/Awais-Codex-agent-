@@ -181,7 +181,13 @@ export function createSupervisor(ctx) {
         }
         return { ok: true, archived, studioProjects, candidate: null };
       }
-      const result = await executeWindowWithDeadline(candidate.mission.id);
+      // Cap tick wait: a hung window must not block the supervisor loop
+      // (archive/finalize of stale roots) for its whole deadline.
+      const waitMs = Math.max(1000, Math.floor(Number(env.BEAST_SUPERVISOR_TICK_WAIT_MS) || 10000));
+      const result = await Promise.race([
+        executeWindowWithDeadline(candidate.mission.id),
+        new Promise((resolve) => { const t = setTimeout(() => resolve({ ok: true, reason: "window_running" }), waitMs); t.unref?.(); }),
+      ]);
       // Persistence failure is not success: surface storage_wait and do
       // not broadcast a completed window that may not be durable.
       const flushError = await flushOrError();
