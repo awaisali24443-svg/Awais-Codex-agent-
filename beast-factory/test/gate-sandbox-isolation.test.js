@@ -104,8 +104,12 @@ test("timeout: infinite DOMContentLoaded and click handlers are interrupted", ()
 
 test("resource limits: memory bomb and ArrayBuffer allocation are contained", () => {
   const t = Date.now();
+  // Filled arrays materialize real heap per iteration; a repeated
+  // string + i is a cons-string sharing one chunk, so on a fast
+  // runner it finished within the script timeout and never hit
+  // the child heap limit (nondeterministic pass/fail by CPU speed).
   const bomb = executionGate(page("",
-    `const a = []; for (let i = 0; i < 100000; i++) a.push("x".repeat(100000) + i);`));
+    `const a = []; for (let i = 0; i < 100000; i++) a.push(new Array(20000).fill(i));`));
   assert.equal(bomb.ok, false, JSON.stringify(bomb.findings));
   assert.ok(Date.now() - t < 20000);
 
