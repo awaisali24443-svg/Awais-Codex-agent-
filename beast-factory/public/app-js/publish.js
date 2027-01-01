@@ -65,7 +65,7 @@ export function renderPublish(id, publish, opts = {}) {
        <div class="voice-row"><button type="button" id="pubCopy" class="primary small">Copy link</button>
        <button type="button" id="pubUnpublish" class="small-btn">Unpublish</button></div>`
     : `<div class="voice-row"><button type="button" id="pubPublish" class="primary small">Publish — get a shareable link</button></div>
-       <p class="muted">Publishing makes this version public at a stable link. Until then, it stays behind your login.</p>`;
+       <p class="muted">Publishing makes this version public at a stable link. Private — publish to get a shareable link. Until then, it stays behind your login.</p>`;
   el.innerHTML += `<div class="versions-row"><button type="button" id="pubVersions" class="small-btn" aria-controls="pubVersionsList">Version history &amp; restore</button><div id="pubVersionsList"></div></div>`;
   el.innerHTML += `<div class="records-row"><button type="button" id="pubRecords" class="small-btn" aria-controls="pubRecordsList">Records — orders, appointments, messages</button><div id="pubRecordsList"></div></div>`;
   el.innerHTML += `<div class="edit-row pw-row"><input id="pubEditPrompt" type="text" maxlength="2000"

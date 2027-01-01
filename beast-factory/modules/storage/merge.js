@@ -1,5 +1,6 @@
 // Whole-document merge: field-level record merge + dedupe (see mergeStates).
 import { COLLECTIONS, COLLECTION_CAPS, normalizeState, pruneDedupe } from "./state.js";
+import { trimState, needsTrim } from "./cleanup.js";
 
 // fields (value undefined) — JSON.stringify(undefined) is undefined and
 // JSON.parse(undefined) throws, which previously crashed the whole
@@ -309,5 +310,8 @@ export function mergeStates(base, local, remote) {
       out.settings[k] = merged;
     } else out.settings[k] = clone(l);
   }
+  // Union merges resurrect trimmed history; re-apply in-app caps so a
+  // cleanup through the app stays cleaned after conflict merges.
+  if (needsTrim(out)) { const t = trimState(out); if (t.trimmed) return t.data; }
   return out;
 }

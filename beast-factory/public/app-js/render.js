@@ -38,10 +38,10 @@ function render() {
   document.title = "Awais Codex Agent";
   applySectionContext(); // heading/subtitle/chips match the open section
   const kb = $("#keyBadge");
-  kb.textContent = state.settings.mock ? "Demo mode" : state.settings.keyConfigured ? "Ready" : "Setup needed";
-  kb.className = "badge " + (state.settings.keyConfigured || state.settings.mock ? "ok" : "warn");
+  kb.textContent = state.server?.storageDegraded ? "Storage problem" : state.settings.mock ? "Demo mode" : state.settings.keyConfigured ? "Ready" : "Setup needed";
+  kb.className = "badge " + (!state.server?.storageDegraded && (state.settings.keyConfigured || state.settings.mock) ? "ok" : "warn");
   const banner = $("#ephemeralBanner");
-  banner.classList.toggle("hidden", !state.server?.storeEphemeral);
+  banner.classList.toggle("hidden", !(state.server?.storeEphemeral || state.server?.storageDegraded));
   if (state.server?.storageDegraded) banner.textContent = "Storage is temporarily unavailable — Awais Codex is using fallback storage. New work pauses and resumes automatically; a server restart before recovery could lose recent changes.";
   else if (state.server?.storeEphemeral) banner.textContent = "Temporary storage: chats, settings and usage reset when the server restarts. Set DATABASE_URL (Postgres) in the server environment to keep data. The API key survives.";
   // Only the active panel is built: hidden Projects/Settings (and the

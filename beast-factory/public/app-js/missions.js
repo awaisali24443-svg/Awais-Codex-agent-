@@ -20,7 +20,7 @@ function retryWaitMs(nextRetryAt, now = Date.now()) {
 }
 const statusBadgeClass = (s) => s === "done" ? "ok" : ["blocked", "failed"].includes(s) ? "bad" : s === "verify" ? "warn" : s === "running" ? "is-live" : "is-queued";
 // Human status label for badges/timeline (raw status stays in data-status).
-const STATUS_LABELS = { queued: "Queued", running: "Working", verify: "Ready to verify", done: "Done", blocked: "Blocked", failed: "Failed", superseded: "Superseded" };
+const STATUS_LABELS = { queued: "Queued", running: "Working", verify: "Ready to verify", done: "Done", blocked: "Blocked", failed: "Failed", superseded: "Replaced" };
 const statusLabel = (s) => STATUS_LABELS[s] || String(s || "");
 // Run THAT queued mission by id (never just "next in factory"), toast
 // names the actual mission that ran.
@@ -67,9 +67,15 @@ function missionRetryLine(m) {
   const wait = retryWaitMs(m.nextRetryAt);
   return `<div class="retry-line" role="status">Provider retry ${esc(count)}/${esc(cap)}${m.nextRetryAt ? ` · ${esc(retryCountdown(m.nextRetryAt))}` : ""}${wait ? ` · waiting: provider retry at ${esc(m.nextRetryAt)}` : ""}</div>`;
 }
-const leaseExpired = (m) => m.status === "running" && (!m.lease || !(Number(m.lease.expiresAt) >= Date.now())
-  || (Number(m.lease.heartbeatAt || m.lease.claimedAt || 0) > 0
-    && Number(m.lease.heartbeatAt || m.lease.claimedAt || 0) < Date.now() - 75000));
+// Approval wait / recorded future resume is a deliberate pause, not a
+// dead runner: pauseLease expires the lease on purpose. Never show
+// stale/Reclaim then. Heartbeat threshold 180s (beat 60s + flush margin).
+const leaseExpired = (m) => m?.status === "running"
+  && m.orchestration?.state !== "awaiting_approval"
+  && !(m.orchestration?.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) > Date.now())
+  && (!m.lease || !(Number(m.lease.expiresAt) >= Date.now())
+    || (Number(m.lease.heartbeatAt || m.lease.claimedAt || 0) > 0
+      && Number(m.lease.heartbeatAt || m.lease.claimedAt || 0) < Date.now() - 180000));
 const missionRunLabel = (m) => `Run #${String(m.id || "").slice(0, 8)} · ${m.createdAt ? new Date(m.createdAt).toLocaleString([], { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "time unknown"}${m.submission?.attempt ? ` · plan attempt ${m.submission.attempt}/${m.submission.maxAttempts || 2}` : ""}${m.requestCount ? ` · request ${m.requestCount}` : ""}`;
 function missionStatusLine(m) {
   const orch = m.orchestration;
@@ -84,7 +90,7 @@ function missionStatusLine(m) {
   const stalePlanning = planning && Date.now() - Date.parse(m.submission?.at || 0) >= 65000;
   const text = stalePlanning && m.status === "queued" ? `Planning stopped (over 65s, no plan) — ${(m.submission?.attempt || 0) >= (m.submission?.maxAttempts || 2) ? "a fallback plan starts automatically" : `replanning automatically (attempt ${(m.submission?.attempt || 0) + 1}/${m.submission?.maxAttempts || 2})`}. No tap needed.`
     : planning && m.status === "queued" ? "Planning — writing the plan now. This card is saved and runs automatically when the plan is ready."
-    : leaseExpired(m) ? "The runner stopped — tap Reclaim & resume to continue this task."
+    : leaseExpired(m) ? "Work stopped — tap Resume to continue this task."
     : m.status === "running" ? "Working — this card updates itself."
     : m.status === "verify" ? "Finished — ready for your verify. Verify & close, or send it back for repair."
     : m.status === "queued" && m.nextRetryAt && Date.parse(m.nextRetryAt) > Date.now() ? `Queued — waiting to retry at ${new Date(m.nextRetryAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. It restarts automatically.`
@@ -106,6 +112,8 @@ function formatAge(ms) {
 }
 function missionStaleLine(m, now = Date.now()) {
   if (!m || ["done", "superseded"].includes(m.status)) return "";
+  if (m.orchestration?.state === "awaiting_approval") return "";
+  if (m.orchestration?.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) > now) return "";
   const startedMs = Date.parse(m.orchestration?.startedAt || m.createdAt || "");
   const ageMs = Number.isFinite(startedMs) ? now - startedMs : null;
   const age = ageMs !== null && ageMs >= 0 ? formatAge(ageMs) : null;
@@ -113,12 +121,12 @@ function missionStaleLine(m, now = Date.now()) {
   if (leaseExpired(m)) {
     const beatMs = Number(m.lease?.heartbeatAt || m.lease?.claimedAt || 0);
     const silent = beatMs > 0 ? `, no runner heartbeat for ${formatAge(now - beatMs)}` : "";
-    text = `Stale — lease expired${age ? `, task is ${age} old` : ""}${silent}. The runner is gone; tap Reclaim & resume below.`;
+    text = `Waiting a long time${age ? `, task is ${age} old` : ""}${silent}. Work stopped; tap Resume below.`;
   } else if (ageMs !== null && ageMs >= STALE_AFTER_MS) {
     const next = m.status === "verify" ? "It is finished and waiting on you: Verify & close, or send it back for repair."
       : m.status === "queued" ? "It has not started: tap Run, or check the retry/backoff line on the card."
       : ["blocked", "failed"].includes(m.status) ? "It is blocked: see the reason and recovery buttons below."
-      : "Check the timeline progress below; if it has not moved, the lease/Reclaim path on this card is the recovery.";
+      : "Check the timeline progress below; if it has not moved, Resume on this card is the recovery.";
     text = `Stale — ${age} old (over the 1h stale threshold). ${next}`;
   }
   return text ? `<div class="stale-line" role="status"><strong>Needs attention.</strong> ${esc(text)}</div>` : "";
@@ -164,7 +172,7 @@ function missionActs(m) {
       : m.status === "queued" && m.submission?.state === "planning" && !m.plan
       ? `<button class="primary small" disabled aria-disabled="true">Replanning…</button><span class="btn-reason">Planning stopped, so a new plan is being written automatically. No tap needed.</span>`
       : m.status === "queued" ? `<button data-run="${esc(m.id)}" class="primary small"${dis}>${wait ? esc(waitLabel) : "▶ Run"}</button>${wait ? `<span class="btn-reason">Waiting to retry — ${esc(retryCountdown(m.nextRetryAt))}.</span>` : ""}` : "",
-    leaseExpired(m) ? `<button data-run="${esc(m.id)}" class="primary small">Reclaim &amp; resume</button><span class="btn-reason">The runner stopped. This resumes the same task.</span>`
+    leaseExpired(m) ? `<button data-run="${esc(m.id)}" class="primary small">Resume</button><span class="btn-reason">Work stopped. This resumes the same task.</span>`
       : m.status === "running" ? `<button class="primary small" disabled aria-disabled="true" title="Working — this card updates itself">Working…</button><span class="btn-reason">This card updates itself — no need to tap again.</span>` : "",
     m.antigravity && m.status === "running" ? (m.antigravity.interactionId
       ? `<button data-poll="${esc(m.id)}">Check sandbox</button>`

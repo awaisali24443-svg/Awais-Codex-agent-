@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync } from "
 import { dirname } from "node:path";
 import { randomUUID } from "node:crypto";
 import { COLLECTION_CAPS, empty, normalizeState, pruneDedupe } from "./state.js";
+import { trimState, needsTrim } from "./cleanup.js";
 
 export class Store {
   constructor(path) {
@@ -29,6 +30,7 @@ export class Store {
   async refresh() {}
   async flush() {}
   save() {
+    if (needsTrim(this.data)) { const t = trimState(this.data); if (t.trimmed) { this.data = t.data; this.lastTrim = t; } }
     if (!this.path) return;
     mkdirSync(dirname(this.path), { recursive: true });
     const tmp = `${this.path}.tmp-${process.pid}-${randomUUID().slice(0, 8)}`; // unique: two local processes sharing one tmp raced rename

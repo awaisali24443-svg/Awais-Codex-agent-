@@ -101,9 +101,35 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
         context: (handoffContext(root, step, orch.steps) + repairNote + (guidance ? `\n\n${guidance}` : "")).slice(0, 20000),
         parentMissionId: root.id, rootMissionId: root.id, teamDepth: 1,
         teamService: `orchestration.step-${step.n}`,
-        idempotencyKey: `orch:${root.id}:step${step.n}:attempt${step.attempts}:provider${step.providerAttempts || 0}`,
+        // Stable key: root+step+attempt only. providerAttempts is a
+        // mutable/refunded counter — including it let parallel windows
+        // mint different keys for the same step child and bypass dedupe
+        // (live: 3 identical Step 2 children in 33ms, 3x quota burn).
+        idempotencyKey: `orch:${root.id}:step${step.n}:attempt${step.attempts}`,
       });
       child = created.mission;
+      // Cross-instance dedupe gate: createMission only dedupes against
+      // the local store, so parallel windows can each insert the same
+      // child. Flush+refresh and adopt the deterministic survivor
+      // before claiming/spending quota; losers are superseded, never run.
+      const confirmed = await engine.confirmMissionDedupe(child.id);
+      if (!confirmed) {
+        step.status = "pending"; step.resumeChildId = child.id;
+        step.attempts = Math.max(0, step.attempts - 1);
+        step.error = "Storage not durable — step child not confirmed, no quota spent; supervisor retries after storage probe";
+        event("orchestration_step_waiting", { step: step.n, owner: step.owner, error: step.error });
+        save(); return { waiting: true, reason: "storage_wait", detail: step.error };
+      }
+      if (confirmed.mission.id !== child.id)
+        event("orchestration_step_deduplicated", { step: step.n, owner: step.owner,
+          childMissionId: confirmed.mission.id, supersededChildId: child.id });
+      child = confirmed.mission;
+      // Stable key can adopt the previous provider-wait child (blocked).
+      // Requeue it like the resume path so it can actually run again.
+      if (["blocked", "failed"].includes(child.status) && recoveryEligible(child, { now: nowMs() })) {
+        try { child = engine.requeueMission(child.id, { now: nowMs() }); }
+        catch (e) { requeueError = cap(redactSecrets(e?.message || e), 300); child = store.get("missions", child.id) || child; }
+      }
     }
     step.childMissionId = child.id; step.resumeChildId = null; save();
     event(reusingChild ? "orchestration_step_resumed_child" : "orchestration_step_dispatched",

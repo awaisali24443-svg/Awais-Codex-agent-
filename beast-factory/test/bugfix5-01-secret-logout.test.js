@@ -29,8 +29,8 @@ test("H1: every form is POST; secret inputs are unnamed, autocomplete off, submi
   // JS enables each submit only when its handler is bound, and reads
   // secret values by id (never FormData, which needed the leaky name).
   assert.match(apiJs, /loginBtn\.disabled = false/);
-  assert.match(settingsJs, /globalKeySaveBtn\.disabled = false/);
-  assert.match(settingsJs, /whatsappKeySaveBtn\.disabled = false/);
+  assert.match(settingsJs, /globalKeySaveBtn\.disabled = true/);
+  assert.match(settingsJs, /whatsappKeySaveBtn\.disabled = true/);
   assert.doesNotMatch(settingsJs, /FormData/, "settings reads keys by id");
   assert.match(settingsJs, /\$\("#globalKeyInput"\)/);
   assert.match(settingsJs, /\$\("#whatsappKeyInput"\)/);

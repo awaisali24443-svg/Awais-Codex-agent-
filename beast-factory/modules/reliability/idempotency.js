@@ -217,6 +217,8 @@ export async function withIdempotencyHeartbeat(store, claim, fn, { intervalMs = 
       .catch((e) => { if (e?.code !== "storage_wait") lost = e; })
       .finally(() => { beating = null; });
   };
+  beat(); if (beating) await beating; // immediate first beat, awaited: near-stale claim renewed before fn
+  if (lost) throw lost;
   const timer = setInterval(beat, Math.max(10, intervalMs));
   timer.unref?.();
   try {

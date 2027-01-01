@@ -259,3 +259,19 @@ test("step-runner: claim_wait is bounded — starved child fails visibly, child 
   assert.equal(st.claimWaits, 0); // fresh budget on manual resume
   assert.equal(calls, 0);
 });
+
+test("step-runner: stable dedupe key (no provider counter) + confirm gate before claim", async () => {
+  const { store, engine, root, st, orch, opts } = stepHarness({}, { attempts: 0, providerAttempts: 3, resumeChildId: null, childMissionId: null });
+  let confirmed = 0; const orig = engine.confirmMissionDedupe.bind(engine);
+  engine.confirmMissionDedupe = async (id) => { confirmed++; return orig(id); };
+  let calls = 0;
+  const ok = async (eng, claimed) => { calls++;
+    store.update("missions", claimed.id, { status: "verify", lease: null,
+      evidence: { summary: "done", artifacts: [], evidence: [], status: "done" } });
+    return { ok: true }; };
+  await runStep(engine, root, orch, st, opts(ok));
+  const children = store.all("missions", (m) => m.parentMissionId === root.id && m.idempotencyKey?.startsWith("orch:"));
+  assert.equal(children.length, 1);
+  assert.equal(children[0].idempotencyKey, `orch:${root.id}:step1:attempt1`);
+  assert.equal(confirmed, 1); assert.equal(calls, 1); assert.equal(st.status, "done");
+});

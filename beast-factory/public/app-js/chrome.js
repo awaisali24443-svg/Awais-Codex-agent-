@@ -19,6 +19,7 @@ function setStatusLine(text, working = false) {
 function updateStatusLine() {
   if (!state) return;
   const c = boardCounts(); // same numbers as the board columns
+  if (state.server?.storageDegraded) { setStatusLine("Storage problem — new work pauses until storage is back"); return; }
   if (c.running) setStatusLine(`Working — ${c.running} task${c.running > 1 ? "s" : ""} running`, true);
   else if (c.verify) setStatusLine(`${c.verify} result${c.verify > 1 ? "s" : ""} ready — waiting for your verification`);
   else if (c.blocked) setStatusLine(`${c.blocked} task${c.blocked > 1 ? "s" : ""} blocked — open the card to see why and how to recover`);

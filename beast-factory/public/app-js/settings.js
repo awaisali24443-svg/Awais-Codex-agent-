@@ -18,11 +18,13 @@ function renderAgentKeys() {
       <div class="agent-key-head"><strong>${esc(name)}</strong><span class="badge ${k.configured ? "ok" : "warn"}">${esc(hint)}</span></div>
       <div class="pw-row"><input type="password" data-agent-key-input="${slug}" placeholder="Paste ${esc(name)} API key" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="${esc(name)} API key">
       <button type="button" class="small-btn" data-agent-show="${slug}" aria-pressed="false" aria-label="Show or hide ${esc(name)} API key">Show</button></div>
-      <div class="voice-row"><button type="button" class="primary small" data-agent-save="${slug}" aria-label="Save ${esc(name)} API key">Save key</button>
+      <div class="voice-row"><button type="button" class="primary small" data-agent-save="${slug}" disabled aria-label="Save ${esc(name)} API key">Save key</button>
       <button type="button" data-agent-clear="${slug}" aria-label="Clear ${esc(name)} API key" ${k.configured ? "" : "disabled"}>Clear key</button></div>
     </div>`;
   }).join("");
-  el.querySelectorAll("[data-agent-key-input]").forEach((i) => { if (typed[i.dataset.agentKeyInput]) i.value = typed[i.dataset.agentKeyInput]; });
+  el.querySelectorAll("[data-agent-key-input]").forEach((i) => { if (typed[i.dataset.agentKeyInput]) i.value = typed[i.dataset.agentKeyInput];
+    const btn = el.querySelector(`[data-agent-save="${i.dataset.agentKeyInput}"]`); if (btn) btn.disabled = !i.value.trim();
+    i.oninput = () => { if (btn) btn.disabled = !i.value.trim(); }; });
 }
 // WhatsApp config honesty (Settings only, clean front kept): the backend
 // always sent state.whatsapp but the UI never showed it, so key rotation
@@ -55,7 +57,7 @@ document.querySelectorAll("[data-toggle-password]").forEach((b) => b.onclick = (
   b.textContent = show ? "Hide" : "Show"; b.setAttribute("aria-pressed", String(show));
 });
 const globalKeySaveBtn = $("#globalKeySaveBtn");
-if (globalKeySaveBtn) globalKeySaveBtn.disabled = false; // disabled in markup until JS wires the form
+if (globalKeySaveBtn) { globalKeySaveBtn.disabled = true; const gi = $("#globalKeyInput"); if (gi) gi.oninput = () => { globalKeySaveBtn.disabled = !gi.value.trim(); }; }
 $("#globalKeyForm").onsubmit = (e) => {
   e.preventDefault();
   const apiKey = ($("#globalKeyInput")?.value || "").trim(); // unnamed input: read by id, never via native form data
@@ -115,7 +117,7 @@ function armClear(btn, fn) {
 armClear($("#clearKeyBtn"), async () => { const r = await api("/api/settings/global-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
 armClear($("#clearWhatsappKeyBtn"), async () => { const r = await api("/api/settings/whatsapp-agent-key/clear", { method: "POST", body: "{}" }); await load(); toast(r.note); });
 const whatsappKeySaveBtn = $("#whatsappKeySaveBtn");
-if (whatsappKeySaveBtn) whatsappKeySaveBtn.disabled = false; // disabled in markup until JS wires the form
+if (whatsappKeySaveBtn) { whatsappKeySaveBtn.disabled = true; const wi = $("#whatsappKeyInput"); if (wi) wi.oninput = () => { whatsappKeySaveBtn.disabled = !wi.value.trim(); }; }
 const whatsappKeyForm = $("#whatsappKeyForm");
 if (whatsappKeyForm) whatsappKeyForm.onsubmit = (e) => {
   e.preventDefault();

@@ -24,9 +24,13 @@ const SECTION_CONTEXT = {
   projects: { heading: "Client projects", tagline: "Every client project, from intake to handover.", chips: false },
   setup: { heading: "Settings", tagline: "API keys for Awais Codex and each agent — stored encrypted.", chips: false },
 };
+function greeting() {
+  const h = Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hour12: false, timeZone: "Asia/Karachi" }).format(new Date()));
+  return h < 5 ? "Good night" : h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : h < 21 ? "Good evening" : "Good night";
+}
 function applySectionContext() {
   const ctx = SECTION_CONTEXT[activeTab] || SECTION_CONTEXT.work;
-  const h = $("#factoryName"); if (h) h.textContent = ctx.heading;
+  const h = $("#factoryName"); if (h) h.textContent = activeTab === "work" ? `${greeting()}, Awais — what should Awais Codex do?` : ctx.heading;
   const t = $("#heroTagline"); if (t) t.textContent = ctx.tagline;
   const chips = $("#starterRow"); if (chips) chips.classList.toggle("hidden", !ctx.chips);
 }

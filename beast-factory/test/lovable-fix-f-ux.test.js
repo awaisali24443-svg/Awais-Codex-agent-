@@ -134,8 +134,8 @@ test("F8 stale: lease-expired warns at any age, with heartbeat silence", () => {
   const dead = { status: "running", createdAt: new Date(now - 10 * 60000).toISOString(),
     lease: { heartbeatAt: now - 5 * 60000, claimedAt: now - 10 * 60000, expiresAt: now - 60000 } };
   const line = missionStaleLine(dead, now);
-  assert.match(line, /Stale — lease expired, task is 10m old, no runner heartbeat for 5m/);
-  assert.match(line, /Reclaim &amp; resume/);
+  assert.match(line, /Waiting a long time, task is 10m old, no runner heartbeat for 5m/);
+  assert.match(line, /Resume below/);
 });
 
 test("F8 stale: fresh and done tasks show no warning; verify/queued explain", () => {

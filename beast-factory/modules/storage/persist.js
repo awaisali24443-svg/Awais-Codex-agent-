@@ -3,6 +3,7 @@ import { PostgresQuery } from "./query.js";
 import { emptyState, normalizeState } from "./state.js";
 import { mergeStates, clone, same } from "./merge.js";
 import { STATE_KEY, MAX_CONFLICT_RETRIES, redactDbError, isDegradedDbError } from "./pg.js";
+import { trimState, needsTrim } from "./cleanup.js";
 
 export class PostgresPersist extends PostgresQuery {
   // Load remote document, merging any local/fallback edits onto it.
@@ -43,6 +44,10 @@ export class PostgresPersist extends PostgresQuery {
     const remote = normalizeState(rows[0].value);
     const hasLocalEdits = this.dirty || !same(this.data, this.base);
     this.data = hasLocalEdits ? mergeStates(this.base, this.data, remote) : remote;
+    // In-app caps: trimmed in memory, so the next persist writes the
+    // trimmed document instead of resurrecting SQL-side deletions.
+    const loadTrim = trimState(this.data);
+    if (loadTrim.trimmed) { this.data = loadTrim.data; this.lastTrim = loadTrim; }
     this.version = Number(rows[0].version);
     this.base = clone(remote);
     this.dirty = !same(this.data, remote);
@@ -155,6 +160,7 @@ export class PostgresPersist extends PostgresQuery {
     }
     if (this.version === null) await this.ready();
     if (this.degraded) { this.writeFallback(true); return; }
+    if (needsTrim(this.data)) { const t = trimState(this.data); if (t.trimmed) { this.data = t.data; this.lastTrim = t; } }
     let landedRounds = 0;
     for (let attempt = 0; ; attempt++) {
       const snapshot = clone(this.data);

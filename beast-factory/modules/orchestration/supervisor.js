@@ -458,8 +458,13 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       const invalidated = [];
       for (const s of orch.steps) {
         if (s.n === n || s.status !== "done") continue;
-        if (!(s.gate || ["qa", "security"].includes(s.owner)
+        if (!(s.gate || s.gateRepair || ["qa", "security"].includes(s.owner)
             || (s.owner === "main-office" && s.n > 1))) continue; // report step, not intake
+        if (s.gateRepair) {
+          s.staleQaEvidence = { summary: cap(s.summary, 500), finishedAt: s.finishedAt,
+            contradictedByGate: kind, at: orch.lastGateRepairAt };
+          s.summary = `Not accepted — ${detail}`; s.error = detail; continue;
+        }
         s.staleQaEvidence = { summary: cap(s.summary, 500), finishedAt: s.finishedAt,
           invalidatedByGateRepairRound: orch.gateRepairRounds, at: orch.lastGateRepairAt };
         s.status = "pending"; s.summary = null; s.error = null; s.finishedAt = null;
@@ -474,6 +479,15 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       return { ok: true, state: "running", reason: "gate_repair",
         detail: `${kind} QA gate found defects — repair step ${n} dispatched automatically (round ${orch.gateRepairRounds}/2), no manual Resume needed.`,
         done: orch.steps.filter((x) => x.status === "done").length, total: orch.steps.length, mission: store.get("missions", rootId) };
+    }
+    for (const s of orch.steps) {
+      if (s.status !== "done") continue;
+      if (!(s.gate || s.gateRepair || ["qa", "security"].includes(s.owner)
+          || (s.owner === "main-office" && s.n > 1))) continue;
+      s.staleQaEvidence = { summary: cap(s.summary, 500), finishedAt: s.finishedAt,
+        contradictedByGate: kind, at: now() };
+      s.summary = `Not accepted — ${detail}`; s.error = detail;
+      if (s.gate || ["qa", "security"].includes(s.owner)) s.status = "blocked";
     }
     orch.state = "blocked"; snapshotEvidence(detail); save(); blockRoot(detail);
     event(`orchestration_${kind}_qa_blocked`, { error: cap(detail, 300) });
