@@ -138,3 +138,25 @@ test("provider 503: ladder rotates to another model at request 3+, no manual rec
   assert.ok(calls.length >= 2, "503 at request 3 must auto-rotate, not block");
   assert.notEqual(calls[0], calls[1], "rotation must switch model");
 });
+
+test("interaction: WhatsApp order button objective does not demand a cart", () => {
+  const inner = `<section id="menu"><p>Doodh Patti Rs 150</p><p>Kashmiri Chai Rs 250</p>
+    <p>Bun Kebab Rs 200</p><p>Paratha Rs 80</p>
+    <a href="https://wa.me/923001234567">Order on WhatsApp</a></section>`;
+  const wa = interactionGate(page(inner), "chai dhaba landing page menu prices WhatsApp order button");
+  assert.equal(wa.ok, true, JSON.stringify(wa.findings));
+  const cart = interactionGate(page(inner), "chai dhaba menu add to cart cart total WhatsApp order");
+  assert.equal(cart.ok, false);
+  assert.ok(cart.findings.some(f => /add-to-cart/.test(f.check)), JSON.stringify(cart.findings));
+});
+
+test("interaction: bare + quantity button counts as add control", () => {
+  const inner = `<section id="menu"><p>Chai Rs 150</p>
+    <button class="qty-plus" data-price="150">+</button></section>
+    <div id="cart">0 items Total Rs <span id="total">0</span></div>`;
+  const live = interactionGate(page(inner,
+    `let t=0;document.querySelector(".qty-plus").addEventListener("click",e=>{t+=+e.target.dataset.price;
+      document.getElementById("total").textContent=t;});`),
+    "chai dhaba menu add to cart");
+  assert.equal(live.ok, true, JSON.stringify(live.findings));
+});

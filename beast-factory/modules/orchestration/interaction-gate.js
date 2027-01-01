@@ -505,9 +505,14 @@ function localInteractionGate(artifacts = [], objective = "") {
   try {
     refresh();
     // 1) Add-to-cart/order: click must move total/count.
-    const addBtn = buttons().find((b) => /(\+\s*add|add to (cart|order)|^add$|cart me|shamil)/i.test(label(b))
+    const addBtn = buttons().find((b) => /(\+\s*add|add to (cart|order)|^add$|^\+$|cart me|shamil|add-item|qty-plus|quantity-plus)/i.test(label(b))
       && !/wa\.me|whatsapp/i.test(b.attrs?.href || ""));
-    if (addBtn || /\b(add to cart|cart|order button)\b/i.test(objective)) {
+    // A WhatsApp order button is an order path, not a cart: only an explicit
+    // cart requirement blocks when no add control exists. (Chai-dhaba deadlock:
+    // "WhatsApp order button" objective demanded a cart the brief never asked for.)
+    const wantsCart = /\b(add to cart|shopping cart|cart total|cart drawer)\b/i.test(objective)
+      || (/\bcart\b/i.test(objective) && !/whatsapp/i.test(objective));
+    if (addBtn || wantsCart) {
       if (!addBtn) block("add-to-cart", "objective needs add/cart control but none exists");
       else {
         const before = snapshot(), beforeTotal = totalText();
