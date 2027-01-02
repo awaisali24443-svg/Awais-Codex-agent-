@@ -12,10 +12,14 @@ export function classifyEffort(objective = "", plan = null) {
   const steps = plan?.steps?.length || 0;
   const complex = /\b(saas|payment|auth|login|database|multi|dashboard|ecommerce|billing|security)\b/i.test(text) || steps >= 7;
   const trivial = steps <= 2 && !/\b(build|app|website|system)\b/i.test(text);
-  // Fast path: one-page build = build + QA model calls; cap calls so a
-  // repair loop cannot silently spend a complex-task budget.
+  // Fast path: one-page build = build + QA, but the legit path also
+  // includes up to 2 final-gate repair rounds (repair + QA rerun each)
+  // and step/provider retries. The old flat 8 was exhausted mid-repair
+  // on fresh chai/bakery tasks (8/8 blocked, manual Resume required),
+  // so size for the whole bounded path: 2 + 2*2 + retries/provider
+  // fallback headroom = 12, still below the standard tier.
   if (!complex && isSimpleOnePageBuild(objective))
-    return { tier: "simple-one-page", maxParallel: 2, maxModelCalls: 8, qa: true };
+    return { tier: "simple-one-page", maxParallel: 2, maxModelCalls: 12, qa: true };
   return trivial ? { tier: "trivial", maxParallel: 1, maxModelCalls: 6, qa: false }
     : complex ? { tier: "complex", maxParallel: 3, maxModelCalls: 25, qa: true, security: true }
     : { tier: "standard", maxParallel: 2, maxModelCalls: 15, qa: true };
@@ -166,5 +170,27 @@ export function buildDag(plan, objective = "") {
   // that invariant — with the cycle named, not a silent deadlock.
   return assertAcyclicDag(steps);
 }
-export const readySteps = (steps) => steps.filter((s) =>
-  s.status === "pending" && (s.dependsOn || []).every((d) => steps[d - 1]?.status === "done"));
+// Model-call budget for a fresh orchestration, sized from the actual
+// DAG instead of a flat tier number: every model-owned step once, plus
+// the two bounded final-gate repair rounds (code repair + QA rerun
+// each = 4), plus 2 step-repair/provider-fallback retries. A flat cap
+// below that sum blocks a fresh task mid-repair and forces a manual
+// Resume to extend it — the budget must cover the legit bounded path
+// up front, and only runaway work past it blocks.
+export function modelCallBudgetFor(effort, steps = []) {
+  const modelSteps = (steps || []).filter((s) => s.owner !== "main-office").length;
+  const legitPath = modelSteps + 4 + 2;
+  return Math.min(ORCH_CAPS.maxModelCalls,
+    Math.max(effort?.maxModelCalls || 0, legitPath));
+}
+
+// Readiness by step NUMBER, never by array index: merged/resumed step
+// lists can be non-contiguous or reordered (gate-repair appends, merge
+// union by n), and steps[d - 1] then points at the wrong step — a done
+// dependency reads as pending forever and the run deadlocks with no
+// step ready and none running.
+export const readySteps = (steps) => {
+  const byN = new Map((steps || []).map((s) => [s.n, s]));
+  return (steps || []).filter((s) =>
+    s.status === "pending" && (s.dependsOn || []).every((d) => byN.get(d)?.status === "done"));
+};

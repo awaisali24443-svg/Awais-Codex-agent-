@@ -23,7 +23,7 @@ import { registerEvidenceArtifacts, artifactSha256, isReportArtifactName } from 
 import { ensureStudioProject } from "../pipeline/projects.js";
 import { isLeaseLive, recoveryEligible } from "../missions/backend.js";
 import { cap, now, ORCH_CAPS } from "./shared.js";
-import { classifyEffort, buildDag, readySteps } from "./dag.js";
+import { classifyEffort, buildDag, readySteps, modelCallBudgetFor, findDagCycle } from "./dag.js";
 import { selectPrimaryArtifact } from "./handoff.js";
 import { integrationOwner, selectWaveSingleWriter } from "./leases.js";
 import { budgetCheck, extendBudgetOnResume, orchElapsedMs, planSignature, blockedPlanMatches } from "./retry.js";
@@ -152,7 +152,10 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     const effort = classifyEffort(root.objective, root.plan);
     const freshSteps = buildDag(root.plan, root.objective);
     const samePlan = prior?.steps?.length ? blockedPlanMatches(root, prior, freshSteps) : false;
-    const defaultBudget = { maxModelCalls: Math.min(ORCH_CAPS.maxModelCalls, effort.maxModelCalls),
+    // Budget sized from the DAG's legit bounded path (steps + gate
+    // repair rounds + retries), not a flat tier cap that a fresh task
+    // exhausts mid-repair and then needs a manual Resume to extend.
+    const defaultBudget = { maxModelCalls: modelCallBudgetFor(effort, freshSteps),
       maxWallMs: 20*60*1000, maxRepairs: 12, maxCostUsd: taskCostCapUsd(env) };
     if (prior && samePlan) {
       // Resume the EXISTING object: attempts, gateRepairRounds, history,
@@ -169,10 +172,13 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
       orch.spans = orch.spans || []; orch.checkpoints = orch.checkpoints || [];
       orch.progressLog = orch.progressLog || []; orch.leases = orch.leases || [];
       orch.nextResumeAt = null; orch.nextResumeStartedAt = null; orch.nextResumeReason = null;
-      // Failed steps retry with attempts/error intact (repair cap is
-      // not reset); done steps are kept, never rerun.
+      // Failed AND blocked steps retry with attempts/error intact
+      // (repair cap is not reset); done steps are kept, never rerun.
+      // Blocked steps (gate-exhausted QA) were not reset, so a resumed
+      // run had no ready step and none running — a terminal deadlock
+      // instead of a QA rerun on the deterministically repaired page.
       for (const s of orch.steps || [])
-        if (s.status === "failed") { s.status = "pending"; s.finishedAt = null; }
+        if (["failed", "blocked"].includes(s.status)) { s.status = "pending"; s.finishedAt = null; }
     } else {
       orch = { state: "running", planHash: planSignature(root),
         startedAt: prior?.startedAt || now(), startedAtMs: prior?.startedAtMs || nowMs(),
@@ -362,6 +368,17 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
         detail: "gate repair left artifact bytes unchanged; QA/security verdicts on identical bytes reused instead of rerunning model calls" });
       continue;
     }
+    // Deterministic artifact repair BEFORE any QA/security step (or
+    // the final gate) sees the page, not only after every step is
+    // done: QA is read-only, so an empty menu / wrong exact prices /
+    // emoji controls sent QA into futile retry rounds on unchanged
+    // bytes, burning the model-call budget to 8/8. Repair is code,
+    // zero model calls, objective facts only, and idempotent.
+    if (repairStepArtifacts(steps, root.objective)) {
+      save();
+      event("orchestration_deterministic_repair", {
+        detail: "empty menu/exact supplied prices/sections/emoji controls repaired in code before QA; no model call spent" });
+    }
     const ready = readySteps(steps);
     if (!ready.length) { // deps stuck on a running child from a killed window
       const running = steps.filter((s) => s.status === "running");
@@ -370,6 +387,36 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
         return { ok: true, state: "running", reason: "steps_in_flight",
           detail: `Step(s) ${running.map((s) => s.n).join(", ")} still running from an earlier window — Run again to resume; nothing was restarted.`,
           done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
+      }
+      // Deadlock heal (bounded, recorded): merged/resumed state can
+      // strand pending steps behind a blocked step, a dangling/self
+      // dependency, or a dependency cycle — none of which a manual
+      // Resume can fix, so the run deadlocked terminally (mobile
+      // repair). Heal deterministically: blocked steps rerun, deps on
+      // missing/self steps are pruned, a cycle loses its closing dep.
+      // Each heal is persisted and capped, so a truly stuck team
+      // still blocks visibly instead of looping.
+      orch.deadlockHeals = orch.deadlockHeals || 0;
+      if (orch.deadlockHeals < 3) {
+        const byN = new Map(steps.map((s) => [s.n, s]));
+        const healed = [];
+        for (const s of steps) {
+          if (s.status === "blocked") { s.status = "pending"; s.finishedAt = null; healed.push(`step ${s.n} blocked->pending`); }
+          const deps = (s.dependsOn || []).filter((d) => d !== s.n && byN.has(d));
+          if (deps.length !== (s.dependsOn || []).length) { s.dependsOn = deps; healed.push(`step ${s.n} dangling deps pruned`); }
+        }
+        const cycle = findDagCycle(steps.filter((s) => s.status === "pending"));
+        if (cycle && cycle.length > 1) {
+          const closer = byN.get(cycle[cycle.length - 2]);
+          const target = cycle[cycle.length - 1];
+          if (closer) { closer.dependsOn = (closer.dependsOn || []).filter((d) => d !== target);
+            healed.push(`cycle ${cycle.join("->")} broken at step ${closer.n}`); }
+        }
+        if (healed.length) {
+          orch.deadlockHeals++; save();
+          event("orchestration_deadlock_healed", { heals: orch.deadlockHeals, detail: healed.join("; ") });
+          continue;
+        }
       }
       orch.state = "blocked"; save(); blockRoot("Orchestration deadlock: no step is ready and none is running.");
       return { ok: false, state: "blocked", reason: "deadlock",
@@ -384,7 +431,13 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
     }
     orch.costUsd = costLedgerForTask(store, root).estCostUsd;
     const budget = budgetCheck(orch, { nowMs });
-    if (!budget.ok) {
+    // A wave of only deterministic steps (Main Office intake/report)
+    // spends no model call: an exhausted budget must not block it —
+    // the run then reaches the final gate and completes with zero
+    // Resume instead of stranding at e.g. 8/8 with only reporting left.
+    const waveNeedsModel = ready.some((s) => s.owner !== "main-office"
+      && (!s.requiresApproval || s.approved));
+    if (!budget.ok && waveNeedsModel) {
       // Budget exhausted is a visible block, not an endless "running"
       // pause (effort model-call cap was previously ignored entirely).
       orch.state = "blocked"; save(); blockRoot(budget.detail);
@@ -402,7 +455,7 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
         detail: `Step ${needApproval.n} (${needApproval.owner}) "${needApproval.title}" needs owner approval before it runs — approve it, then Run again. Nothing was executed.`,
         done: steps.filter((s) => s.status === "done").length, total: steps.length, mission: store.get("missions", rootId) };
     }
-    if (orch.modelCalls >= (orch.budget?.maxModelCalls || ORCH_CAPS.maxModelCalls)) {
+    if (waveNeedsModel && orch.modelCalls >= (orch.budget?.maxModelCalls || ORCH_CAPS.maxModelCalls)) {
       orch.state = "blocked"; save();
       const reason = `Orchestration model-call cap reached (${orch.modelCalls}/${orch.budget?.maxModelCalls || ORCH_CAPS.maxModelCalls}) — stopped before spending more quota. Completed steps are kept; Run again extends the budget.`;
       blockRoot(reason);
@@ -518,6 +571,15 @@ async function runOrchestrationInner(engine, rootId, { runMission, env = process
   if (browserQa.available && browserQa.browserRun && !browserQa.ok) {
     const detail = `Real browser (Playwright) gate blocked: ${browserQa.findings.filter(f=>f.severity==="blocker").map(f=>f.detail).join("; ")}`;
     return gateRepairOrBlock("browser", detail);
+  }
+  // QA-model defect verdict: deterministic gates passing does not
+  // override a QA step that named defects. Route it through the same
+  // bounded gate-repair flow (code repair + QA invalidation/rerun,
+  // 2 rounds) instead of retrying read-only QA on unchanged bytes or
+  // claiming final approval over its verdict.
+  if (orch.qaGateDefect?.detail) {
+    const defect = orch.qaGateDefect; orch.qaGateDefect = null;
+    return gateRepairOrBlock("qa", defect.detail);
   }
   // F4 freshness guard (legacy/resumed state): a QA/security verdict
   // recorded before the last gate repair checked pre-repair code.

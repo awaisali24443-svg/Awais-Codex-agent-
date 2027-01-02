@@ -11,13 +11,14 @@ import { runMission } from "../modules/workers/backend.js";
 
 test("gaps: effort scaling trivial/standard/complex", () => {
   assert.equal(classifyEffort("hi", { steps: [{}] }).tier, "trivial");
-  // Intentional speed change (fast-path slice, modules/orchestration/dag.js):
-  // one-page build gets its own tier — same parallelism/QA as standard,
-  // tighter model-call cap (8 vs 15) so repair loops cannot spend a
-  // standard budget on a build+QA job. Non-one-page work stays standard.
+  // One-page build gets its own tier — same parallelism/QA as standard,
+  // tighter model-call cap (12 vs 15). The old flat 8 was exhausted
+  // mid-repair on fresh chai/bakery tasks (build+QA+2 gate-repair
+  // rounds with QA reruns+retries legitimately exceeds 8), blocking
+  // at 8/8 until a manual Resume; 12 covers the bounded legit path.
   const simple = classifyEffort("Build landing page website", { steps: [{},{},{},{}] });
   assert.equal(simple.tier, "simple-one-page");
-  assert.equal(simple.maxModelCalls, 8); assert.equal(simple.qa, true);
+  assert.equal(simple.maxModelCalls, 12); assert.equal(simple.qa, true);
   assert.equal(classifyEffort("Build internal reporting tool", { steps: [{},{},{},{}] }).tier, "standard");
   assert.equal(classifyEffort("Build SaaS with payment auth", { steps: [{},{},{},{}] }).tier, "complex");
 });

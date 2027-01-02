@@ -261,13 +261,33 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
         && /\b(fail(ed|ure)?|blocked|blocker|defects? found|does not (pass|meet)|not (ready|verified))\b/i.test(verdictText)
         && !/\b(no|zero|0)\s+(defects?|blockers?|failures?)\b/i.test(verdictText);
       if (gateFailed) {
-        step.status = "pending"; step.error = cap(`QA gate reported failure: ${after.evidence.summary}`, 800);
-        if (step.attempts > ORCH_CAPS.repairCap) { step.status = "failed"; step.finishedAt = now(); }
-        else orch.repairs++;
-        releaseLeases(orch, step); save();
-        if (step.status === "failed") return;
-        continue;
+        // QA is read-only: retrying QA on the same bytes cannot fix
+        // the defect it named — it only burned model calls until the
+        // budget blocked the task (chai/bakery 8/8 on menu prices).
+        // Record the verdict as a defect for the supervisor's bounded
+        // gate-repair flow instead: code repairs, QA is invalidated
+        // and reruns on the repaired bytes, rounds capped at 2. The
+        // step is done-with-defects, never a pass: final approval is
+        // withheld until a fresh QA verdict on repaired code passes.
+        step.status = "done"; step.finishedAt = now();
+        step.error = cap(`QA gate reported failure: ${after.evidence.summary}`, 800);
+        step.summary = cap(`QA defects found (repair dispatched, not a pass): ${after.evidence.summary}`, 2000);
+        orch.qaGateDefect = { step: step.n, owner: step.owner,
+          detail: step.error, at: now(), round: orch.gateRepairRounds || 0 };
+        orch.repairs++;
+        if (after.status === "verify") {
+          try { engine.verifyMission(after.id, { pass: true,
+            notes: `supervisor-recorded QA verdict for step ${step.n}: defects found, repair dispatched — this verifies the QA step ran, NOT that the page passed; root remains owner-verify` });
+            step.childVerified = true;
+          } catch (e) { step.childVerifyError = cap(e?.message || e, 200); }
+        }
+        recordSpan(orch, { step: step.n, owner: step.owner, attempt: step.attempts, ms: Date.now()-spanStart, status: "qa_defects" });
+        makeCheckpoint(orch, step); releaseLeases(orch, step);
+        event("orchestration_qa_defects", { step: step.n, owner: step.owner, error: cap(step.error, 300) });
+        save(); return;
       }
+      if ((step.gate || ["qa", "security"].includes(step.owner))
+          && orch.qaGateDefect?.step === step.n) orch.qaGateDefect = null;
       const ret = validateReturnPacket(after.evidence);
       if (!ret.ok) step.summary += ` [return-contract warnings: ${ret.errors.join(", ")}]`;
       // F6 VERIFY->DONE: an accepted step's child used to sit in VERIFY

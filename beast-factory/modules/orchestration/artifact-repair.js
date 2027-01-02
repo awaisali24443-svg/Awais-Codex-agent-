@@ -3,14 +3,34 @@
 // defects in code from objective-supplied facts only — never invent prices.
 const esc=(s)=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const EMOJI=/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu;
+const MENU_FILLER=/^(?:menu|prices?|rates?|items?|services?|exactly|with|and|the|a|an|for|includes?|including)\s+/i;
 export function menuFromObjective(objective=""){
-  const items=[]; const seen=new Set();
-  for(const m of String(objective).matchAll(/([A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*){0,3})\s+(?:Rs\.?|PKR)\s*(\d[\d,]*)/g)){
-    const name=m[1].trim().replace(/^(?:menu|exactly|with|and)\s+/i,"");
-    if(name.length<3||seen.has(name.toLowerCase()))continue;
-    seen.add(name.toLowerCase()); items.push({name,price:m[2]});
+  const found=[]; const seen=new Set();
+  const add=(rawName,price,index=0)=>{
+    let name=String(rawName||"").replace(/\s+/g," ").trim();
+    while(MENU_FILLER.test(name))name=name.replace(MENU_FILLER,"").trim();
+    // Price must end in a digit: "Rs 600, croissant" captured "600,"
+    // and the repaired menu printed a trailing comma / wrong price.
+    price=String(price||"").replace(/,+$/,"");
+    if(name.length<3||name.split(" ").length>4||seen.has(name.toLowerCase()))return;
+    seen.add(name.toLowerCase()); found.push({name,price,index});
+  };
+  const text=String(objective);
+  // Capitalized "Name Rs 150" / "Name: Rs 1,500" / "Name — Rs 200".
+  for(const m of text.matchAll(/([A-Z][A-Za-z]*(?:\s+[A-Z][A-Za-z]*){0,3})\s*[:\-—]?\s*(?:Rs\.?|PKR)\s*(\d[\d,]*\d|\d)/g))
+    add(m[1],m[2],m.index);
+  // Lowercase/short-segment form ("sourdough loaf: Rs 600, croissant
+  // Rs 350"): only a short comma/semicolon segment whose words before
+  // the price are the item name — never scrape a whole sentence, and
+  // never invent a name or price the objective did not supply.
+  let offset=0;
+  for(const seg of text.split(/[,;\n]/)){
+    const m=seg.match(/^\s*(?:menu|prices?|items?|services?)?\s*:?\s*([A-Za-z][A-Za-z ]{2,40}?)\s*[:\-—]?\s*(?:Rs\.?|PKR)\s*(\d[\d,]*\d|\d)/i);
+    if(m&&m[1].trim().split(/\s+/).length<=4)add(m[1],m[2],offset);
+    offset+=seg.length+1;
   }
-  return items.slice(0,12);
+  return found.sort((a,b)=>a.index-b.index).slice(0,12)
+    .map(({name,price})=>({name,price}));
 }
 export function repairArtifactHtml(html="",objective=""){
   let body=String(html); if(!/<html[\s>]/i.test(body))return{html:body,changed:false};
@@ -34,11 +54,20 @@ export function repairArtifactHtml(html="",objective=""){
     :body.replace(/<\/head>/i,`<style>${extra}</style></head>`);
   // Static menu from supplied facts if rendered prices missing.
   const items=menuFromObjective(objective);
-  const visible=body.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
-  const prices=(visible.match(/(?:Rs\.?|PKR)\s*\d/gi)||[]).length;
+  const visible=body.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ")
+    .replace(/<[^>]+>/g," ").replace(/\s+/g," ");
+  // Exact supplied facts, not a price count: a page carrying the same
+  // NUMBER of prices at wrong values (or wrong names) passed the old
+  // count check and then blocked at QA on exact menu prices. Add only
+  // the supplied items whose name+price pair is not visibly present.
+  const missing=items.filter(i=>{
+    const price=new RegExp(`(?:Rs\\.?|PKR)\\s*${i.price.replace(/,/g,",?")}\\b`,"i");
+    return !(visible.toLowerCase().includes(i.name.toLowerCase())&&price.test(visible));
+  });
   const additions=[];
-  if(items.length&&prices<items.length){
-    additions.push(`<section id="menu"><h2>Our Menu</h2><ul>${items.map(i=>`<li>${esc(i.name)} — Rs ${esc(i.price)}</li>`).join("")}</ul></section>`);
+  if(missing.length){
+    const id=/\bid=["']menu["']/i.test(body)?"menu-prices":"menu";
+    additions.push(`<section id="${id}"><h2>Our Menu</h2><ul>${missing.map(i=>`<li>${esc(i.name)} — Rs ${esc(i.price)}</li>`).join("")}</ul></section>`);
   }
   // Section depth: hero + 3 content sections.
   let sections=(body.match(/<section\b/gi)||[]).length+additions.length;
