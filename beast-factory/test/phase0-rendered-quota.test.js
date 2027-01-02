@@ -53,6 +53,29 @@ test("rendered gate: static list menu without container still passes", () => {
   assert.equal(r.ok, true, JSON.stringify(r.findings));
 });
 
+test("rendered gate: chai menu as individual cards is not an empty-menu false block", () => {
+  const OBJ2 = "Build a landing page for Al-Madina Chai Dhaba, menu exactly Doodh Patti Rs 150, Kashmiri Chai Rs 250, Bun Kebab Rs 200, WhatsApp order";
+  const cards = [{ name: "index.html", owner: "code", content:
+    `<html><body><section><h2>Our Menu</h2>`
+    + `<article class="menu-item"><h3>Doodh Patti</h3><p>Rs 150</p></article>`
+    + `<article class="menu-item"><h3>Kashmiri Chai</h3><p>Rs 250</p></article>`
+    + `<article class="menu-item"><h3>Bun Kebab</h3><p>Rs 200</p></article></section></body></html>` }];
+  assert.equal(renderedDomGate(cards, OBJ2).ok, true,
+    JSON.stringify(renderedDomGate(cards, OBJ2).findings));
+  // Empty placeholder beside a static visible menu also passes;
+  // a menu that truly never renders still blocks.
+  const placeholder = [{ name: "index.html", owner: "code", content:
+    `<html><body><section><h2>Our Menu</h2><div id="menuList"></div>`
+    + `<ul><li>Doodh Patti Rs 150</li><li>Kashmiri Chai Rs 250</li><li>Bun Kebab Rs 200</li></ul></section></body></html>` }];
+  assert.equal(renderedDomGate(placeholder, OBJ2).ok, true);
+  const empty = [{ name: "index.html", owner: "code", content:
+    `<html><body><section id="menu"><h2>Menu</h2><div id="menuList"></div></section>`
+    + `<script>const items=[["Doodh Patti",150],["Kashmiri Chai",250]];</script></body></html>` }];
+  const r = renderedDomGate(empty, OBJ2);
+  assert.equal(r.ok, false);
+  assert.ok(r.findings.some((f) => /menu section renders empty/.test(f.detail)));
+});
+
 test("quota rotation: exhausted Helium rotates to a model with room, no manual step", async () => {
   const store = new Store(null), engine = new Engine(store);
   // Helium 20/20 today (live Phase0 state).

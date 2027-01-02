@@ -70,7 +70,23 @@ export function businessName(mission = {}) {
     .replace(/\s+(?:website|landing page|page|site)$/i, "").trim();
   // Step titles are instructions, never the business name.
   if (/^(fix|repair|build|create|design|qa|verify|check|deliver|main office)\b/i.test(title)) title = "";
-  const name = ((forMatch && !generic.test(forMatch[1]) ? forMatch[1] : "") || title || "Our Business").trim();
+  if (/^(landing page|website|web ?site|home ?page|page|business)$/i.test(title)) title = "";
+  // No proper name supplied ("for a salon", "for a mobile repair
+  // shop"): a descriptive category title beats the placeholder
+  // "Our Business" — it claims no invented proper name, it just
+  // says what the page is for. Same for a bare category objective
+  // ("Salon — Haircut Rs 500") with only a step title.
+  const descriptive = (() => {
+    const phrase = obj.match(/\bfor\s+(?:a|an|the|my|our)\s+([a-z][a-z&' -]{2,40}?)(?=\s+(?:website|landing|page|site|menu|dashboard|in|at|with)\b|[.,\n]|$)/i)?.[1]
+      || obj.match(/^\s*(?:build|create|design|make)?\s*(?:a\s+|an\s+|the\s+)?(?:landing page|website|web ?site|page)?\s*(?:for\s+)?([a-z][a-z&' -]{2,40}?)\s*(?:—|-|:|,)/i)?.[1];
+    const clean = String(phrase || "").replace(/\s+/g, " ").trim()
+      .replace(/^(?:landing page|website|page)\s+/i, "");
+    if (!clean || clean.split(" ").length > 4
+      || /^(landing|website|page|business|shop|store)$/i.test(clean)) return "";
+    return clean.replace(/\b\w/g, (c) => c.toUpperCase());
+  })();
+  const name = ((forMatch && !generic.test(forMatch[1]) ? forMatch[1] : "")
+    || title || descriptive || "Our Business").trim();
   return name.length > 48 ? name.slice(0, 48).trim() : name;
 }
 

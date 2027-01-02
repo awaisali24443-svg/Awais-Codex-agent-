@@ -254,28 +254,50 @@ function localRenderedDomGate(artifacts = [], objective = "") {
       if (!containers.length) {
         if (wanted && rule.key === "menu") {
           // No container, but a static visible menu (plain list) still counts.
+          // Supplied-facts: 2 supplied prices need 2 rendered, not 3.
           const visible = stripTags(body);
           const prices = (visible.match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
-          if (!(/menu/i.test(visible) && prices >= 3))
+          const supplied = (String(objective).match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
+          if (!(/menu/i.test(visible) && prices >= Math.min(3, supplied || 3)))
             findings.push({ severity: "blocker", check: "objective-content",
               detail: `${name}: objective asks for menu/prices but no menu container exists and visible text carries ${prices} price(s)` });
         }
         continue;
       }
-      // Best container wins (a populated one beside an empty wrapper is fine
-      // only if the populated one is the visible section; require the
-      // largest-id/class match to carry content, else report the emptiest).
-      const scored = containers.map((el) => ({ el, text: String(el.text || "") }))
+      // Containers are judged together, deduplicated: a menu split
+      // into individual .menu-item cards (chai page, no menu-class
+      // section) carries one price per card — judging only the
+      // single largest container false-blocked a fully rendered
+      // menu as "empty/incomplete". Nested duplicates (section >
+      // ul.w-menu > li) are contained in the larger text and add
+      // nothing, so prices are never double-counted; a JS array
+      // that never renders still contributes no text at all.
+      const scored = containers.map((el) => ({ el, text: String(el.text || "").trim() }))
         .sort((x, y) => y.text.length - x.text.length);
       const best = scored[0];
-      sections.push({ artifact: name, section: rule.key, renderedChars: best.text.length,
+      const parts = [];
+      for (const { text } of scored) {
+        if (!text || parts.some((p) => p.includes(text))) continue;
+        parts.push(text);
+      }
+      const combined = parts.join(" ");
+      sections.push({ artifact: name, section: rule.key, renderedChars: combined.length,
         container: best.el.id ? `#${best.el.id}` : best.el.className || best.el.tagName });
-      if (wanted && !rule.ok(best.text, best.el, objective))
+      // Menu only: an empty placeholder container beside a static
+      // visible menu (prices in plain markup, script/style stripped)
+      // is rendered content the user can see — not an empty menu.
+      const menuVisibleOk = rule.key === "menu" && (() => {
+        const visible = stripTags(body);
+        const supplied = (String(objective).match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
+        const prices = (visible.match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
+        return /menu/i.test(visible) && prices >= Math.min(3, supplied || 3);
+      })();
+      if (wanted && !menuVisibleOk && !rule.ok(combined, best.el, objective))
         findings.push({ severity: "blocker", check: "objective-content",
-          detail: `${name}: ${rule.key} section renders empty/incomplete (${best.text.length} chars${scriptError ? `, script error: ${scriptError}` : ""}) — needs ${rule.need}; data in a JS array that never reaches the DOM does not count` });
-      else if (!wanted && best.text.length < 10)
+          detail: `${name}: ${rule.key} section renders empty/incomplete (${combined.length} chars${scriptError ? `, script error: ${scriptError}` : ""}) — needs ${rule.need}; data in a JS array that never reaches the DOM does not count` });
+      else if (!wanted && combined.length < 10)
         findings.push({ severity: "blocker", check: "objective-content",
-          detail: `${name}: ${rule.key} container renders empty (${best.text.length} chars) — blank section in preview` });
+          detail: `${name}: ${rule.key} container renders empty (${combined.length} chars) — blank section in preview` });
     }
   }
   return { ok: !findings.some((f) => f.severity === "blocker"), browserRun: false,

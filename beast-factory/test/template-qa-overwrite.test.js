@@ -38,6 +38,24 @@ test("template: wa.me objective link and hyphenated name survive", () => {
   assert.ok(page.includes("Espresso") && page.includes("Rs 350"));
 });
 
+test("template: salon/mobile with no proper name get descriptive title, not Our Business", () => {
+  const salon = { title: "Step 2: Build page",
+    objective: "Build a landing page for a salon, Haircut Rs 500, Beard Trim Rs 300, Facial Rs 1,500, booking button" };
+  const mobile = { title: "Step 2: Build page",
+    objective: "Build a landing page for a mobile repair shop, Screen Replacement Rs 8,000, Battery Rs 3,500, WhatsApp order" };
+  assert.equal(businessName(salon), "Salon");
+  assert.equal(businessName(mobile), "Mobile Repair Shop");
+  assert.match(templateFallbackPage(salon), /<title>Salon<\/title>/);
+  assert.match(templateFallbackPage(mobile), /<title>Mobile Repair Shop<\/title>/);
+  assert.doesNotMatch(templateFallbackPage(salon), /Our Business/);
+  assert.doesNotMatch(templateFallbackPage(mobile), /Our Business/);
+  // Root objective in context supplies it for a gate-repair child too.
+  assert.equal(businessName({ title: "Step 5: Fix defects", objective: "Fix defects",
+    context: `ORCHESTRATED TASK (Main Office supervisor): ${salon.objective}` }), "Salon");
+  assert.equal(businessName({ title: "Step 2: Build page",
+    objective: "Mobile repair — Screen Replacement Rs 8,000, Battery Rs 3,500, WhatsApp order" }), "Mobile Repair");
+});
+
 test("primary: QA report and late template never overwrite good code page", () => {
   const good = { name: "index.html", owner: "code", step: 2, content: "<html>good page</html>" };
   const qa = { name: "result.html", owner: "qa", step: 9, content: "<html>qa verdict report much larger body</html>" };
