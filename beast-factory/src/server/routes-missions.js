@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { evalChecklist, finalReportMarkdown, runTrace } from "../../modules/evals/backend.js";
 import { isLeaseExpired, isPlanningMission, isStalePlanning, missionDedupeScope, recoveryEligible } from "../../modules/missions/backend.js";
 import { validateModelChoice } from "../../modules/models/backend.js";
+import { isStudioLinkedRoot } from "../../modules/pipeline/projects.js";
 import { orchestrationView, runOrchestration } from "../../modules/orchestration/backend.js";
 import { claimIdempotency, completeIdempotency, confirmIdempotency, failIdempotency, withIdempotencyHeartbeat } from "../../modules/reliability/backend.js";
 import { redactSecrets } from "../../modules/security/backend.js";
@@ -258,11 +259,11 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
       // Gemini 503/provider block: auto-recovery requeue (bounded
       // ladder + backoff in the engine), no manual recovery tap.
       if (existing && ["blocked", "failed"].includes(existing.status)
-          && !(existing.plan?.steps?.length >= 3 && !existing.projectId)
+          && !(existing.plan?.steps?.length >= 3 && (!existing.projectId || isStudioLinkedRoot(store, existing)))
           && recoveryEligible(existing)) {
         existing = engine.requeueMission(existing.id, {});
       }
-      const orchResumable = existing?.plan?.steps?.length >= 3 && !existing.projectId
+      const orchResumable = existing?.plan?.steps?.length >= 3 && (!existing.projectId || isStudioLinkedRoot(store, existing))
         && existing.orchestration?.state !== "done" && ["running", "blocked"].includes(existing.status);
       if (existing && !orchResumable && existing.status !== "queued" && !isLeaseExpired(existing)
         && (!b.factory || existing.factory === b.factory)
@@ -299,7 +300,7 @@ export async function handleMissionRoutes(ctx, req, res, url, path) {
     // pipeline missions keep their own pipeline path.
     try {
     const orchTarget = typeof b.missionId === "string" && b.missionId ? store.get("missions", b.missionId) : null;
-    if (orchTarget && !orchTarget.projectId && orchTarget.plan?.steps?.length >= 3
+    if (orchTarget && (!orchTarget.projectId || isStudioLinkedRoot(store, orchTarget)) && orchTarget.plan?.steps?.length >= 3
       && orchTarget.orchestration?.state !== "done"
       && ["queued", "running", "blocked"].includes(orchTarget.status)) {
       const r = await withIdempotencyHeartbeat(store, idem, () =>

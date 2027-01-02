@@ -206,7 +206,13 @@ function missionActs(m) {
 // the Verify column count (same specialist, same search filter).
 function boardMissions(status) {
   const bf = ($("#boardFilter")?.value || "").toLowerCase();
-  return (state?.missions || []).filter((m) => !m.projectId && !m.parentMissionId
+  // Studio visibility projects link via rootMissionId; roots stamped
+  // projectId by the old finalize path stay on the board (live tutor
+  // card vanished at 4/4 -> verify) until the server heal unlinks
+  // them. Client-pipeline project missions stay off the Studio board.
+  const studioRoots = new Set((state?.projects || [])
+    .filter((p) => p.kind === "studio").map((p) => p.rootMissionId));
+  return (state?.missions || []).filter((m) => (!m.projectId || studioRoots.has(m.id)) && !m.parentMissionId
     && (m.status === status || (status === "queued" && ["blocked", "failed"].includes(m.status))
       || (status === "done" && m.status === "superseded"))
     && (!bf || (m.title + " " + m.objective + " " + m.status).toLowerCase().includes(bf)));

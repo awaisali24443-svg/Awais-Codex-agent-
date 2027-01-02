@@ -4,7 +4,7 @@ import { runOrchestration } from "../../modules/orchestration/backend.js";
 import { redactSecrets } from "../../modules/security/backend.js";
 import { redactDbError } from "../../modules/storage/backend.js";
 import { archiveStaleRoots, selectSupervisorCandidate } from "../../modules/supervisor/backend.js";
-import { ensureStudioProjectsForFinishedRoots } from "../../modules/pipeline/projects.js";
+import { ensureStudioProjectsForFinishedRoots, isStudioLinkedRoot } from "../../modules/pipeline/projects.js";
 import { runMission, runNext } from "../../modules/workers/backend.js";
 import { isServerless } from "./http-helpers.js";
 
@@ -76,7 +76,7 @@ export function createSupervisor(ctx) {
       if (mission.archivedAt || ["superseded", "done", "verify"].includes(mission.status))
         return { ok: true, reason: "nothing_due", mission };
     }
-    if (mission.plan?.steps?.length >= 3 && !mission.projectId
+    if (mission.plan?.steps?.length >= 3 && (!mission.projectId || isStudioLinkedRoot(store, mission))
       && mission.orchestration?.state !== "done"
       && ["queued", "running", "blocked"].includes(mission.status)) {
       // Blocked is stable (Phase0): server auto-resume only for due waits

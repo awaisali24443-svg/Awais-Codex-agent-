@@ -110,7 +110,10 @@ function renderProjects() {
   if (!state.projects?.length) { el.innerHTML = '<p class="muted" role="status"><strong>No client projects yet.</strong> Create your first project above — spec, build, QA and handover will track here.</p>'; return; }
   el.innerHTML = state.projects.map((p) => {
     const client = state.clients.find((c) => c.id === p.clientId);
-    const allMs = state.missions.filter((m) => m.projectId === p.id);
+    // Studio root links via rootMissionId (root itself stays a
+    // personal board card, never stamped projectId).
+    const allMs = state.missions.filter((m) => m.projectId === p.id
+      || (p.kind === "studio" && m.id === p.rootMissionId));
     const ms = allMs.filter((m) => m.status !== "superseded");
     const supersededCount = allMs.length - ms.length;
     const done = ms.filter((m) => m.status === "done").length;
