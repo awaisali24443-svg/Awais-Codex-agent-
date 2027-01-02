@@ -11,37 +11,65 @@ import { selectDesign, detectCategory } from "../templates/select.js";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
   (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+// The child mission a template runs for is a STEP ("Fix executable
+// gate defects"), not the user's task. The root objective rides in
+// context's first handoff line — that, and only that, supplies the
+// business name/menu/WhatsApp. Scanning the whole context leaked
+// handoff artifact bodies (generic menu/prices) into the template.
+export function rootObjective(mission = {}) {
+  const ctx = String(mission.context || "");
+  const root = ctx.match(/ORCHESTRATED TASK \(Main Office supervisor\):\s*([^\n]+)/)?.[1]?.trim();
+  if (root) return root;
+  const obj = String(mission.objective || "").trim();
+  // Gate-repair/step objectives describe defects, not the business.
+  if (/^(fix|repair|qa|verify|check)\b/i.test(obj) && ctx) return obj;
+  return obj;
+}
+
 // Verbatim fact extraction from the brief. Returns nulls when absent —
 // absent facts are omitted/generic, never invented.
 export function extractSuppliedFacts(text = "") {
   const t = String(text);
-  const phone = t.match(/(?:\+?92|0)3\d{2}[\s-]?\d{7}\b|\+?\d[\d\s-]{9,14}\d/)?.[0]?.trim() || null;
+  const waLink = t.match(/wa\.me\/(\d{7,15})/i)?.[1] || null;
+  const phone = waLink || t.match(/(?:\+?92|0)3\d{2}[\s-]?\d{3}[\s-]?\d{4}\b|(?:\+?92|0)3\d{2}[\s-]?\d{7}\b|\+?\d[\d\s-]{9,14}\d/)?.[0]?.trim() || null;
   const hours = t.match(/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*(?:-|–|to)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i)?.[0]
     || t.match(/\bopen(?:ing hours)?[^.\n]{0,40}\b(?:daily|24\/7|seven days)\b/i)?.[0] || null;
   const items = [];
-  for (const m of t.matchAll(/([A-Za-z][A-Za-z &'-]{2,40}?)\s*(?:Rs\.?|PKR)\s*(\d[\d,]*)\b/g)) {
-    const name = m[1].trim().replace(/^(menu|items?|prices?|and|with|fees?)\s+/i, "")
-      .replace(/^.*\b(?:menu|fees?|prices?)\s+/i, "");
-    if (name.length >= 3 && !/^(open|hours|call|phone)$/i.test(name)
-        && items.length < 8 && !items.some((i) => i.name.toLowerCase() === name.toLowerCase()))
-      items.push({ name, price: m[2] });
+  const seen = new Set();
+  const addItem = (rawName, price) => {
+    let name = String(rawName || "").replace(/\s+/g, " ").trim()
+      .replace(/^.*\b(?:menu|fees?|prices?|services?)\s*(?:exactly|includes?|including)?\s*:?\s*/i, "")
+      .replace(/^(?:exactly|includes?|including|and|with|the)\s+/i, "").trim();
+    price = String(price || "").replace(/,+$/, "");
+    if (name.length < 3 || name.split(" ").length > 4 || seen.has(name.toLowerCase())
+        || /^(open|hours|call|phone|whatsapp)$/i.test(name) || items.length >= 12) return;
+    seen.add(name.toLowerCase()); items.push({ name, price });
+  };
+  // Segment-scoped: each comma/semicolon segment contributes at most
+  // one item, so prose before the menu can never become an item name.
+  for (const seg of t.split(/(?<!\d),|,(?!\d)|[;\n]/)) { // keep 3,000 intact
+    const m = seg.match(/([A-Za-z][A-Za-z &'-]{2,40}?)\s*[:\-—]?\s*(?:Rs\.?|PKR)\s*(\d[\d,]*\d|\d)/i);
+    if (m) addItem(m[1], m[2]);
   }
   const location = t.match(/\b(?:in|at|near|located at)\s+([A-Z][A-Za-z ]{2,40}?)(?:[.,\n]|$)/)?.[1]?.trim() || null;
-  return { phone, hours, items, location };
+  return { phone, hours, items, location, whatsapp: /whats\s?app|wa\.me/i.test(t) };
 }
 
 export function businessName(mission = {}) {
-  const obj = String(mission.objective || "");
+  const obj = rootObjective(mission);
   const quoted = obj.match(/["“]([^"”]{2,48})["”]/)?.[1]
-    || obj.match(/\b(?:called|named)\s+([A-Z][\w&' ]{2,40}?)(?:[.,\n]|$)/)?.[1];
+    || obj.match(/\b(?:called|named)\s+([A-Z][\w&' -]{2,40}?)(?:[.,\n]|$)/)?.[1];
   if (quoted) return quoted.trim();
   // "for X" only when X is a proper name, never "for a tutor in..." —
   // generic category phrases were becoming the template's wrong name.
-  const forMatch = obj.match(/\bfor\s+([A-Z][\w&']*(?:\s+[A-Z][\w&']*){0,3})(?:\s+(?:website|landing|page|site|menu|dashboard)\b|[.,\n]|$)/);
+  // Hyphenated names (Al-Madina) and a trailing city/menu clause count.
+  const forMatch = obj.match(/\bfor\s+([A-Z][\w&'-]*(?:\s+[A-Z][\w&'-]*){0,4}?)(?=\s+(?:website|landing|page|site|menu|dashboard|in|at|with)\b|[.,\n]|$)/);
   const generic = /^(a|an|the|my|our)\b/i;
-  const title = String(mission.title || "").replace(/^step\s*\d+\s*:\s*/i, "")
+  let title = String(mission.title || "").replace(/^step\s*\d+\s*:\s*/i, "")
     .replace(/^(?:wais\s+)?(?:live\s+test|test|phase\s*0)\s+/i, "")
     .replace(/\s+(?:website|landing page|page|site)$/i, "").trim();
+  // Step titles are instructions, never the business name.
+  if (/^(fix|repair|build|create|design|qa|verify|check|deliver|main office)\b/i.test(title)) title = "";
   const name = ((forMatch && !generic.test(forMatch[1]) ? forMatch[1] : "") || title || "Our Business").trim();
   return name.length > 48 ? name.slice(0, 48).trim() : name;
 }
@@ -59,7 +87,9 @@ const genericServices = (cat) => CATEGORY_SERVICES[cat]
   || ["Quality work, done properly", "Clear pricing before we start", "Friendly, reliable service"];
 
 export function templateFallbackPage(mission = {}) {
-  const brief = `${mission.title || ""} ${mission.objective || ""} ${mission.context || ""}`;
+  // Facts come from the user's objective only — never step titles,
+  // gate defect text, or handoff artifact bodies in context.
+  const brief = rootObjective(mission);
   const facts = extractSuppliedFacts(brief);
   const name = businessName(mission);
   const sel = selectDesign(brief);
@@ -70,10 +100,18 @@ export function templateFallbackPage(mission = {}) {
   const menuRows = facts.items.length
     ? facts.items.map((i) => `<li><span>${esc(i.name)}</span><span class="dots"></span><b>Rs ${esc(i.price)}</b></li>`).join("")
     : genericServices(category).map((s) => `<li><span>${esc(s)}</span><span class="dots"></span><b>Ask us</b></li>`).join("");
-  const services = genericServices(category).map((s) =>
-    `<article class="w-card"><h3 class="w-h3">${esc(s.split(",")[0])}</h3><p>${esc(s)} — visit us or send a message and we will confirm the details.</p></article>`).join("");
+  // Supplied items ARE the offer — generic category cards beside an
+  // exact menu read as a leaked template menu. Generic only when the
+  // objective supplied no items at all.
+  const services = facts.items.length
+    ? facts.items.map((i) => `<article class="w-card"><h3 class="w-h3">${esc(i.name)}</h3><p>${esc(i.name)} — Rs ${esc(i.price)}. ${facts.whatsapp ? "Order on WhatsApp and we will confirm right away." : "Visit us or send a message and we will confirm the details."}</p></article>`).join("")
+    : genericServices(category).map((s) =>
+      `<article class="w-card"><h3 class="w-h3">${esc(s.split(",")[0])}</h3><p>${esc(s)} — visit us or send a message and we will confirm the details.</p></article>`).join("");
   const callBtn = tel ? `<a class="w-btn" href="tel:${esc(tel)}">Call ${esc(facts.phone)}</a> ` : "";
-  const waBtn = wa ? `<a class="w-btn" href="https://wa.me/${esc(wa)}">Order on WhatsApp</a>` : `<a class="w-btn" href="#contact">Send a message</a>`;
+  const waLabel = /order/i.test(brief) ? "Order on WhatsApp" : "Chat on WhatsApp";
+  const waBtn = wa ? `<a class="w-btn" href="https://wa.me/${esc(wa)}">${waLabel}</a>`
+    : facts.whatsapp ? `<a class="w-btn" href="#contact">${waLabel}</a>`
+    : `<a class="w-btn" href="#contact">Send a message</a>`;
   const hoursLine = facts.hours
     ? `Opening hours: ${esc(facts.hours)}.`
     : "Opening hours: message us to confirm today's hours before you visit.";
@@ -116,14 +154,14 @@ export function templateFallbackPage(mission = {}) {
 }
 
 export function templateFallbackEvidence(mission = {}, { cause = "provider unavailable", modelsTried = [] } = {}) {
-  const facts = extractSuppliedFacts(`${mission.title || ""} ${mission.objective || ""} ${mission.context || ""}`);
+  const facts = extractSuppliedFacts(rootObjective(mission));
   const missing = [!facts.phone && "phone/WhatsApp", !facts.hours && "opening hours",
     !facts.items.length && "menu/services with prices"].filter(Boolean);
   return {
     status: "done", templateFallback: true,
     summary: `AI models unavailable (${cause}${modelsTried.length ? `; tried ${modelsTried.join(", ")}` : ""}) — delivered a deterministic WAIS template page instead of blocking. Preview and publish work now; edit or regenerate when models return.`,
     artifacts: [{ name: "index.html", summary: "WAIS template fallback page (models unavailable)",
-      content: templateFallbackPage(mission) }],
+      templateFallback: true, content: templateFallbackPage(mission) }],
     evidence: ["template page built from WAIS component CSS + vertical recipe, zero model calls",
       `supplied facts used verbatim: ${[facts.phone && "phone", facts.hours && "hours", facts.items.length && `${facts.items.length} priced items`].filter(Boolean).join(", ") || "none in brief"}`],
     risks: ["Template fallback, not a model-designed page — quality is the WAIS baseline, regenerate for the full design.",

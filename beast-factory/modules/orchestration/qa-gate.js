@@ -22,7 +22,8 @@ export function fullQaGate(artifacts=[], objective="") {
   // so latest-step-wins let a report copy exempt the real page from
   // design gates (and become the rendered primary). Repair steps are
   // code-owned, so a repaired page still supersedes its pre-repair body.
-  const ownerScore=(a)=>(["code","design"].includes(a.owner)?3:a.gate||["qa","security"].includes(a.owner)?0:1);
+  const ownerScore=(a)=>(a.gate||["qa","security"].includes(a.owner)?0:["code","design"].includes(a.owner)?3:1)
+    -((a.templateFallback||/template fallback/i.test(a.summary||""))?2:0);
   const latestByName=new Map();
   for(const a of artifacts){ if(!a?.content) continue;
     const cur=latestByName.get(a.name);

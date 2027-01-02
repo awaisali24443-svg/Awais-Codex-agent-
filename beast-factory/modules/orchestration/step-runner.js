@@ -237,7 +237,9 @@ export async function runStep(engine, root, orch, step, { runMission, env, fetch
       // Gate/report steps must never overwrite the deliverable by reusing
       // its filename (45KB landing page -> 6KB QA report as index.html).
       step.artifactBodies = step.artifactBodies.map((a) => ({ ...a, owner: step.owner, step: step.n, gate: step.gate || null,
-        name: (step.gate || ["qa","security"].includes(step.owner)) && /^index\.html?$/i.test(a.name)
+        templateFallback: Boolean(a.templateFallback || after.evidence.templateFallback),
+        name: (step.gate || ["qa","security"].includes(step.owner)) && /\.html?$/i.test(a.name)
+          && !/(qa|security|test|verification)[-_ ]?report/i.test(a.name)
           ? `${step.owner}-report.html` : a.name }));
       // F5: renaming a page copy to qa-report.html does not make it a
       // report. If a gate step's report body duplicates an upstream

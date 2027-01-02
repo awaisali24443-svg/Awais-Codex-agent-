@@ -49,7 +49,7 @@ export function reportBodyIsPageCopy(entry, otherEntries = []) {
       && o.content && artifactSha256(o.content) === sha)) return true;
   return /<html[\s>]/i.test(body) && !/\b(qa verdict|verdict|pass(ed)?|fail(ed)?|defects?|checked artifact)\b/i.test(body.slice(0, 4000));
 }
-export function registerArtifact(store, { name, content = "", summary = "", missionId = null, projectId = null, factory = null, producer = null, status = "verify" }) {
+export function registerArtifact(store, { name, content = "", summary = "", missionId = null, projectId = null, factory = null, producer = null, status = "verify", templateFallback = false }) {
   const rawName = String(name || "artifact");
   const cleanName = rawName.slice(0, 200);
   const rawContent = String(content ?? "");
@@ -112,6 +112,7 @@ export function registerArtifact(store, { name, content = "", summary = "", miss
     // summary-only artifact has empty content + summaryOnly, so preview
     // and download say so instead of serving the summary as the file.
     summary: cleanSummary, summaryOnly: !cleanContent,
+    ...(templateFallback ? { templateFallback: true } : {}),
     missionId, projectId, factory, producer, status,
     version: (parent?.version || 0) + 1, parentId: parent?.id || null,
     sha256: sha,
@@ -157,6 +158,8 @@ export function normalizeArtifactEntry(a) {
     return {
       name: (rawName ? rawName.slice(0, 200) : deriveArtifactName(content)),
       ...(rawName.length > 200 ? { nameTruncated: true, originalNameChars: rawName.length } : {}),
+      ...(a.templateFallback ? { templateFallback: true } : {}),
+      ...(a.owner ? { owner: a.owner } : {}),
       content: content || null,
       summary: rawSummary.slice(0, 500),
       ...(rawSummary.length > 500 ? { summaryTruncated: true, originalSummaryChars: rawSummary.length } : {}),
@@ -213,9 +216,16 @@ export function registerEvidenceArtifacts(store, mission, evidence) {
     evidence.integrityWarnings = [...(evidence.integrityWarnings || []), ...integrityWarnings];
   for (const entry of kept) {
     const hasBody = typeof entry.content === "string" && entry.content.length > 0;
+    // QA/security are read-only: ANY html they return (index/result/
+    // page) is a report, never a new version of the deliverable.
+    const owner = entry.owner || mission.factory;
+    if (["qa", "security"].includes(owner) && /\.html?$/i.test(entry.name)
+        && !isReportArtifactName(entry.name))
+      entry.name = `${owner}-report.html`;
     const rec = registerArtifact(store, {
       name: entry.name, missionId: mission.id, projectId: mission.projectId || null,
-      factory: mission.factory, producer: evidence.modelId || evidence.model || mission.factory,
+      factory: owner, producer: evidence.modelId || evidence.model || owner,
+      templateFallback: Boolean(entry.templateFallback || evidence.templateFallback),
       // Body artifacts store the EXACT body (download = the real file).
       // Name-only artifacts store NO body (summary separate) — the old
       // summary-wrapper body was the preview/download stub bug.

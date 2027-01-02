@@ -36,6 +36,15 @@ export function selectPrimaryArtifact(bodies = []) {
   const html = bodies.filter((a) => a?.content && (/\.html?$/i.test(a.name || "") || /<html[\s>]/i.test(String(a.content).slice(0,2000))));
   const pool = html.length ? html : bodies.filter((a) => a?.content);
   if (!pool.length) return null;
-  const score = (a) => (["code","design"].includes(a.owner) ? 3 : a.gate || ["qa","security"].includes(a.owner) ? 0 : 1);
-  return [...pool].sort((x,y) => score(y)-score(x) || (y.step||0)-(x.step||0) || String(y.content).length-String(x.content).length)[0]; // latest writer (Design/repair) beats larger older Code draft
+  const isReport = (a) => a.gate || ["qa","security"].includes(a.owner)
+    || /(qa|security|test|verification)[-_ ]?report/i.test(a.name || "");
+  const isTemplate = (a) => Boolean(a.templateFallback)
+    || /template fallback/i.test(a.summary || "");
+  // QA/report and template-fallback bodies NEVER overwrite a real
+  // code/design deliverable, however late or large they arrive. A
+  // gate-repair step whose models were down returns a template page;
+  // latest-step-wins used to crown it Result over the good page.
+  const score = (a) => (isReport(a) ? 0 : ["code","design"].includes(a.owner) ? 3 : 1)
+    + (isTemplate(a) ? -2 : 0);
+  return [...pool].sort((x,y) => score(y)-score(x) || (y.step||0)-(x.step||0) || String(y.content).length-String(x.content).length)[0]; // latest real writer (Design/repair) beats larger older Code draft
 }

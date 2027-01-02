@@ -16,17 +16,29 @@ function missionArtifacts(m) {
   // roots carry object entries with no registry row): include children
   // + artifactRefs so preview/download exist on the root card.
   const childIds = new Set((state?.missions || []).filter((x) => x.parentMissionId === m.id || x.rootMissionId === m.id).map((x) => x.id));
-  const refIds = new Set((m.evidence?.artifactRefs || []).map((r) => r.id));
+  const refs = m.evidence?.artifactRefs || [];
+  const refIds = new Set(refs.map((r) => r.id));
+  const refOrder = new Map(refs.map((r, i) => [r.id, i]));
+  // Result = the recorded primary deliverable. QA/security reports
+  // and template-fallback pages never overwrite it in the UI, however
+  // large or late — bytes/version alone crowned QA copies Result.
+  const isReport = (x) => ["qa", "security"].includes(x.factory)
+    || /(qa|security|test|verification)[-_ ]?report/i.test(x.name || "");
+  const isTemplate = (x) => Boolean(x.templateFallback)
+    || /template fallback/i.test(x.summary || "");
+  const roleScore = (x) => (isReport(x) ? 0 : ["code", "design"].includes(x.factory) ? 3 : 1)
+    - (isTemplate(x) ? 2 : 0);
   const seenNames = new Map();
   for (const a of state?.artifacts || [])
     if (a.missionId === m.id || childIds.has(a.missionId) || refIds.has(a.id)) {
       const cur = seenNames.get(a.name);
-      // Pin evidence refs (primary) and highest version; never arbitrary
-      // last-in-list (preview opened the wrong/shrunk file).
-      const rank = (x) => (refIds.has(x.id) ? 1e9 : 0) + (x.version || 1) * 1e6 + (x.bytes || 0);
+      const rank = (x) => roleScore(x) * 1e12 + (refIds.has(x.id) ? 1e9 : 0)
+        + (x.version || 1) * 1e6 + (x.bytes || 0);
       if (!cur || rank(a) > rank(cur)) seenNames.set(a.name, a);
     }
-  const registry = [...seenNames.values()].sort((a,b) => (refIds.has(b.id)-refIds.has(a.id)) || (b.bytes||0)-(a.bytes||0));
+  const registry = [...seenNames.values()].sort((a,b) => roleScore(b)-roleScore(a)
+    || ((refOrder.get(a.id) ?? 999) - (refOrder.get(b.id) ?? 999))
+    || (b.bytes||0)-(a.bytes||0));
   const names = new Set(registry.map((a) => a.name));
   const fmtB = (n) => n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
   const rows = registry.map((a, i) => `<div class="artifact-row${i === 0 ? " artifact-primary" : ""}"><span class="artifact-name">${i === 0 ? '<span class="primary-badge">Result</span> ' : ""}${esc(a.name)}${a.version ? ` <small>v${esc(a.version)}</small>` : ""} <small>${fmtB(a.bytes || 0)}</small>${a.truncated ? ` <span class="btn-reason warn">Truncated — the stored file is incomplete (${esc(a.originalChars || "?")} chars originally).</span>` : ""}</span>
