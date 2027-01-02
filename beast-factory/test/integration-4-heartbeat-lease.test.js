@@ -160,7 +160,8 @@ test("supervisor tick heals studio projects for finished roots, idempotently", a
   const project = store.get("projects", r.studioProjects[0]);
   assert.equal(project.kind, "studio");
   assert.equal(project.rootMissionId, "root1");
-  assert.equal(store.get("missions", "root1").projectId, project.id, "root linked");
+  assert.equal(store.get("missions", "root1").projectId, null,
+    "root stays a board card; project links via rootMissionId");
   assert.ok(store.flushes >= 1, "heal flushed even with no candidate");
   assert.ok(broadcasts.some(([, p]) => p.reason === "studio_projects_linked"));
   const r2 = await sup.supervisorTick();

@@ -39,12 +39,28 @@ export function createClientProject(store, { clientName, business, contact = "",
 // F6 (2026-12-31): Studio tasks created missions/artifacts but no
 // project record — Projects tab (state.projects) stayed empty while
 // work sat in Studio. ensureStudioProject idempotently creates/links
-// ONE project per root mission and links root + children + artifacts
-// to it, so Projects shows the real work with real counts. Stage
-// mirrors root status honestly (verify -> qa, done -> handover).
+// ONE project per root mission and links children + artifacts to it,
+// so Projects shows the real work with real counts. Stage mirrors
+// root status honestly (verify -> qa, done -> handover).
+//
+// The ROOT mission itself must NOT be stamped projectId (live tutor
+// card, 2027-01-02): boardMissions excludes project missions, and the
+// orchestration-resume guards require !projectId, so stamping the
+// root at finalize (4/4 -> verify) made its card vanish from every
+// board column/search (visible total 13 -> 12) and broke verify-
+// reject repair — while the record itself survived merge/trim. It
+// also silently moved the root's dedupe scope personal -> project.
+// The project links to the root via rootMissionId instead; roots
+// stamped by the old code are healed (unlinked) here.
+export function isStudioLinkedRoot(store, m) {
+  if (!m?.id || !m.projectId) return false;
+  const p = store.get("projects", m.projectId);
+  return Boolean(p && p.kind === "studio" && p.rootMissionId === m.id);
+}
 export function ensureStudioProject(store, root) {
   if (!root?.id) return null;
-  if (root.projectId) return store.get("projects", root.projectId) || null;
+  if (root.projectId && !isStudioLinkedRoot(store, root))
+    return store.get("projects", root.projectId) || null; // client pipeline root: untouched
   let project = store.all("projects", (p) => p.kind === "studio" && p.rootMissionId === root.id)[0] || null;
   const stage = root.status === "done" ? "handover" : "qa";
   if (!project) {
@@ -60,7 +76,10 @@ export function ensureStudioProject(store, root) {
     project = store.update("projects", project.id, { stage });
   }
   const link = (coll, rec) => { if (rec && !rec.projectId) store.update(coll, rec.id, { projectId: project.id }); };
-  link("missions", store.get("missions", root.id));
+  // Heal a root stamped by the old code; never stamp a fresh root.
+  const storedRoot = store.get("missions", root.id);
+  if (storedRoot?.projectId === project.id)
+    store.update("missions", root.id, { projectId: null });
   for (const child of store.all("missions",
       (m) => m.rootMissionId === root.id || m.parentMissionId === root.id)) link("missions", child);
   for (const a of store.all("artifacts",
@@ -69,10 +88,18 @@ export function ensureStudioProject(store, root) {
   return store.get("projects", project.id) || project;
 }
 // Backfill for roots finished before the fix (bounded, idempotent:
-// only roots in verify/done with evidence and no project link).
+// roots in verify/done with evidence and no project link), plus heal
+// for roots the old code stamped projectId (any status — a verify-
+// reject repair root is queued/blocked with the stamp still on it).
 export function ensureStudioProjectsForFinishedRoots(store, cap = 20) {
-  const roots = store.all("missions", (m) => !m.parentMissionId && !m.projectId
-    && ["verify", "done"].includes(m.status) && m.evidence).slice(-cap);
+  // Roots already linked via rootMissionId are done: without this the
+  // unstamped root reselected every tick (flush + broadcast forever).
+  const linked = new Set(store.all("projects", (p) => p.kind === "studio")
+    .map((p) => p.rootMissionId));
+  const roots = store.all("missions", (m) => !m.parentMissionId
+    && ((!m.projectId && !linked.has(m.id)
+        && ["verify", "done"].includes(m.status) && m.evidence)
+      || isStudioLinkedRoot(store, m))).slice(-cap);
   return roots.map((r) => ensureStudioProject(store, r)).filter(Boolean);
 }
 

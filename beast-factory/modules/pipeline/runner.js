@@ -17,7 +17,7 @@ export async function runProjectPipeline(engine, projectId, opts = {}) {
   if (project.kind === "studio") {
     const root = project.rootMissionId ? store.get("missions", project.rootMissionId) : null;
     report.stage = project.stage;
-    report.missions = store.all("missions", (m) => m.projectId === projectId)
+    report.missions = store.all("missions", (m) => m.projectId === projectId || m.id === project.rootMissionId)
       .map((m) => ({ factory: m.factory, title: m.title, status: m.status }));
     report.steps.push("studio project: work already ran in Studio orchestration — client pipeline not started, no duplicate missions created");
     report.nextAction = root?.status === "verify"

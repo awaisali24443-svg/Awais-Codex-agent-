@@ -75,7 +75,10 @@ test("F6: ensureStudioProject links root+children+artifacts, idempotent, pipelin
   const p2 = ensureStudioProject(store, store.get("missions", root.id));
   assert.equal(p1.id, p2.id, "one project per root");
   assert.equal(store.all("projects").length, 1);
-  assert.equal(store.get("missions", root.id).projectId, p1.id);
+  // Root stays a personal board card (project links via rootMissionId);
+  // stamping root.projectId made the finished card vanish from the board.
+  assert.equal(store.get("missions", root.id).projectId, null);
+  assert.equal(p1.rootMissionId, root.id);
   assert.equal(store.get("missions", child.id).projectId, p1.id, "child visible under project");
   assert.equal(store.all("artifacts")[0].projectId, p1.id);
   assert.equal(p1.stage, "qa", "verify root shows QA stage honestly");
@@ -145,8 +148,10 @@ test("F4+F6: gate repair reruns QA/security on repaired code; children DONE, one
   const stuckVerify = store.all("missions", (m) => m.status === "verify");
   assert.deepEqual(stuckVerify.map((m) => m.id), [root.id],
     "children supervisor-verified DONE; only root awaits owner verify");
-  assert.ok(after.projectId, "root linked to a project");
-  assert.equal(store.get("projects", after.projectId).kind, "studio");
+  assert.equal(after.projectId, null, "root stays a board card");
+  const studio = store.all("projects", (p) => p.rootMissionId === root.id);
+  assert.equal(studio.length, 1, "root linked to a studio project via rootMissionId");
+  assert.equal(studio[0].kind, "studio");
 });
 
 test("F4: stale pre-repair QA verdict in resumed state reruns instead of claiming approval", async () => {
