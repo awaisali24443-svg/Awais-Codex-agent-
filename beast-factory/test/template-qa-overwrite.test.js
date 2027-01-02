@@ -56,6 +56,34 @@ test("template: salon/mobile with no proper name get descriptive title, not Our 
     objective: "Mobile repair — Screen Replacement Rs 8,000, Battery Rs 3,500, WhatsApp order" }), "Mobile Repair");
 });
 
+test("template: exact quoted/root name always — X, single quotes, named, wrapped root", async () => {
+  const cases = [
+    [{ objective: 'Build a landing page for "X", Math Rs 3,000' }, "X"],
+    [{ objective: "Build a landing page for 'Docs X', Math Rs 3,000" }, "Docs X"],
+    [{ objective: "Build a landing page for Docs X, Math Rs 3,000" }, "Docs X"],
+    [{ objective: "Build a landing page named Docs X — Math Rs 3,000" }, "Docs X"],
+    [{ objective: "Docs X — Math Rs 3,000, contact button" }, "Docs X"],
+    [{ title: "Step 5: Fix defects", objective: "Fix defects",
+       context: 'ORCHESTRATED TASK (Main Office supervisor): Build a landing page\nfor "Docs X Academy", Math Rs 3,000\nYOUR STEP 5/6 (code)' },
+     "Docs X Academy"],
+    // Exact root name beats a mission/step title and descriptive text.
+    [{ title: "Tutor Website", objective: 'Build a landing page for a tutor called "Docs X", Math Rs 3,000' }, "Docs X"],
+  ];
+  for (const [mission, expected] of cases) {
+    assert.equal(businessName(mission), expected, JSON.stringify(mission));
+    const page = templateFallbackPage(mission);
+    assert.ok(page.includes(`<title>${expected}</title>`), expected);
+    assert.doesNotMatch(page, /Our Business/);
+  }
+  // Deterministic repair also restores the exact name over the fallback.
+  const { repairArtifactHtml } = await import("../modules/orchestration/artifact-repair.js");
+  const repaired = repairArtifactHtml(
+    "<html><head><title>Our Business</title></head><body><h1>Our Business</h1></body></html>",
+    'Build a landing page for "Docs X", Math Rs 3,000').html;
+  assert.match(repaired, /<title>Docs X<\/title>/);
+  assert.doesNotMatch(repaired, /Our Business/);
+});
+
 test("primary: QA report and late template never overwrite good code page", () => {
   const good = { name: "index.html", owner: "code", step: 2, content: "<html>good page</html>" };
   const qa = { name: "result.html", owner: "qa", step: 9, content: "<html>qa verdict report much larger body</html>" };

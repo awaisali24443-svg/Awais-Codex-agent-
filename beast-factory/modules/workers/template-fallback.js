@@ -18,7 +18,9 @@ const esc = (s) => String(s ?? "").replace(/[&<>"']/g,
 // handoff artifact bodies (generic menu/prices) into the template.
 export function rootObjective(mission = {}) {
   const ctx = String(mission.context || "");
-  const root = ctx.match(/ORCHESTRATED TASK \(Main Office supervisor\):\s*([^\n]+)/)?.[1]?.trim();
+  // Root objective may wrap lines (exact name on line 2 was dropped);
+  // take everything up to the step/handoff markers, not one line.
+  const root = ctx.match(/ORCHESTRATED TASK \(Main Office supervisor\):\s*([\s\S]+?)(?=\nYOUR STEP\b|\n---|\nSTEP \d+\b|$)/)?.[1]?.trim();
   if (root) return root;
   const obj = String(mission.objective || "").trim();
   // Gate-repair/step objectives describe defects, not the business.
@@ -56,38 +58,47 @@ export function extractSuppliedFacts(text = "") {
 }
 
 export function businessName(mission = {}) {
-  const obj = rootObjective(mission);
-  const quoted = obj.match(/["“]([^"”]{2,48})["”]/)?.[1]
-    || obj.match(/\b(?:called|named)\s+([A-Z][\w&' -]{2,40}?)(?:[.,\n]|$)/)?.[1];
-  if (quoted) return quoted.trim();
-  // "for X" only when X is a proper name, never "for a tutor in..." —
-  // generic category phrases were becoming the template's wrong name.
-  // Hyphenated names (Al-Madina) and a trailing city/menu clause count.
-  const forMatch = obj.match(/\bfor\s+([A-Z][\w&'-]*(?:\s+[A-Z][\w&'-]*){0,4}?)(?=\s+(?:website|landing|page|site|menu|dashboard|in|at|with)\b|[.,\n]|$)/);
-  const generic = /^(a|an|the|my|our)\b/i;
-  let title = String(mission.title || "").replace(/^step\s*\d+\s*:\s*/i, "")
-    .replace(/^(?:wais\s+)?(?:live\s+test|test|phase\s*0)\s+/i, "")
-    .replace(/\s+(?:website|landing page|page|site)$/i, "").trim();
-  // Step titles are instructions, never the business name.
-  if (/^(fix|repair|build|create|design|qa|verify|check|deliver|main office)\b/i.test(title)) title = "";
-  if (/^(landing page|website|web ?site|home ?page|page|business)$/i.test(title)) title = "";
+  const obj = rootObjective(mission).replace(/\s+/g, " ").trim();
+  const clean = (v) => String(v || "").replace(/\s+/g, " ").trim()
+    .replace(/[.,;:]+$/, "").trim();
+  // Exact supplied name always wins — quoted (any quote style, even a
+  // single letter like "X"), called/named, or the root "for <Name>"
+  // phrase. Never truncate it, never fall through to a step title,
+  // a descriptive category, or the "Our Business" placeholder.
+  const quoted = obj.match(/\b(?:for|called|named|name is|business is)\s+["“‘']([^"”’']{1,80})["”’']/i)?.[1]
+    || obj.match(/["“]([^"”]{1,80})["”]/)?.[1]
+    || obj.match(/\b(?:called|named)\s+([A-Za-z0-9][\w&'+.-]*(?:\s+[A-Za-z0-9][\w&'+.-]*){0,5}?)(?=\s+(?:website|landing|page|site|menu|dashboard|in|at|with)\b|\s*[—–-]\s|[.,;:]|$)/i)?.[1];
+  if (clean(quoted)) return clean(quoted);
+  // "for X" proper name: single-letter/digit/hyphen tokens count
+  // ("Docs X", "X", "Al-Madina"); generic "for a salon" does not.
+  const forMatch = obj.match(/\bfor\s+([A-Z0-9][\w&'+.-]*(?:\s+(?:[A-Z0-9][\w&'+.-]*|&)){0,5}?)(?=\s+(?:website|landing|page|site|menu|dashboard|in|at|with)\b|\s*[—–-]\s|[.,;:]|$)/);
+  const generic = /^(a|an|the|my|our|landing|website|page|business)$/i;
+  if (forMatch && !generic.test(forMatch[1])) return clean(forMatch[1]);
+  // Leading root name: "Docs X — Math Rs 3,000" / "Docs X: landing…"
+  const leading = obj.match(/^(?:build|create|design|make)?\s*(?:a\s+|an\s+|the\s+)?(?:landing page|website|web ?site|page)?\s*(?:for\s+)?([A-Z0-9][\w&'+.-]*(?:\s+[A-Z0-9][\w&'+.-]*){0,4}?)\s*(?:—|–|:)/)?.[1];
+  if (leading && !generic.test(leading)
+      && !/^(build|create|design|make|landing|website|page|menu|services?|prices?)$/i.test(leading))
+    return clean(leading);
   // No proper name supplied ("for a salon", "for a mobile repair
   // shop"): a descriptive category title beats the placeholder
   // "Our Business" — it claims no invented proper name, it just
-  // says what the page is for. Same for a bare category objective
-  // ("Salon — Haircut Rs 500") with only a step title.
+  // says what the page is for. Root-derived descriptive beats any
+  // step/mission title, which is an instruction, not the name.
   const descriptive = (() => {
-    const phrase = obj.match(/\bfor\s+(?:a|an|the|my|our)\s+([a-z][a-z&' -]{2,40}?)(?=\s+(?:website|landing|page|site|menu|dashboard|in|at|with)\b|[.,\n]|$)/i)?.[1]
-      || obj.match(/^\s*(?:build|create|design|make)?\s*(?:a\s+|an\s+|the\s+)?(?:landing page|website|web ?site|page)?\s*(?:for\s+)?([a-z][a-z&' -]{2,40}?)\s*(?:—|-|:|,)/i)?.[1];
-    const clean = String(phrase || "").replace(/\s+/g, " ").trim()
-      .replace(/^(?:landing page|website|page)\s+/i, "");
-    if (!clean || clean.split(" ").length > 4
-      || /^(landing|website|page|business|shop|store)$/i.test(clean)) return "";
-    return clean.replace(/\b\w/g, (c) => c.toUpperCase());
+    const phrase = obj.match(/\bfor\s+(?:a|an|the|my|our)\s+([a-z][a-z&' -]{2,40}?)(?=\s+(?:website|landing|page|site|menu|dashboard|in|at|with)\b|[.,;:]|$)/i)?.[1]
+      || obj.match(/^\s*(?:build|create|design|make)?\s*(?:a\s+|an\s+|the\s+)?(?:landing page|website|web ?site|page)?\s*(?:for\s+)?([a-z][a-z&' -]{2,40}?)\s*(?:—|–|-|:|,)/i)?.[1];
+    const c = clean(phrase).replace(/^(?:landing page|website|page)\s+/i, "");
+    if (!c || c.split(" ").length > 4
+      || /^(landing|website|page|business|shop|store)$/i.test(c)) return "";
+    return c.replace(/\b\w/g, (ch) => ch.toUpperCase());
   })();
-  const name = ((forMatch && !generic.test(forMatch[1]) ? forMatch[1] : "")
-    || title || descriptive || "Our Business").trim();
-  return name.length > 48 ? name.slice(0, 48).trim() : name;
+  if (descriptive) return descriptive;
+  let title = String(mission.title || "").replace(/^step\s*\d+\s*:\s*/i, "")
+    .replace(/^(?:wais\s+)?(?:live\s+test|test|phase\s*0)\s+/i, "")
+    .replace(/\s+(?:website|landing page|page|site)$/i, "").trim();
+  if (/^(fix|repair|build|create|design|qa|verify|check|deliver|main office)\b/i.test(title)) title = "";
+  if (/^(landing page|website|web ?site|home ?page|page|business)$/i.test(title)) title = "";
+  return clean(title) || "Our Business";
 }
 
 const CATEGORY_SERVICES = {

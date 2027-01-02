@@ -2,6 +2,7 @@
 // returned empty-menu / 3-section / emoji-control pages, and barber pages
 // QA-blocked on dead href="#" nav/CTA links. Fix those exact defects in
 // code from objective-supplied facts only — never invent prices or phones.
+import { businessName } from "../workers/template-fallback.js";
 const esc=(s)=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const EMOJI=/[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\uFE0F]/gu;
 const MENU_FILLER=/^(?:menu|prices?|rates?|items?|services?|exactly|with|and|the|a|an|for|includes?|including)\s+/i;
@@ -187,6 +188,11 @@ export function repairDeadLinks(html="",objective=""){
 export function repairArtifactHtml(html="",objective=""){
   let body=String(html); if(!/<html[\s>]/i.test(body))return{html:body,changed:false};
   const before=body;
+  // Exact root/quoted name always: a model/template page that fell
+  // back to "Our Business" gets the supplied name, verbatim.
+  const exactName=businessName({objective});
+  if(exactName&&exactName!=="Our Business")
+    body=body.replace(/\bOur Business\b/g,esc(exactName));
   // WhatsApp CTA must say so: generic/empty/emoji wa.me labels relabelled.
   body=body.replace(/<a\b([^>]*href\s*=\s*["'][^"']*wa\.me[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi,(all,attrs,inner)=>{
     const text=inner.replace(/<[^>]+>/g,"").replace(EMOJI,"").trim(); EMOJI.lastIndex=0;
