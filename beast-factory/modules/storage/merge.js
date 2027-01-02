@@ -243,7 +243,13 @@ function dedupeMissions(rows) {
       || String(a.id).localeCompare(String(b.id)));
     const active = sorted.filter((m) => ["queued", "running", "verify"].includes(m.status));
     let survivor = null, victims = [];
-    if (active.length > 1) { survivor = active[0]; victims = active.slice(1); }
+    if (active.length > 1) { survivor = active[0];
+      // Only near-simultaneous inserts are cross-instance duplicates.
+      // A fresh resubmit hours later (older card blocked, then resumed)
+      // is legitimate work — superseding it made its card vanish.
+      const t0 = Date.parse(survivor.createdAt || "") || 0;
+      victims = active.slice(1).filter((m) => Math.abs((Date.parse(m.createdAt || "") || 0) - t0) <= 5 * 60e3);
+      if (!victims.length) survivor = null; }
     else if (sorted.some((m) => m.idempotencyExplicit)) {
       survivor = sorted.find((m) => m.status !== "superseded") || sorted[0];
       victims = sorted.filter((m) => m.id !== survivor.id
@@ -276,7 +282,16 @@ export function mergeStates(base, local, remote) {
     const HISTORY = ["runLog", "missionEvents", "checkpoints", "artifacts", "deployments"];
     if (!HISTORY.includes(coll)) {
       const localIds = new Set((local[coll] || []).map((r) => r.id));
-      out[coll] = out[coll].filter((rec) => localIds.has(rec.id) || !baseById.has(rec.id) || !same(rec, baseById.get(rec.id)));
+      // A local trim must never delete a card the user is watching
+      // (live 2027-01-01: chai card vanished during auto-repair):
+      // active / orchestration-unfinished / recent missions survive
+      // merge deletion; old terminal history still trims.
+      const protectedMission = (rec) => coll === "missions" && (
+        ["queued", "running", "verify", "blocked", "awaiting_approval"].includes(rec.status)
+        || (rec.orchestration && rec.orchestration.state !== "done")
+        || Date.now() - (Date.parse(rec.updatedAt || rec.createdAt || "") || 0) < 24 * 3600e3);
+      out[coll] = out[coll].filter((rec) => localIds.has(rec.id) || !baseById.has(rec.id)
+        || !same(rec, baseById.get(rec.id)) || protectedMission(rec));
     }
     out[coll] = coll === "missions" ? dedupeMissions(out[coll]) : dedupeCollection(coll, out[coll]);
     if (coll === "whatsappDedupe") out[coll] = pruneDedupe(out[coll]);

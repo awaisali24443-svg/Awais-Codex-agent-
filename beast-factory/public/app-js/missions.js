@@ -207,7 +207,8 @@ function missionActs(m) {
 function boardMissions(status) {
   const bf = ($("#boardFilter")?.value || "").toLowerCase();
   return (state?.missions || []).filter((m) => !m.projectId && !m.parentMissionId
-    && (m.status === status || (status === "queued" && ["blocked", "failed"].includes(m.status)))
+    && (m.status === status || (status === "queued" && ["blocked", "failed"].includes(m.status))
+      || (status === "done" && m.status === "superseded"))
     && (!bf || (m.title + " " + m.objective + " " + m.status).toLowerCase().includes(bf)));
 }
 function boardCounts() {

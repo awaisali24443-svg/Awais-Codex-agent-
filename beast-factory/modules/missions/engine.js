@@ -128,7 +128,10 @@ export class Engine extends EngineLease {
       .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || String(a.id).localeCompare(String(b.id)));
     const active = group.filter((m) => ["queued", "running", "verify"].includes(m.status));
     let survivor = null, victims = [];
-    if (active.length > 1) { survivor = active[0]; victims = active.slice(1); }
+    if (active.length > 1) { survivor = active[0];
+      const t0 = Date.parse(survivor.createdAt || "") || 0;
+      victims = active.slice(1).filter((m) => Math.abs((Date.parse(m.createdAt || "") || 0) - t0) <= 5 * 60e3);
+      if (!victims.length) survivor = null; }
     else if (group.some((m) => m.idempotencyExplicit) && group.length > 1) {
       survivor = group.find((m) => m.status !== "superseded") || group[0];
       victims = group.filter((m) => m.id !== survivor.id
