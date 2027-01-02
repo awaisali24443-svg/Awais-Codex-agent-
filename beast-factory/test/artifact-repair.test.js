@@ -1,5 +1,6 @@
 import test from "node:test"; import assert from "node:assert";
-import { repairArtifactHtml, menuFromObjective } from "../modules/orchestration/artifact-repair.js";
+import { repairArtifactHtml, repairDeadLinks, menuFromObjective } from "../modules/orchestration/artifact-repair.js";
+import { antiSlopGate } from "../modules/orchestration/anti-slop-gate.js";
 import { uiQualityGate } from "../modules/orchestration/ui-gate.js";
 import { renderedDomGate } from "../modules/orchestration/rendered-dom-gate.js";
 const objective="chai dhaba landing page menu Doodh Patti Rs 150, Kashmiri Chai Rs 250, Bun Kebab Rs 200 WhatsApp order button";
@@ -19,4 +20,49 @@ test("good page unchanged menu not duplicated",()=>{
   const good=weak.replace('<div id="menu"></div>',"<ul><li>Doodh Patti Rs 150</li><li>Kashmiri Chai Rs 250</li><li>Bun Kebab Rs 200</li></ul>");
   const {html}=repairArtifactHtml(good,objective);
   assert.equal((html.match(/Kashmiri Chai/g)||[]).length,1);
+});
+
+const barberObjective="barber shop landing page services prices book appointment WhatsApp 0333 9810267 open 9am to 9pm";
+const barber=`<!DOCTYPE html><html lang="en"><head><title>Sharp Cuts Barber</title><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{font-family:sans-serif}a:hover{opacity:.8}a:focus{outline:2px solid}@media (max-width:640px){h1{font-size:32px}}${"p{margin:8px}".repeat(60)}</style></head><body>
+<header><a class="logo" href="#">Sharp Cuts</a><nav><a href="#">Services</a><a href="#">Prices</a><a href="#">About</a><a href="#">Contact</a></nav><a class="btn" href="#">Book Appointment</a></header>
+<main><section class="hero"><h1>Sharp cuts, honest prices</h1><p>Walk-ins welcome, open 9am to 9pm.</p><a class="btn" href="#booking">Book now</a> <a href="#Services">See services</a> <a href="">Gallery</a> <a href="javascript:void(0)">Reviews</a></section>
+<section><h2>Our Services</h2><p>Haircut, beard trim and shave by experienced barbers.</p></section>
+<section id="rates"><h2>Price List</h2><p>Haircut Rs 500, beard Rs 300.</p></section>
+<section><h2>About Us</h2><p>Family run barber shop in the bazaar since 2010.</p></section>
+<section><h2>Contact</h2><p>Visit the shop or message us to book your chair.</p><a href="tel:+923339810267">Call us</a> <a href="#rates">Rates again</a></section></main>
+<footer>Sharp Cuts <a href="#">Back to top</a> <a href="https://example.com">Partner</a></footer></body></html>`;
+test("barber dead href=# links retargeted, QA dead-link blocker cleared",()=>{
+  const {html,changed}=repairArtifactHtml(barber,barberObjective); assert.ok(changed);
+  assert.ok(!/href\s*=\s*["']#["']|href\s*=\s*["']["']|javascript:/i.test(html),html.match(/href[^>]{0,40}/g)?.join(" "));
+  const links=Object.fromEntries([...html.matchAll(/<a\b([^>]*)>([^<]+)<\/a>/g)]
+    .map(m=>[m[2],(m[1].match(/href="([^"]*)"/)||[])[1]||null]));
+  assert.equal(links["Sharp Cuts"],"#top"); assert.equal(links["Services"],"#services");
+  assert.equal(links["Prices"],"#rates"); // Price List section, not hero/#services
+  assert.equal(links["About"],"#about"); assert.equal(links["Contact"],"#contact");
+  assert.equal(links["Book Appointment"],"https://wa.me/923339810267"); // supplied WhatsApp
+  assert.equal(links["Book now"],"https://wa.me/923339810267"); // #booking missing-id
+  assert.equal(links["See services"],"#services"); // case-mismatched anchor
+  assert.equal(links["Gallery"],null); assert.equal(links["Reviews"],null); // no such section: inert, not fake
+  assert.equal(links["Call us"],"tel:+923339810267"); assert.equal(links["Rates again"],"#rates");
+  assert.equal(links["Partner"],"https://example.com"); assert.equal(links["Back to top"],"#top");
+  const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
+  assert.equal(new Set(ids).size,ids.length,"duplicate ids: "+ids.join(","));
+  for(const id of ["top","services","rates","about","contact"])assert.ok(ids.includes(id),id);
+  const slop=antiSlopGate([{name:"index.html",owner:"code",content:html}],barberObjective);
+  assert.ok(!slop.findings.some(f=>f.check==="slop:dead-link"),JSON.stringify(slop.findings));
+  assert.equal(repairArtifactHtml(html,barberObjective).html,html,"repair not idempotent");
+});
+test("dead book CTA without supplied phone lands on contact, invents nothing",()=>{
+  const html=repairDeadLinks(`<html><body><header><a class="btn" href="#">Book Appointment</a></header><section><h2>Services</h2><p>Cuts and shaves for everyone in town.</p></section></body></html>`,"barber landing page");
+  assert.ok(html.includes('href="#contact"')&&html.includes('id="contact"'),html);
+  assert.ok(!/tel:|wa\.me/.test(html),"invented a phone/WhatsApp link");
+});
+test("dynamic JS href and data-href are not rewritten",()=>{
+  const js=`<html><body><a data-href="#" href="#top">x</a><script>el.href="#"+id;</script><main id="top"></main></body></html>`;
+  assert.equal(repairDeadLinks(js,""),js);
+});
+test("repaired chai page has unique ids (menu container not duplicated)",()=>{
+  const {html}=repairArtifactHtml(weak,objective);
+  const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
+  assert.equal(new Set(ids).size,ids.length,"duplicate ids: "+ids.join(","));
 });
