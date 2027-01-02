@@ -1,10 +1,8 @@
-// Awais Codex — mission cards: run/requeue, status, actions, board, evidence, timeline.
 import { $, esc, state } from "./state.js";
 import { api, toast } from "./api.js";
 import { load } from "./load.js";
 import { canRecord, speak, voiceSettings } from "./voice.js";
 
-// Provider-retry countdown text for a blocked card (pure; now injectable).
 function retryCountdown(nextRetryAt, now = Date.now()) {
   const t = Date.parse(nextRetryAt || "");
   if (!Number.isFinite(t)) return "";
@@ -19,11 +17,8 @@ function retryWaitMs(nextRetryAt, now = Date.now()) {
   return Number.isFinite(t) ? Math.max(0, t - now) : 0;
 }
 const statusBadgeClass = (s) => s === "done" ? "ok" : ["blocked", "failed"].includes(s) ? "bad" : s === "verify" ? "warn" : s === "running" ? "is-live" : "is-queued";
-// Human status label for badges/timeline (raw status stays in data-status).
 const STATUS_LABELS = { queued: "Queued", running: "Working", verify: "Ready to verify", done: "Done", blocked: "Blocked", failed: "Failed", superseded: "Replaced" };
 const statusLabel = (s) => STATUS_LABELS[s] || String(s || "");
-// Run THAT queued mission by id (never just "next in factory"), toast
-// names the actual mission that ran.
 async function runMissionById(id) {
   const before = state?.missions.find((x) => x.id === id);
   const r = await api("/api/run-next", { method: "POST", body: JSON.stringify({ missionId: id, manual: true }) });
@@ -41,9 +36,6 @@ async function runMissionById(id) {
   if (voiceSettings().autoRead && r.evidence?.summary) speak(r.evidence.summary);
   return r;
 }
-// Recovery requeue flow: if backoff still running, show the retry time and
-// do not requeue; once nextRetryAt has passed, requeue AND run it — the
-// user is never left hunting for a Run button that does not exist.
 async function requeueAndRun(id, body = {}) {
   const before = state?.missions.find((x) => x.id === id);
   if (before && retryWaitMs(before.nextRetryAt)) {
@@ -67,9 +59,6 @@ function missionRetryLine(m) {
   const wait = retryWaitMs(m.nextRetryAt);
   return `<div class="retry-line" role="status">Provider retry ${esc(count)}/${esc(cap)}${m.nextRetryAt ? ` · ${esc(retryCountdown(m.nextRetryAt))}` : ""}${wait ? ` · waiting: provider retry at ${esc(m.nextRetryAt)}` : ""}</div>`;
 }
-// Approval wait / recorded future resume is a deliberate pause, not a
-// dead runner: pauseLease expires the lease on purpose. Never show
-// stale/Reclaim then. Heartbeat threshold 180s (beat 60s + flush margin).
 const leaseExpired = (m) => m?.status === "running"
   && m.orchestration?.state !== "awaiting_approval"
   && !(m.orchestration?.nextResumeAt && Date.parse(m.orchestration.nextResumeAt) > Date.now())
@@ -101,8 +90,6 @@ function missionStatusLine(m) {
   const tone = ["blocked", "failed"].includes(m.status) || leaseExpired(m) ? " is-blocked" : m.status === "verify" ? " is-waiting" : m.status === "done" ? " is-done" : " is-working";
   return text ? `<div class="mission-status${tone}" role="status">${esc(text)}</div>` : "";
 }
-// F8 stale warning: 380m-old card looked fresh. 1h threshold; lease-expired
-// is stale at any age. Existing fields only (createdAt/orch.startedAt/lease).
 const STALE_AFTER_MS = 60 * 60000;
 function formatAge(ms) {
   const mins = Math.max(0, Math.floor(ms / 60000));
@@ -131,7 +118,6 @@ function missionStaleLine(m, now = Date.now()) {
   }
   return text ? `<div class="stale-line" role="status"><strong>Needs attention.</strong> ${esc(text)}</div>` : "";
 }
-// F8: empty column explains why + next action (bare "Empty" read as lost work).
 function columnEmptyHtml(status, counts = {}, filterActive = false) {
   if (filterActive) return '<p class="col-empty" role="status">Nothing here matches your search. Clear the search to see every task.</p>';
   const verify = counts.verify || 0, running = counts.running || 0, queued = counts.queued || 0;
@@ -147,11 +133,6 @@ function columnEmptyHtml(status, counts = {}, filterActive = false) {
     : "Queue is empty. New tasks appear here until they start.";
   return `<p class="col-empty" data-column="${esc(status)}" role="status">${esc(text)}</p>`;
 }
-// Premature-approval guard (H4): a step is approvable ONLY when the team
-// is actually paused on it — orchestration awaiting_approval, every prior
-// step done, and this is the first unfinished step. Strict booleans only:
-// requiresApproval:"false"/1 never demands approval and approved:"false"
-// (truthy string) never counts as approved.
 function approvableStep(m) {
   const o = m?.orchestration;
   if (!o || o.state !== "awaiting_approval" || !Array.isArray(o.steps)) return null;
@@ -201,15 +182,8 @@ function missionActs(m) {
       ? `<span class="decision-needed" role="alert"><strong>Decision needed:</strong> ${esc(m.workerBlocker.decision)} — use the ${esc(m.workerBlocker.control)}.</span>` : "",
   ].join("");
 }
-// Single source of truth for board counts: the column headings and the
-// status line both read these, so "N waiting for verify" always equals
-// the Verify column count (same specialist, same search filter).
 function boardMissions(status) {
   const bf = ($("#boardFilter")?.value || "").toLowerCase();
-  // Studio visibility projects link via rootMissionId; roots stamped
-  // projectId by the old finalize path stay on the board (live tutor
-  // card vanished at 4/4 -> verify) until the server heal unlinks
-  // them. Client-pipeline project missions stay off the Studio board.
   const studioRoots = new Set((state?.projects || [])
     .filter((p) => p.kind === "studio").map((p) => p.rootMissionId));
   return (state?.missions || []).filter((m) => (!m.projectId || studioRoots.has(m.id)) && !m.parentMissionId
@@ -225,9 +199,6 @@ function boardCounts() {
     verify: boardMissions("verify").length, done: boardMissions("done").length,
     blocked: boardMissions("queued").filter((m) => ["blocked", "failed"].includes(m.status)).length };
 }
-// Small evidence line on each result card: plan summary, the specialists
-// on the plan steps, and the skills used. Defensive about plan shape —
-// the backend owns it; absent fields simply don't render.
 const AGENT_NAMES = { "main-office": "Main Office", architect: "Architect", code: "Code", qa: "QA",
   research: "Research", design: "Design", security: "Security", deploy: "Deploy", video: "Video", study: "Study" };
 function agentName(slug) {
@@ -266,8 +237,6 @@ function missionEvidenceLine(m) {
 }
 
 function liveThinkingHtml(m) {
-  // Child step thinking mirrors to root server-side; also aggregate here
-  // for older cards so thinking is visible on the card user watches.
   let t = m.liveThinking;
   if (!t?.text) {
     const kids = (state?.missions || []).filter((x) => (x.rootMissionId === m.id || x.parentMissionId === m.id) && x.liveThinking?.text)
@@ -291,8 +260,6 @@ function missionTimeline(m) {
   const bar = `<div class="tl-bar" role="progressbar" aria-valuenow="${doneN}" aria-valuemax="${o.steps.length}" aria-label="Team progress ${doneN} of ${o.steps.length} steps"><span style="transform:scaleX(${o.steps.length ? (doneN / o.steps.length).toFixed(3) : 0})"></span></div>`;
   const current = o.steps.find((x) => x.status === "running");
   const nowLine = current ? ` · now ${esc(agentName(current.owner))}` : "";
-  // Preview per run: each checkpoint version links to its saved artifact
-  // (hash match against registry) — Replit/v0-style version previews.
   const previews = [];
   for (const cp of o.checkpoints || []) for (const h of cp.artifactHashes || []) {
     const reg = (state?.artifacts || []).find((a) => a.hasContent && String(a.sha256 || "").startsWith(h.hash));
@@ -307,3 +274,5 @@ export { AGENT_NAMES, agentName, approvableStep, boardCounts, boardMissions, col
   missionActs, missionEvidenceLine, missionRetryLine, missionRunLabel, missionStaleLine,
   missionStatusLine, missionTimeline, requeueAndRun, retryCountdown, retryWaitMs, runMissionById,
   STALE_AFTER_MS, statusBadgeClass, statusLabel };
+
+// Preview per run:
