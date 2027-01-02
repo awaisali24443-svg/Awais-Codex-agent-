@@ -32,6 +32,7 @@ window.addEventListener("online", () => { if (state) schedulePoll(0); });
 // and every poll; per-mission 60s guard so a failing resume cannot
 // hammer quota, but a later poll retries instead of giving up forever.
 const orchResumeAt = new Map();
+const orchToasted = new Set(); // one auto-resume toast per mission+kind, never spam
 function maybeAutoResume() {
   if (!state || window.__orchResuming || state.server?.storageDegraded) return false; // server supervisor probes/retries; tab must not hammer storage
   const now = Date.now();
@@ -51,11 +52,16 @@ function maybeAutoResume() {
       // auto-resume failure toast.
       if (/playwright|chromium executable|browser gate unavailable/i.test(e.message || "")) {
         orchResumeAt.set(stuckRoot.id, Date.now() + 60000);
-        toast(`Browser test unavailable on this server for “${stuckRoot.title}” — other checks still apply.`);
+        if (!orchToasted.has(stuckRoot.id + ":browser")) { orchToasted.add(stuckRoot.id + ":browser");
+          toast(`Browser test unavailable on this server for “${stuckRoot.title}” — other checks still apply.`); }
         return;
       }
-      if (e.code === "timeout") { toast(`“${stuckRoot.title}” is still working — no tap needed.`); return; }
-      toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message}. It will retry automatically.`, true);
+      if (e.code === "timeout") { if (!orchToasted.has(stuckRoot.id + ":timeout")) {
+        orchToasted.add(stuckRoot.id + ":timeout");
+        toast(`“${stuckRoot.title}” is still working — no tap needed.`); } return; }
+      if (!orchToasted.has(stuckRoot.id + ":fail:" + e.message)) {
+        orchToasted.add(stuckRoot.id + ":fail:" + e.message);
+        toast(`Auto-resume failed for “${stuckRoot.title}”: ${e.message}. It will retry automatically.`, true); }
     })
     .finally(() => { window.__orchResuming = false; load().catch(() => {}); });
   return true;

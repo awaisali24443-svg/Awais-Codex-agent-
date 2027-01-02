@@ -66,3 +66,13 @@ test("repaired chai page has unique ids (menu container not duplicated)",()=>{
   const ids=[...html.matchAll(/ id="([^"]+)"/g)].map(m=>m[1]);
   assert.equal(new Set(ids).size,ids.length,"duplicate ids: "+ids.join(","));
 });
+test("tutor empty menu filled in place, tap targets, WhatsApp label, leaked price removed",()=>{
+  const obj="tutor landing page fees Math Class Rs 3,000/month, English Class Rs 2,500/month contact WhatsApp order";
+  const page=`<html><head><style>body{font-family:sans-serif}</style></head><body><section><h1>Tutor</h1><a href="https://wa.me/923001234567">Chat</a></section><section class="menu" id="menu"><h2>Fees</h2><ul><li>sickn Rs 33</li></ul></section><section><h2>About</h2><p>Classes.</p></section><section><h2>Contact</h2><p>Message.</p></section></body></html>`;
+  const {html}=repairArtifactHtml(page,obj);
+  assert.ok(html.includes("Math Class — Rs 3,000")&&html.includes("English Class — Rs 2,500"),html);
+  assert.ok(!html.includes("sickn")&&!html.includes("Rs 33"),"leaked price row kept");
+  assert.ok(html.includes("Order on WhatsApp"),"WhatsApp CTA label");
+  assert.ok(/min-height:48px/.test(html),"tap target CSS");
+  assert.equal((html.match(/id="menu"/g)||[]).length,1);
+});

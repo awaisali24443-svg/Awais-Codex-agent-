@@ -140,3 +140,9 @@ test("phase0: blocked is stable — auto-resume only due waits", () => {
     steps: [{ n: 1, status: "done" }, { n: 2, status: "pending", gateRepair: "executable" }] } };
   assert.equal(autoResumePriority(gateRepair, [gateRepair], { now, lastResumeAt: 0 }), 2);
 });
+test("template name not generic phrase, bare numbers not prices",()=>{
+  const page=templateFallbackPage({title:"WAIS Live Test Tutor",objective:"Build a landing page for a tutor in Shabqadar, open 33 hours, Math Class Rs 3,000/month WhatsApp order"});
+  assert.ok(page.includes("<title>Tutor</title>"),page.slice(0,300));
+  assert.ok(!page.includes("Rs 33<")&&!page.includes("sickn"),"bare number leaked as price");
+  assert.ok(page.includes("Math Class")&&page.includes("Rs 3,000"));
+});

@@ -19,8 +19,9 @@ export function extractSuppliedFacts(text = "") {
   const hours = t.match(/\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\s*(?:-|–|to)\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i)?.[0]
     || t.match(/\bopen(?:ing hours)?[^.\n]{0,40}\b(?:daily|24\/7|seven days)\b/i)?.[0] || null;
   const items = [];
-  for (const m of t.matchAll(/([A-Za-z][A-Za-z &'-]{2,40}?)\s*(?:Rs\.?|PKR|\$)?\s*(\d{2,6})\b/g)) {
-    const name = m[1].trim().replace(/^(menu|items?|prices?|and|with)\s+/i, "");
+  for (const m of t.matchAll(/([A-Za-z][A-Za-z &'-]{2,40}?)\s*(?:Rs\.?|PKR)\s*(\d[\d,]*)\b/g)) {
+    const name = m[1].trim().replace(/^(menu|items?|prices?|and|with|fees?)\s+/i, "")
+      .replace(/^.*\b(?:menu|fees?|prices?)\s+/i, "");
     if (name.length >= 3 && !/^(open|hours|call|phone)$/i.test(name)
         && items.length < 8 && !items.some((i) => i.name.toLowerCase() === name.toLowerCase()))
       items.push({ name, price: m[2] });
@@ -30,10 +31,18 @@ export function extractSuppliedFacts(text = "") {
 }
 
 export function businessName(mission = {}) {
-  const title = String(mission.title || "").replace(/^step\s*\d+\s*:\s*/i, "").trim();
   const obj = String(mission.objective || "");
-  const forMatch = obj.match(/\bfor\s+([A-Z][\w&' ]{2,40}?)(?:\s+(?:website|landing|page|site|menu|dashboard)\b|[.,\n]|$)/);
-  const name = (forMatch?.[1] || title || "Our Business").trim();
+  const quoted = obj.match(/["“]([^"”]{2,48})["”]/)?.[1]
+    || obj.match(/\b(?:called|named)\s+([A-Z][\w&' ]{2,40}?)(?:[.,\n]|$)/)?.[1];
+  if (quoted) return quoted.trim();
+  // "for X" only when X is a proper name, never "for a tutor in..." —
+  // generic category phrases were becoming the template's wrong name.
+  const forMatch = obj.match(/\bfor\s+([A-Z][\w&']*(?:\s+[A-Z][\w&']*){0,3})(?:\s+(?:website|landing|page|site|menu|dashboard)\b|[.,\n]|$)/);
+  const generic = /^(a|an|the|my|our)\b/i;
+  const title = String(mission.title || "").replace(/^step\s*\d+\s*:\s*/i, "")
+    .replace(/^(?:wais\s+)?(?:live\s+test|test|phase\s*0)\s+/i, "")
+    .replace(/\s+(?:website|landing page|page|site)$/i, "").trim();
+  const name = ((forMatch && !generic.test(forMatch[1]) ? forMatch[1] : "") || title || "Our Business").trim();
   return name.length > 48 ? name.slice(0, 48).trim() : name;
 }
 
@@ -64,7 +73,7 @@ export function templateFallbackPage(mission = {}) {
   const services = genericServices(category).map((s) =>
     `<article class="w-card"><h3 class="w-h3">${esc(s.split(",")[0])}</h3><p>${esc(s)} — visit us or send a message and we will confirm the details.</p></article>`).join("");
   const callBtn = tel ? `<a class="w-btn" href="tel:${esc(tel)}">Call ${esc(facts.phone)}</a> ` : "";
-  const waBtn = wa ? `<a class="w-btn" href="https://wa.me/${esc(wa)}">WhatsApp us</a>` : `<a class="w-btn" href="#contact">Send a message</a>`;
+  const waBtn = wa ? `<a class="w-btn" href="https://wa.me/${esc(wa)}">Order on WhatsApp</a>` : `<a class="w-btn" href="#contact">Send a message</a>`;
   const hoursLine = facts.hours
     ? `Opening hours: ${esc(facts.hours)}.`
     : "Opening hours: message us to confirm today's hours before you visit.";

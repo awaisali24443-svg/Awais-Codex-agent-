@@ -187,6 +187,20 @@ export function repairDeadLinks(html="",objective=""){
 export function repairArtifactHtml(html="",objective=""){
   let body=String(html); if(!/<html[\s>]/i.test(body))return{html:body,changed:false};
   const before=body;
+  // WhatsApp CTA must say so: generic/empty/emoji wa.me labels relabelled.
+  body=body.replace(/<a\b([^>]*href\s*=\s*["'][^"']*wa\.me[^"']*["'][^>]*)>([\s\S]*?)<\/a>/gi,(all,attrs,inner)=>{
+    const text=inner.replace(/<[^>]+>/g,"").replace(EMOJI,"").trim(); EMOJI.lastIndex=0;
+    if(/whats\s?app/i.test(text)||!/^(|chat|order|click here|message|send|buy)$/i.test(text))return all;
+    const label=/order/i.test(objective)?"Order on WhatsApp":"Chat on WhatsApp";
+    return `<a${attrs}>${label}</a>`;
+  });
+  // Leaked invented price rows (e.g. "sickn Rs 33"): when objective supplies
+  // prices, a menu row whose price was never supplied is removed, not shown.
+  const suppliedPrices=new Set(menuFromObjective(objective).map(i=>i.price.replace(/,/g,"")));
+  if(suppliedPrices.size)body=body.replace(/<li\b[^>]*>[\s\S]*?<\/li>/gi,(li)=>{
+    const m=/(?:Rs\.?|PKR)\s*(\d[\d,]*)/i.exec(li.replace(/<[^>]+>/g," "));
+    return m&&!suppliedPrices.has(m[1].replace(/,/g,""))?"":li;
+  });
   // Emoji-only controls/headings -> text labels, strip emoji elsewhere in controls.
   body=body.replace(/<(button|a|h[1-6])\b([^>]*)>([\s\S]*?)<\/\1>/gi,(all,tag,attrs,inner)=>{
     const text=inner.replace(/<[^>]+>/g,"").replace(EMOJI,"").trim();
@@ -202,25 +216,25 @@ export function repairArtifactHtml(html="",objective=""){
   if(!/@media[^{]*max-width/i.test(css))extra+="@media (max-width:640px){body{padding:0 12px}section{padding:24px 0}h1{font-size:32px}}";
   if(!/:hover\b/.test(css))extra+="a:hover,button:hover{opacity:.88}";
   if(!/:focus\b/.test(css))extra+="a:focus,button:focus{outline:3px solid currentColor;outline-offset:2px}";
+  if(!/min-height\s*:\s*(4[4-9]|5\d)px/.test(css))extra+="a,button{min-height:48px}nav a,.w-links a{display:inline-flex;align-items:center;padding:12px 10px}";
   if(extra)body=/<\/style>/i.test(body)?body.replace(/<\/style>/i,`${extra}</style>`)
     :body.replace(/<\/head>/i,`<style>${extra}</style></head>`);
   // Static menu from supplied facts if rendered prices missing.
   const items=menuFromObjective(objective);
-  const visible=body.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ")
-    .replace(/<[^>]+>/g," ").replace(/\s+/g," ");
-  // Exact supplied facts, not a price count: a page carrying the same
-  // NUMBER of prices at wrong values (or wrong names) passed the old
-  // count check and then blocked at QA on exact menu prices. Add only
-  // the supplied items whose name+price pair is not visibly present.
-  const missing=items.filter(i=>{
-    const price=new RegExp(`(?:Rs\\.?|PKR)\\s*${i.price.replace(/,/g,",?")}\\b`,"i");
-    return !(visible.toLowerCase().includes(i.name.toLowerCase())&&price.test(visible));
-  });
+  const visible=body.replace(/<script[\s\S]*?<\/script>/gi," ").replace(/<style[\s\S]*?<\/style>/gi," ");
+  const missingItems=items.filter(i=>!visible.toLowerCase().includes(i.name.toLowerCase())
+    ||!new RegExp(`(?:Rs\\.?|PKR)\\s*${i.price.replace(/,/g,",?")}`,"i").test(visible));
   const additions=[];
   const usedIds=new Set([...body.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)].map(m=>m[1]));
   const idAttr=(name)=>usedIds.has(name)?"":(usedIds.add(name),` id="${name}"`);
-  if(missing.length){
-    additions.push(`<section class="menu"${idAttr("menu")}><h2>Our Menu</h2><ul>${missing.map(i=>`<li>${esc(i.name)} — Rs ${esc(i.price)}</li>`).join("")}</ul></section>`);
+  if(missingItems.length){
+    const rows=missingItems.map(i=>`<li>${esc(i.name)} — Rs ${esc(i.price)}</li>`).join("");
+    // Fill the existing empty menu/pricing section in place (tutor pages
+    // rendered an empty menu container); only append when none exists.
+    const emptyMenu=/<section\b[^>]*(?:class|id)\s*=\s*["'][^"']*(?:menu|pricing|fees|services)[^"']*["'][^>]*>[\s\S]*?<\/section>/i;
+    if(emptyMenu.test(body)&&!/<li\b/i.test((emptyMenu.exec(body)||[])[0]||""))
+      body=body.replace(emptyMenu,(sec)=>sec.replace(/<\/section>\s*$/i,`<ul>${rows}</ul></section>`));
+    else additions.push(`<section class="menu"${idAttr("menu")}><h2>Our Menu</h2><ul>${rows}</ul></section>`);
   }
   // Section depth: hero + 3 content sections.
   let sections=(body.match(/<section\b/gi)||[]).length+additions.length;
