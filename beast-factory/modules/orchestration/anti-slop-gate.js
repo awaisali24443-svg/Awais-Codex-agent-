@@ -63,7 +63,7 @@ export function antiSlopGate(artifacts = [], objective = "") {
     // Supplied-facts rule (Phase0): tel/hours are blockers only when the
     // brief SUPPLIED them and the page omitted them. When not supplied,
     // blocking forced inventing a fake phone/hours — warning instead.
-    const suppliedPhone = /(?:\+?92|0)3\d{2}[\s-]?\d{7}\b|\+?\d[\d\s-]{9,14}\d/.test(objective);
+    const suppliedPhone = /(?:\+?92|0)3\d{2}[\s-]?\d{3}[\s-]?\d{4}\b|(?:\+?92|0)3\d{2}[\s-]?\d{7}\b|wa\.me\/\d{7,15}/i.test(objective);
     const suppliedHours = /\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b/i.test(objective);
     if (!/href\s*=\s*["']tel:/i.test(body))
       add(suppliedPhone ? "blocker" : "warning", "tel-link", suppliedPhone

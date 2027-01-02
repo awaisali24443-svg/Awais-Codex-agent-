@@ -290,12 +290,20 @@ function localRenderedDomGate(artifacts = [], objective = "") {
         const visible = stripTags(body);
         const supplied = (String(objective).match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
         const prices = (visible.match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
-        return /menu/i.test(visible) && prices >= Math.min(3, supplied || 3);
+        return /(menu|fees|services|pricing|prices)/i.test(visible) && prices >= Math.min(3, supplied || 3);
       })();
       if (wanted && !menuVisibleOk && !rule.ok(combined, best.el, objective))
         findings.push({ severity: "blocker", check: "objective-content",
           detail: `${name}: ${rule.key} section renders empty/incomplete (${combined.length} chars${scriptError ? `, script error: ${scriptError}` : ""}) — needs ${rule.need}; data in a JS array that never reaches the DOM does not count` });
-      else if (!wanted && combined.length < 10)
+      else if (!wanted && combined.length < 10 && !(rule.key === "menu" && (() => {
+        // Tutor: fees/services populated elsewhere — an empty stray
+        // menu container is repaired/removed upstream, not a reason
+        // to block a page whose supplied fees visibly render.
+        const visible = stripTags(body);
+        const supplied = (String(objective).match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
+        const prices = (visible.match(/(?:Rs\.?|PKR)\s*\d|\d+\s*(?:Rs|PKR|rupees)/gi) || []).length;
+        return supplied > 0 && prices >= Math.min(3, supplied);
+      })()))
         findings.push({ severity: "blocker", check: "objective-content",
           detail: `${name}: ${rule.key} container renders empty (${combined.length} chars) — blank section in preview` });
     }

@@ -3,6 +3,8 @@ import { repairArtifactHtml, repairDeadLinks, menuFromObjective } from "../modul
 import { antiSlopGate } from "../modules/orchestration/anti-slop-gate.js";
 import { uiQualityGate } from "../modules/orchestration/ui-gate.js";
 import { renderedDomGate } from "../modules/orchestration/rendered-dom-gate.js";
+import { a11yPerfGate } from "../modules/orchestration/a11y-perf-gate.js";
+import { repairStepArtifacts } from "../modules/orchestration/artifact-repair.js";
 const objective="chai dhaba landing page menu Doodh Patti Rs 150, Kashmiri Chai Rs 250, Bun Kebab Rs 200 WhatsApp order button";
 const weak=`<html><head><style>:root{--bg:#fff;--accent:#a50;--ink:#111}body{font-family:sans-serif}${"p{margin:8px}".repeat(80)}</style></head><body><header><nav>Chai</nav></header><section><h1>☕ Chai Dhaba</h1><button>🍵</button><a href="https://wa.me/123">💬</a></section><section><h2>Our Menu</h2><div id="menu"></div></section><section><h2>About</h2><p>Hot chai.</p></section><footer>Chai</footer><script>const items=[{n:"Doodh Patti",p:150}];document.getElementById("menuItems").innerHTML=items.map(i=>i.n).join("")</script></body></html>`;
 test("menu parsed from objective only",()=>assert.deepEqual(menuFromObjective(objective).map(i=>i.name),["Doodh Patti","Kashmiri Chai","Bun Kebab"]));
@@ -75,4 +77,39 @@ test("tutor empty menu filled in place, tap targets, WhatsApp label, leaked pric
   assert.ok(html.includes("Order on WhatsApp"),"WhatsApp CTA label");
   assert.ok(/min-height:48px/.test(html),"tap target CSS");
   assert.equal((html.match(/id="menu"/g)||[]).length,1);
+});
+
+test("tel gate + bakery name/evidence: supplied phone gets tel sticky bar, exact title",()=>{
+  const obj="Build a landing page for a bakery, menu Sourdough Rs 600, Croissant Rs 350, Cake Slice Rs 450, WhatsApp order, call 0300 1234567";
+  const page=`<html><head><title>Golden Crust Bakery</title><style>body{font-family:sans-serif}${"p{margin:8px}".repeat(60)}</style></head><body><section><h1>Fresh bread</h1></section><section id="menu"><h2>Menu</h2><ul><li>Sourdough Rs 600</li><li>Croissant Rs 350</li><li>Cake Slice Rs 450</li></ul></section><section><h2>About</h2><p>Baked daily.</p></section><section><h2>Visit</h2><p>Walk in.</p></section></body></html>`;
+  const {html}=repairArtifactHtml(page,obj);
+  assert.ok(html.includes("<title>Bakery</title>"),html.slice(0,200));
+  assert.ok(/w-actionbar[\s\S]{0,300}href="tel:03001234567"/.test(html),"tel in sticky bar");
+  assert.ok(/\.w-actionbar[^{]*\{[^}]*position:fixed/.test(html),"sticky CSS");
+  const slop=antiSlopGate([{name:"index.html",owner:"code",content:html}],obj);
+  assert.ok(!slop.findings.some(f=>f.severity==="blocker"&&/tel|action-bar/.test(f.check)),JSON.stringify(slop.findings));
+  assert.equal(repairArtifactHtml(html,obj).html,html,"idempotent");
+});
+test("salon contrast + sticky repaired, no invented phone",()=>{
+  const obj="Build a landing page for a salon, Haircut Rs 500, Beard Trim Rs 300, Facial Rs 1,500, booking button";
+  const page=`<html><head><title>Salon</title><style>:root{--bg:#f3ebfe;--ink:#c9a7eb;--accent:#8e34b3;--on-accent:#e9d5ff}body{background:#f3ebfe;color:#c9a7eb;font-family:sans-serif}.btn{background:#8e34b3;color:#e9d5ff}${"p{margin:8px}".repeat(60)}</style></head><body><section><h1>Salon</h1><a class="btn" href="#contact">Book</a></section><section id="menu"><h2>Services</h2><ul><li>Haircut Rs 500</li><li>Beard Trim Rs 300</li><li>Facial Rs 1,500</li></ul></section><section><h2>About</h2><p>Clean tools.</p></section><section id="contact"><h2>Contact</h2><p>Book a chair.</p></section><nav class="w-actionbar"><a href="#contact">Book</a></nav></body></html>`;
+  const {html}=repairArtifactHtml(page,obj);
+  assert.ok(!html.includes("#c9a7eb")||/--ink:#000000/.test(html),html.slice(0,400));
+  assert.ok(/\.w-actionbar[^{]*\{[^}]*position:fixed/.test(html),"sticky pinned");
+  assert.ok(!/tel:/.test(html),"invented phone");
+  const a11y=a11yPerfGate([{name:"index.html",owner:"code",content:html}],obj);
+  assert.ok(!a11y.findings.some(f=>f.severity==="blocker"&&/contrast/.test(f.check)),JSON.stringify(a11y.findings));
+  assert.equal(repairArtifactHtml(html,obj).html,html,"idempotent");
+});
+
+test("tutor empty div menu filled, gate passes; evidence summary exact",()=>{
+  const obj="Build a landing page for a tutor, fees Math Class Rs 3,000/month, English Class Rs 2,500/month, contact button";
+  const page=`<html><head><title>Tutor</title><style>body{font-family:sans-serif}${"p{margin:8px}".repeat(60)}</style></head><body><section><h1>Tutor</h1></section><div class="menu"><h2>Fees</h2></div><section><h2>About</h2><p>Classes.</p></section><section id="contact"><h2>Contact</h2><p>Message.</p></section></body></html>`;
+  const steps=[{owner:"code",summary:"Our Business page built",artifactBodies:[{name:"index.html",owner:"code",summary:"Our Business page",content:page}]}];
+  assert.equal(repairStepArtifacts(steps,obj),1);
+  const html=steps[0].artifactBodies[0].content;
+  assert.ok(html.includes("Math Class — Rs 3,000")&&html.includes("English Class — Rs 2,500"),html);
+  assert.ok(renderedDomGate([{name:"index.html",owner:"code",content:html}],obj).ok);
+  assert.ok(steps[0].artifactBodies[0].summary.includes('exact name "Tutor"'),steps[0].artifactBodies[0].summary);
+  assert.ok(!steps[0].summary.includes("Our Business"));
 });
