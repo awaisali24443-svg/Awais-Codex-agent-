@@ -158,7 +158,7 @@ function missionActs(m) {
     m.antigravity && m.status === "running" ? (m.antigravity.interactionId
       ? `<button data-poll="${esc(m.id)}">Check sandbox</button>`
       : `<button disabled aria-disabled="true" title="Check unavailable — the sandbox has not started yet">Check sandbox</button><span class="btn-reason">The sandbox has not started yet.</span>`) : "",
-    m.antigravity ? (m.antigravity.environmentId
+    m.antigravity && m.status !== "superseded" ? (m.antigravity.environmentId
       ? `<button data-files="${esc(m.id)}">Sandbox files</button>`
       : `<button disabled aria-disabled="true" title="Sandbox files unavailable — no sandbox yet">Sandbox files</button><span class="btn-reason">No sandbox was created for this task yet.</span>`) : "",
     m.evidence ? `<button data-read="${esc(m.id)}">Read result</button>` : "",

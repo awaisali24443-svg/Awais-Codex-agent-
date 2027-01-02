@@ -1,6 +1,6 @@
 // Whole-document merge: field-level record merge + dedupe (see mergeStates).
 import { COLLECTIONS, COLLECTION_CAPS, normalizeState, pruneDedupe } from "./state.js";
-import { trimState, needsTrim } from "./cleanup.js";
+import { trimState, needsTrim, referencedArtifactIds } from "./cleanup.js";
 
 // fields (value undefined) — JSON.stringify(undefined) is undefined and
 // JSON.parse(undefined) throws, which previously crashed the whole
@@ -303,7 +303,16 @@ export function mergeStates(base, local, remote) {
       // local-only (possibly old) records last, so slice(-cap) kept
       // stale records and dropped newer remote history.
       const ts = (r) => String(r.at || r.createdAt || r.updatedAt || "");
-      out[coll] = [...out[coll]].sort((a, b) => ts(a).localeCompare(ts(b))).slice(-cap);
+      const sorted = [...out[coll]].sort((a, b) => ts(a).localeCompare(ts(b)));
+      if (coll === "artifacts") {
+        // Never cap away an artifact a surviving mission references
+        // (artifactRefs / child missionId): the card stays visible
+        // while its Preview 404s (bakery/tutor Replaced probe).
+        const missionIds = new Set((out.missions || []).map((m) => m.id));
+        const refIds = referencedArtifactIds(out.missions);
+        const keep = new Set(sorted.slice(-cap).map((r) => r.id));
+        out[coll] = sorted.filter((r) => keep.has(r.id) || missionIds.has(r.missionId) || refIds.has(r.id));
+      } else out[coll] = sorted.slice(-cap);
     }
   }
   // Settings merge per SUB-key for object-valued settings (agentKeys,

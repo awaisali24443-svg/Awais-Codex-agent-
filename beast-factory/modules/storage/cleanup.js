@@ -19,6 +19,13 @@ export const stateMaxBytes = (env = process.env) =>
   Math.max(500_000, Number(env.BEAST_STATE_MAX_BYTES) || 4_000_000);
 export const stateBytesOf = (data) => { try { return JSON.stringify(data).length; } catch { return -1; } };
 
+// Artifacts referenced by a kept mission (evidence.artifactRefs, often
+// registered under a child mission) must survive every cap that keeps
+// the mission itself — otherwise a visible Replaced/Done card's Preview
+// 404s "artifact not found" (bakery/tutor probe 2027-01-02).
+export const referencedArtifactIds = (missions) => new Set((missions || [])
+  .flatMap(m => (m.evidence?.artifactRefs || []).map(r => r?.id).filter(Boolean)));
+
 export function planCleanup(data, { now = Date.now(), keepDays = 14, keepMissions = 50, hardCap = false } = {}) {
   const cutoff = now - keepDays * 864e5;
   const published = new Set((data.deployments || []).filter(d => d.published || d.publishKey).map(d => d.missionId || d.artifactId));
@@ -33,7 +40,8 @@ export function planCleanup(data, { now = Date.now(), keepDays = 14, keepMission
   }
   const out = { ...data };
   out.missions = missions.filter(m=>keepMission.has(m.id));
-  out.artifacts = (data.artifacts||[]).filter(a=>keepMission.has(a.missionId)||published.has(a.id)||(!hardCap && ts(a)>=cutoff));
+  const refIds = referencedArtifactIds(out.missions);
+  out.artifacts = (data.artifacts||[]).filter(a=>keepMission.has(a.missionId)||refIds.has(a.id)||published.has(a.id)||(!hardCap && ts(a)>=cutoff));
   for (const c of ["missionEvents","runLog","checkpoints","whatsappMessages","whatsappOutbox","approvals","changeRequests"])
     if (Array.isArray(data[c])) out[c] = data[c].filter(r=>ts(r)>=cutoff && (!r.missionId || keepMission.has(r.missionId)));
   const counts = {};
@@ -70,7 +78,8 @@ export function trimState(data, { now = Date.now(), caps = STATE_CAPS, maxBytes 
     out = { ...out };
     out.missions = capRows(out.missions, caps.missions, keepMission);
     const kept = new Set((out.missions || []).map(m => m.id));
-    out.artifacts = capRows(out.artifacts, caps.artifacts, a => published.has(a.id) || kept.has(a.missionId) && published.has(a.missionId));
+    const refIds = referencedArtifactIds(out.missions);
+    out.artifacts = capRows(out.artifacts, caps.artifacts, a => published.has(a.id) || kept.has(a.missionId) || refIds.has(a.id));
     for (const c of ["missionEvents", "runLog", "checkpoints"])
       out[c] = capRows(out[c], caps[c], r => r.missionId && keepMission({ id: r.missionId, status: (data.missions || []).find(m => m.id === r.missionId)?.status }));
   }
@@ -81,7 +90,10 @@ export function trimState(data, { now = Date.now(), caps = STATE_CAPS, maxBytes 
     out = planCleanup(out, { now, keepMissions, hardCap: true }).data;
     out = { ...out,
       missionEvents: capRows(out.missionEvents, 500), runLog: capRows(out.runLog, 250),
-      checkpoints: capRows(out.checkpoints, 100), artifacts: capRows(out.artifacts, 150, a => published.has(a.id)) };
+      checkpoints: capRows(out.checkpoints, 100),
+      artifacts: capRows(out.artifacts, 150, a => published.has(a.id)
+        || (out.missions || []).some(m => m.id === a.missionId)
+        || referencedArtifactIds(out.missions).has(a.id)) };
     bytes = stateBytesOf(out);
   }
   const counts = {};

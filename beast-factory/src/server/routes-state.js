@@ -129,7 +129,20 @@ export async function handleStateRoutes(ctx, req, res, url, path) {
         teamServices: teamBus.teamServices(),
         serviceRequests: cleanList(teamBus.listServiceRequests(store), 100),
         runLog: cleanList(store.all("runLog"), 100) }),
-      artifacts: store.all("artifacts").slice(-100).map(publicArtifact),
+      // Newest 100 PLUS every artifact a returned mission references
+      // (own/child missionId or evidence.artifactRefs): slice(-100)
+      // alone hid a visible Replaced card's file ("artifact not
+      // found" on Preview) once >100 newer artifacts existed.
+      artifacts: (() => {
+        const all = store.all("artifacts");
+        const keep = new Set(all.slice(-100).map((a) => a.id));
+        const newest = new Set(allMissions.slice(-200).map((x) => x.id));
+        const returned = allMissions.filter((m) => newest.has(m.id)
+          || ["queued", "running", "blocked", "verify"].includes(m.status));
+        const missionIds = new Set(returned.map((m) => m.id));
+        const refIds = new Set(returned.flatMap((m) => (m.evidence?.artifactRefs || []).map((r) => r?.id).filter(Boolean)));
+        return all.filter((a) => keep.has(a.id) || missionIds.has(a.missionId) || refIds.has(a.id)).map(publicArtifact);
+      })(),
     }, NO_STORE);
   }
   if (path === "/api/events") { // SSE live log, replay from run_log offset/cursor
